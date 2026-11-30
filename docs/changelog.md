@@ -7,6 +7,8 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+## [0.5.0] - 2026-11-30
+
 ### Added
 
 - **`create pairs` without `--bins` makes one bin per contig** — the map of
