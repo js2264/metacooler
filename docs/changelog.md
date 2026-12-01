@@ -7,6 +7,38 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+### Changed
+
+- **A map's history keeps its last 16 entries.** The lists of the `metadata`
+  attribute that each run adds to — `commands`, `reassign` and `annotate` —
+  keep their last 16 entries each (`metacooler.schema.HISTORY_LENGTH`), the
+  oldest dropped as a run adds one, and a reassignment run again, which moves
+  no contig, adds no entry when the last one records it: a map re-binned in
+  place from the same assignment again and again keeps one entry for it.
+  They kept every run's entries, so a map
+  updated in place grew with every run (see Fixed). The lists are what they
+  were, in the same file, so every version reads every map; a map written
+  before keeps its longer lists until a run adds an entry, which trims them.
+  See [the format](format.md#history).
+  ([#42](https://github.com/js2264/metacooler/pull/42))
+
+### Fixed
+
+- **A map updated in place run after run no longer grows.** It grew by about
+  2 KB a run — 56 KB over 25 runs of metaTOR's re-binning in place, and more
+  with long paths — for two reasons: its history held every run's entries,
+  each naming a path (see Changed), and every write of the `metadata`
+  attribute left its previous value behind as dead space, since h5py's
+  attribute assignment creates the new attribute before it deletes the old
+  one — three copies of the whole history per metaTOR run. The attribute is
+  now rewritten where it is stored, so that a value of the same size takes
+  the same space (with HDF5 1.14 or newer, which h5py's wheels bundle from
+  3.10 on: HDF5 1.12 leaves the old value behind however it is rewritten),
+  and the copy `reassign` relabels is given its new value as it is made. A map updated again and again stops growing once its history
+  is full: it holds a fresh copy of itself and what one run's writes
+  replaced, as [In-place writes](format.md#in-place-writes) promised.
+  ([#42](https://github.com/js2264/metacooler/pull/42))
+
 ## [0.5.0] - 2026-11-30
 
 ### Added

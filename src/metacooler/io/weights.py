@@ -36,7 +36,12 @@ import h5py
 import numpy as np
 
 from metacooler._version import __version__
-from metacooler.io._utils import write_column
+from metacooler.io._utils import (
+    append_history,
+    read_metadata,
+    write_column,
+    write_metadata,
+)
 
 if TYPE_CHECKING:
     from metacooler.api import MetaCooler
@@ -491,12 +496,9 @@ def _store_column(
         del bins[name]
     bins.move(scratch, name)
     if commands:
-        raw = grp.attrs.get("metadata", "{}")
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
-        metadata = json.loads(raw) if isinstance(raw, str) else dict(raw)
-        metadata["commands"] = [*metadata.get("commands", []), *commands]
-        grp.attrs["metadata"] = json.dumps(metadata)
+        metadata = read_metadata(grp)
+        append_history(metadata, "commands", commands)
+        write_metadata(grp, metadata)
 
 
 def read_weights(source: MetaCooler | str | Path, name: str) -> np.ndarray:

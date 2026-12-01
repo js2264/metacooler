@@ -48,7 +48,6 @@ before those columns existed has its block recomputed from the pixels.
 
 from __future__ import annotations
 
-import json
 import logging
 from collections import Counter
 from pathlib import Path
@@ -60,12 +59,14 @@ import pandas as pd
 
 from metacooler.io._utils import (
     _finalize_metacool_file,
+    append_history,
     check_ascii_names,
     check_output_path,
     rename_key_columns,
     resolve_count_dtype,
     write_column,
     write_cooler,
+    write_metadata,
 )
 from metacooler.io.clusters import copy_clusters
 from metacooler.io.colspec import CONTIGS_FORMAT_DEFAULT, GENOMES_FORMAT_DEFAULT
@@ -635,12 +636,18 @@ def _build_metadata(
     The source metadata is carried over minus its QC block: two of its four
     categories, and every per-genome count, are defined by the contig→genome
     assignment, so the caller measures the output's block (see
-    :func:`_measure_qc`) rather than copy the source's here.
+    :func:`_measure_qc`) rather than copy the source's here.  The run's entry
+    is appended to the ``reassign`` history, unless it moves no contig and
+    the last entry records the same reassignment: run again, it changes
+    nothing, and a map re-binned in place from the same assignment run after
+    run would otherwise fill its history with that one entry.
 
     Args:
         source_metadata: The source file's ``metadata`` attribute.
         extra: Keys to merge in (the CLI passes ``commands`` here, which is
-            *appended* to the carried provenance list rather than replacing it).
+            *appended* to the carried provenance list rather than replacing it,
+            as the entry of this run is to the ``reassign`` history: each
+            keeps its last :data:`~metacooler.schema.HISTORY_LENGTH` entries).
         source_uri: URI of the file being reassigned, for the history entry.
         table: Path of the reassignment table, for the history entry.
         layout: Resolved layout strategy, for the history entry.
@@ -654,25 +661,39 @@ def _build_metadata(
     """
     had_qc = QC_METADATA_KEY in source_metadata
     metadata = strip_qc_metadata(source_metadata)
-    commands = list(metadata.get("commands", []))
     for key, value in (extra or {}).items():
         if key == "commands":
-            commands.extend(value if isinstance(value, list) else [value])
+            append_history(metadata, key, value if isinstance(value, list) else [value])
         else:
             metadata[key] = value
-    history = list(metadata.get("reassign", []))
     entry: dict[str, object] = {"source": source_uri, "table": table}
     if round_name is not None:
         entry["round"] = round_name
-    entry.update({"layout": layout, "n_contigs_reassigned": int(n_moved)})
-    history.append(entry)
-    metadata["reassign"] = history
-    if commands:
-        metadata["commands"] = commands
+    entry["layout"] = layout
+    history = metadata.get("reassign")
+    last = history[-1] if isinstance(history, list) and history else None
+    if n_moved == 0 and isinstance(last, dict) and _same_reassignment(last, entry):
+        # Run again, a reassignment moves nothing: its entry is there already
+        # (metaTOR re-bins its map in place from the same assignment).
+        logger.debug(
+            "The last entry of the reassign history records this reassignment."
+        )
+    else:
+        entry["n_contigs_reassigned"] = int(n_moved)
+        append_history(metadata, "reassign", [entry])
     return metadata, had_qc
 
 
-def _materialise_copy(mc: MetaCooler, target: Path) -> None:
+def _same_reassignment(recorded: dict, entry: dict[str, object]) -> bool:
+    """Whether the history entry *recorded* is of the reassignment *entry*
+    describes (its ``source``, ``table``, ``round`` and ``layout``), whatever
+    number of contigs it moved."""
+    return {k: v for k, v in recorded.items() if k != "n_contigs_reassigned"} == entry
+
+
+def _materialise_copy(
+    mc: MetaCooler, target: Path, metadata: dict | None = None
+) -> None:
     """Copy the source map to *target* as a standalone ``.metacool`` file.
 
     A fresh copy (:func:`metacooler.io.staging.copy_fresh`): every object as
@@ -686,12 +707,14 @@ def _materialise_copy(mc: MetaCooler, target: Path) -> None:
     Args:
         mc: The open source file.
         target: Path to write; must not exist.
+        metadata: The copy's ``metadata`` attribute, if not the source's:
+            written once, with the copy (see ``copy_fresh``).
     """
     group = mc._group_path.strip("/")
     # The map read is the map copied: a file replaced or written since is
     # refused (MapChangedError), before and after the copy.
     mc._check_unchanged()
-    copy_fresh(mc.store, target, group=group or None)
+    copy_fresh(mc.store, target, group=group or None, metadata=metadata)
     mc._check_unchanged()
 
 
@@ -738,7 +761,7 @@ def _write_relabelled(
     contigs: pd.DataFrame,
     genome_offset: np.ndarray,
     ordering: str,
-    metadata: dict,
+    metadata: dict | None,
     *,
     assignment_changed: bool = True,
 ) -> None:
@@ -771,7 +794,8 @@ def _write_relabelled(
             order.
         genome_offset: CSR offsets over ``/contigs``, length ``n_genomes + 1``.
         ordering: Value for the ``contig-ordering`` attribute.
-        metadata: Value for the ``metadata`` attribute.
+        metadata: Value for the ``metadata`` attribute; ``None`` leaves it as
+            it is, for a copy that was given it (see :func:`_materialise_copy`).
         assignment_changed: Some contig changed genome, so the normalization
             weights computed per genome (or fitted on the pairs of contigs of
             one genome) no longer hold and are dropped.
@@ -827,7 +851,8 @@ def _write_relabelled(
         grp.move(f"{_SCRATCH}/genome_offset", "indexes/genome_offset")
         grp.attrs["ngenomes"] = len(genomes)
         grp.attrs["contig-ordering"] = ordering
-        grp.attrs["metadata"] = json.dumps(metadata)
+        if metadata is not None:
+            write_metadata(grp, metadata)
         if assignment_changed:
             drop_stale_weights(grp["bins"], assignment=True, why=_ASSIGNMENT)
         del grp[_SCRATCH]
@@ -1663,7 +1688,9 @@ def reassign(
                     assignment_changed=moved,
                 )
             else:
-                _materialise_copy(mc, staged)
+                # The new metadata goes into the copy as it is made: written
+                # after the tables, it would leave the copied one behind.
+                _materialise_copy(mc, staged, output_metadata)
                 _write_relabelled(
                     staged,
                     "/",
@@ -1671,7 +1698,7 @@ def reassign(
                     contigs,
                     _genome_offset(contigs, len(genomes)),
                     ordering,
-                    output_metadata,
+                    None,
                     assignment_changed=moved,
                 )
             validate(staged)

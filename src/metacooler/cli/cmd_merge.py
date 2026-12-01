@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 import rich_click as click
@@ -51,6 +50,7 @@ def cmd_merge(
     import h5py
 
     from metacooler.cli.logging_utils import setup_logging
+    from metacooler.io._utils import append_history, write_metadata
     from metacooler.io.merge import merge
     from metacooler.qc import QC_METADATA_KEY, strip_qc_metadata
 
@@ -79,10 +79,11 @@ def cmd_merge(
             else:
                 combined_meta[key] = value
     all_commands.append(reconstruct_command())
-    combined_meta["commands"] = all_commands
+    # The inputs' command lines, then this one: the last HISTORY_LENGTH.
+    append_history(combined_meta, "commands", all_commands)
 
     with h5py.File(output, "a") as f:
         merged_qc = read_metadata(f).get(QC_METADATA_KEY)
         if merged_qc is not None:
             combined_meta[QC_METADATA_KEY] = merged_qc
-        f.attrs["metadata"] = json.dumps(combined_meta)
+        write_metadata(f, combined_meta)

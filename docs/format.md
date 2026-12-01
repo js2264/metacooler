@@ -356,10 +356,23 @@ to set or remove those four; `metadata list`/`get` read them like any other key.
 
 | Key | Written by | Content |
 |-----|------------|---------|
-| `commands` | every command that writes a map | List of the command lines that produced the file, oldest first. Carried forward by every derived map. |
+| `commands` | every command that writes a map | List of the command lines that produced the file, oldest first, the last 16 ([below](#history)). Carried forward by every derived map. |
 | `qc` | `create`, `collect`, `qc --store`, `reassign`, `merge` | The contact-quality block ([below](#qc-block)). |
-| `reassign` | `reassign` | List, one entry per run, oldest first: `source` (the map reassigned), `table` (the assignment table; empty when the API was given a mapping), `layout` (the `contig-ordering` written) and `n_contigs_reassigned`. |
-| `annotate` | `annotate` | List, one entry per run that changed the map, oldest first: `genomes_table` and `contigs_table` (the tables given, or `null`), `replace` and `missing` (the options used), and `added`, `replaced`, `dropped` — the columns affected, each as `<table>.<column>` (e.g. `contigs.gc`). A run that changes nothing records nothing. |
+| `reassign` | `reassign` | List, one entry per run, oldest first, the last 16, a run that moves nothing again adding none ([below](#history)): `source` (the map reassigned), `table` (the assignment table; empty when the API was given a mapping), `round` (the clustering round the assignment came from, when it came from one), `layout` (the `contig-ordering` written) and `n_contigs_reassigned`. |
+| `annotate` | `annotate` | List, one entry per run that changed the map, oldest first, the last 16 ([below](#history)): `genomes_table` and `contigs_table` (the tables given, or `null`), `replace` and `missing` (the options used), and `added`, `replaced`, `dropped` — the columns affected, each as `<table>.<column>` (e.g. `contigs.gc`). A run that changes nothing records nothing. |
+
+### The history is bounded { #history }
+
+`commands`, `reassign` and `annotate` each keep their last 16 entries
+(`metacooler.schema.HISTORY_LENGTH`): a run that adds one drops the oldest
+beyond 16. And a reassignment run again, which moves no contig, adds no
+`reassign` entry when the last one records it — the same `source`, `table`,
+`round` and `layout` —, as a map re-binned in place from the same assignment
+run after run is: the entry is there, and the run changed nothing. A map
+updated in place again and again so holds a history of constant size, where
+it held every run's entries and grew with them. A map written by
+metacooler 0.5.0 or earlier may hold longer lists, which its next run trims
+to their last 16 entries.
 
 ## Contact-quality block { #qc-block }
 
@@ -603,7 +616,11 @@ staged copy beside it:
   edit, or once per edit session. The copy is made object by object, so it
   leaves behind the space that earlier edits left in the map (HDF5 never
   reclaims what an edit replaces): a map holds at most what its last edit, or
-  session, replaced, and does not grow from one edit to the next.
+  session, replaced, and does not grow from one edit to the next — its
+  history is bounded too ([above](#history)), and its `metadata` attribute
+  is rewritten where it is stored, so that a value of the same size takes
+  the same space (with HDF5 1.14 or newer: HDF5 1.12 leaves the old value
+  behind however it is rewritten, within what one edit replaces).
 
 ## The report of a map { #the-report-of-a-map }
 

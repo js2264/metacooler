@@ -60,7 +60,12 @@ from metacooler.io.staging import (
     staged_inplace,
 )
 from metacooler.io.weights import store_weights
-from metacooler.schema import MetaCoolerFormatError, validate, validate_mmetacooler
+from metacooler.schema import (
+    HISTORY_LENGTH,
+    MetaCoolerFormatError,
+    validate,
+    validate_mmetacooler,
+)
 
 
 def _counted(
@@ -1053,6 +1058,63 @@ class TestBoundedMaps:
             reassign(tiny_metacooler, {"contig_D": "MAG_2"}, output=staged)
         for written in (out, annotated, new):
             assert written.stat().st_size < 1_000_000
+
+
+def _a_run(path: Path, tmp_path: Path, run: int) -> None:
+    """One run of a tool that updates its map in place, as metaTOR does: an
+    edit session in which the map is reassigned into the staged map, then a
+    column of ``/contigs`` dropped and added back -- one ``reassign`` entry
+    and two ``annotate`` entries.  Runs alternate between two tables, each
+    moving ``contig_D``: every run adds its entries."""
+    genome = ("MAG_1", "MAG_2")[run % 2]
+    table = tmp_path / f"contig_D_to_{genome}.tsv"
+    table.write_text(f"contig_name\tgenome_name\ncontig_D\t{genome}\n")
+    with staged_edit(path, planned=MetaCooler(path)) as staged:
+        reassign(path, table, output=staged, force=True, layout="keep")
+        if "coverage" in MetaCooler(staged).contigs.columns:
+            metacooler.annotate(staged, drop=["contigs.coverage"], inplace=True)
+        _annotate(staged, tmp_path)
+
+
+class TestBoundedHistory:
+    """A map updated in place run after run keeps a history of constant size:
+    each provenance list keeps its last ``HISTORY_LENGTH`` entries, and the
+    ``metadata`` attribute is rewritten where it is, so the map stops growing
+    once its history is full, a session leaving no copy of it behind."""
+
+    def test_a_map_updated_in_place_25_times(
+        self, tiny_metacooler: Path, tmp_path: Path
+    ):
+        runs = 25
+        fresh, dead = [], []
+        for run in range(runs):
+            _a_run(tiny_metacooler, tmp_path, run)
+            fresh.append(_fresh_size(tiny_metacooler, tmp_path))
+            dead.append(tiny_metacooler.stat().st_size - fresh[-1])
+        validate(tiny_metacooler, full=True)
+        metadata = MetaCooler(tiny_metacooler).metadata
+        # One reassign entry a run: the run that fills its list, the last to
+        # fill (the annotate list takes two a run).
+        full = HISTORY_LENGTH - 1
+        assert len(metadata["reassign"]) == len(metadata["annotate"]) == HISTORY_LENGTH
+        # The last runs' entries, the oldest dropped.
+        tables = [Path(entry["table"]).name for entry in metadata["reassign"]]
+        assert tables == [
+            f"contig_D_to_{('MAG_1', 'MAG_2')[run % 2]}.tsv"
+            for run in range(runs - HISTORY_LENGTH, runs)
+        ]
+        # The map grew with its history, then stops growing with it.
+        assert fresh[full] > fresh[0], fresh
+        assert fresh[full:] == [fresh[full]] * (runs - full), fresh
+        # Beside its fresh copy, the map holds what one session's writes
+        # replaced, the same at every run -- and, with HDF5 1.14 or newer,
+        # which frees an attribute's old value as it writes the new one, no
+        # copy of its history: no more than when the history was short.
+        history = len(json.dumps(metadata))
+        assert history > 4_096  # past the 4 KB HDF5 gives a short value
+        assert dead[full:] == [dead[full]] * (runs - full), dead
+        if h5py.version.hdf5_version_tuple >= (1, 14):
+            assert dead[full] - dead[1] < history, (dead, history)
 
 
 def _recorded(path: str | Path) -> list[str]:
