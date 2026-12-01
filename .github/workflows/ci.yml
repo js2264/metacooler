@@ -274,9 +274,7 @@ jobs:
       matrix:
         include:
           - repository: koszullab/hicstuff
-            # Its test tools are an extra until its own migration (HS-2) makes
-            # them a dependency group.
-            sync: --extra dev
+            sync: ""
           - repository: koszullab/metaTOR
             sync: ""
     steps:
