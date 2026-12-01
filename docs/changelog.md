@@ -7,6 +7,8 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+## [0.5.1] - 2026-12-01
+
 ### Changed
 
 - **A map's history keeps its last 16 entries.** The lists of the `metadata`
