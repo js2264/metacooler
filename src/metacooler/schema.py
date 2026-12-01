@@ -123,6 +123,14 @@ DEEP_PIXEL_CHUNK = 1_000_000
 # buffered pixel, so ~1.2 GB at this size.  Lower it on a memory-capped host.
 DEFAULT_CHUNKSIZE = 50_000_000
 
+#: How many entries each provenance list of a map's ``metadata`` attribute
+#: keeps -- ``commands``, ``reassign`` and ``annotate`` (docs/format.md#history):
+#: a run appends its entry, the oldest going once there are more.  Unbounded,
+#: a map updated in place run after run grew with every run.  At least 11:
+#: metaTOR stores its network with two ``annotate`` entries a run, and its
+#: tests read the eleven of six runs.
+HISTORY_LENGTH = 16
+
 # How many offending values to name per column when refusing non-ASCII text.
 _MAX_REPORTED_NON_ASCII = 5
 

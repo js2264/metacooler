@@ -110,7 +110,7 @@ import h5py
 import numpy as np
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Generator, Iterable, Sequence
+    from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 
     from metacooler.api import MetaCooler
 
@@ -1919,7 +1919,11 @@ def _umask() -> int:
 
 
 def copy_fresh(
-    source: str | Path, target: str | Path, *, group: str | None = None
+    source: str | Path,
+    target: str | Path,
+    *,
+    group: str | None = None,
+    metadata: Mapping[str, object] | None = None,
 ) -> None:
     """Copy the HDF5 file *source* into a new file *target*, object by object.
 
@@ -1931,6 +1935,11 @@ def copy_fresh(
     their dtypes.  The copy holds none of the space that edits left in
     *source*.  *target* is opened with ``"w"``: a file already there, created
     private, keeps its mode.
+
+    *metadata*, when given, is the copy's ``metadata`` attribute instead of
+    the source's: a writer that changes it writes it here, once.  Copied and
+    replaced after the writer has written more of the copy, a value that grew
+    would leave the copied one behind as dead space.
     """
     key = (group or "").strip("/")
     inside = f"/{key}/" if key else "/"
@@ -1946,9 +1955,13 @@ def copy_fresh(
             else:
                 src.copy(root[name], dst, name=name)
         for name in root.attrs:
+            if name == "metadata" and metadata is not None:
+                continue
             dst.attrs.create(
                 name, root.attrs[name], dtype=root.attrs.get_id(name).dtype
             )
+        if metadata is not None:
+            dst.attrs["metadata"] = json.dumps(metadata)
 
 
 def check_unchanged(
@@ -2431,6 +2444,7 @@ def edit_metadata(uri: str | Path, change: Callable[[dict], None]) -> None:
         MapChangedError: If the map was written by another program between
             the read and the copy.
     """
+    from metacooler.io._utils import read_metadata, write_metadata
     from metacooler.uri import parse_uri
 
     file_text, group = parse_uri(str(uri))
@@ -2438,10 +2452,7 @@ def edit_metadata(uri: str | Path, change: Callable[[dict], None]) -> None:
     with lock(file_text):
         state = file_state(file_text)
         with h5py.File(file_text, "r") as f:
-            raw = (f[key] if key else f).attrs.get("metadata", "{}")
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
-        metadata = json.loads(raw) if isinstance(raw, str) else dict(raw)
+            metadata = read_metadata(f[key] if key else f)
         change(metadata)
         with staged_inplace(uri, touches=()) as staged:
             if file_state(file_text) != state:
@@ -2451,7 +2462,7 @@ def edit_metadata(uri: str | Path, change: Callable[[dict], None]) -> None:
                     "nothing is written. Try again."
                 )
             with h5py.File(staged, "r+") as f:
-                (f[key] if key else f).attrs["metadata"] = json.dumps(metadata)
+                write_metadata(f[key] if key else f, metadata)
 
 
 # ---------------------------------------------------------------------------

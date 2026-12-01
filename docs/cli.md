@@ -675,7 +675,8 @@ with metacooler.staged_edit("sample.metacool") as staged:
   was copied (inode, size, times of modification and change) leaves the map as
   it is, whatever ran; one that did renames the staged map over it, which
   holds at most what the session's writers replaced: the map does not grow
-  from one session to the next. A writer's history
+  from one session to the next, and its history is bounded
+  ([the format](format.md#history)). A writer's history
   (`reassign`'s `source`) names the session's map, never the staged path.
 - `staged_edit(uri, output=PATH)` copies the map to a new file instead, an
   entry of a `.mmetacool` as a standalone `.metacool` (refused if `PATH`
@@ -1006,7 +1007,8 @@ changes nothing writes nothing.
 Every table is checked against every map before anything is written, and each
 annotated map is validated. The run is recorded in the map's metadata: the
 command line in `commands`, and the tables and the columns added, replaced and
-dropped in `annotate`. A run that changes nothing writes nothing. Since
+dropped in `annotate`, each list keeping its last 16 entries (see
+[the format](format.md#history)). A run that changes nothing writes nothing. Since
 [`merge`](#merge) compares only the identity of two maps, an annotated
 replicate still merges with the others.
 
@@ -1224,7 +1226,9 @@ Four keys belong to metacooler, which writes them itself: `commands` (the
 provenance record of every command that wrote the map), `qc` (the
 contact-quality block), and `reassign` and `annotate` (those commands'
 histories). `metadata list` and `metadata get` show them, but no `metadata`
-subcommand and no `--metadata` file can set or remove them.
+subcommand and no `--metadata` file can set or remove them. The three lists
+keep their last 16 entries each, so that a map updated again and again keeps
+a history of constant size (see [the format](format.md#history)).
 
 ---
 

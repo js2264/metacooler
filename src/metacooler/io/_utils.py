@@ -7,6 +7,7 @@ import csv
 import gzip
 import importlib
 import itertools
+import json
 import logging
 import os
 import re
@@ -23,6 +24,7 @@ from metacooler.schema import (
     CLUSTER_DUMP_KEYS,
     COOLER_FORMAT,
     COOLER_FORMAT_URL,
+    HISTORY_LENGTH,
     METACOOLER_FORMAT,
     METACOOLER_FORMAT_URL,
     METACOOLER_FORMAT_VERSION,
@@ -435,6 +437,80 @@ def write_column(
     if dtype is not None:
         arr = arr.astype(dtype)
     return group.create_dataset(name, data=arr, **H5_STORAGE)
+
+
+def read_metadata(group: h5py.Group) -> dict:
+    """The ``metadata`` attribute of a map's group, parsed (``{}`` without one)."""
+    raw = group.attrs.get("metadata", "{}")
+    if isinstance(raw, bytes):
+        raw = raw.decode("utf-8")
+    return json.loads(raw) if isinstance(raw, str) else dict(raw)
+
+
+def write_metadata(group: h5py.Group, metadata: Mapping[str, object]) -> None:
+    """Write the ``metadata`` attribute of a map's group, as JSON.
+
+    The single way metacooler writes the attribute of a map it edits: the
+    value of one stored as every writer stores it, a scalar variable-length
+    string, is rewritten in place (``attrs.modify``), so that HDF5 frees the
+    old value before it stores the new one, in the space it freed where the
+    new one fits.  A plain assignment creates the new attribute before it
+    deletes the old one, so every write of the map left the whole old value
+    behind, as dead space -- one more copy of the map's history per writer
+    of an edit session.  An attribute stored otherwise (fixed-length text,
+    which ``modify`` would truncate) is replaced.  That takes HDF5 1.14 or
+    newer: HDF5 1.12 leaves the old value behind however it is rewritten.
+
+    Args:
+        group: The map's group (the file, for a plain map).
+        metadata: The attribute's new value.
+    """
+    text = json.dumps(metadata)
+    attrs = group.attrs
+    if "metadata" in attrs:
+        stored = attrs.get_id("metadata")
+        kind = h5py.check_string_dtype(stored.dtype)
+        if kind is not None and kind.length is None and stored.shape == ():
+            attrs.modify("metadata", text)
+            return
+    attrs["metadata"] = text
+
+
+def append_history(metadata: dict, key: str, entries: Iterable[object]) -> None:
+    """Append *entries* to the provenance list *key* of *metadata*, in place.
+
+    The list keeps its last :data:`~metacooler.schema.HISTORY_LENGTH`
+    entries, the oldest going first: ``commands``, ``reassign`` and
+    ``annotate`` take one entry per run, and a map updated in place run after
+    run grew with each.  A value of *key* that is not a list (another tool's)
+    becomes its first entry.
+
+    Args:
+        metadata: A map's parsed ``metadata`` attribute.
+        key: The list: ``commands``, ``reassign`` or ``annotate``.
+        entries: What to append, oldest first.
+    """
+    entries = list(entries)
+    if not entries:
+        return
+    held = metadata.get(key)
+    if held is None:
+        history = []
+    elif isinstance(held, list):
+        history = list(held)
+    else:
+        history = [held]
+    history.extend(entries)
+    dropped = len(history) - HISTORY_LENGTH
+    if dropped > 0:
+        logger.debug(
+            "The %r history keeps its last %d entries: dropped the %d oldest.",
+            key,
+            HISTORY_LENGTH,
+            dropped,
+        )
+        history = history[dropped:]
+    metadata[key] = history
 
 
 #: A pixel's sort key is ``bin1 << 32 | bin2``: one int64 whose integer order is
@@ -1338,8 +1414,6 @@ def store_qc(
         ValueError: If *per_genome* does not have one row per ``/genomes`` row,
             or *per_contig* one per ``/contigs`` row.
     """
-    import json
-
     from metacooler.qc import QC_CONTIG_COLUMNS, QC_GENOME_COLUMNS, QC_METADATA_KEY
 
     with h5py.File(path, "r+") as f:
@@ -1361,12 +1435,9 @@ def store_qc(
                     f"{n_rows}; refusing to write columns that would not line up."
                 )
 
-        raw = grp.attrs.get("metadata", "{}")
-        if isinstance(raw, bytes):
-            raw = raw.decode("utf-8")
-        metadata = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        metadata = read_metadata(grp)
         metadata[QC_METADATA_KEY] = summary
-        grp.attrs["metadata"] = json.dumps(metadata)
+        write_metadata(grp, metadata)
 
         for table, frame, columns in tables:
             group = grp[table]

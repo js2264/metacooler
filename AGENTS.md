@@ -110,8 +110,10 @@ metacooler's own, each in full in [docs/internals.md](docs/internals.md):
   (`require_entry=True` for one map), and `cli/_options.py`'s shared options and
   `check_output(..., inputs=...)` ([#commands](docs/internals.md#commands),
   [#cli-helpers](docs/internals.md#cli-helpers)).
-- **Datasets** of the genome layer go through `io/_utils.write_column`; pixels
-  are summed with `aggregate_pixels`; no Python loop over contigs, bins or
+- **Datasets** of the genome layer go through `io/_utils.write_column`, the
+  `metadata` attribute through `write_metadata` and its history lists through
+  `append_history`, bounded ([#metadata-attribute](docs/internals.md#metadata-attribute));
+  pixels are summed with `aggregate_pixels`; no Python loop over contigs, bins or
   pixels; counts keep their dtype (`resolve_count_dtype`); every streaming
   default is `schema.DEFAULT_CHUNKSIZE` ([#datasets](docs/internals.md#datasets),
   [#summing-pixels](docs/internals.md#summing-pixels),

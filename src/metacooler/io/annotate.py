@@ -36,7 +36,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -48,10 +47,13 @@ import pandas as pd
 from metacooler.io._utils import (
     UNMATCHED_CHOICES,
     Unmatched,
+    append_history,
     check_output_path,
+    read_metadata,
     report_unmatched_rows,
     unmatched_rows_error,
     write_column,
+    write_metadata,
 )
 from metacooler.io.colspec import CONTIG_METADATA_FORMAT_DEFAULT, GENOMES_FORMAT_DEFAULT
 from metacooler.io.staging import (
@@ -930,16 +932,13 @@ def _build_table(grp: h5py.Group, edit: _TableEdit) -> None:
 def _record(
     grp: h5py.Group, edit: _MapEdit, metadata: dict | None, history: dict
 ) -> None:
-    """Append this run to the map's provenance (``commands`` and ``annotate``)."""
-    raw = grp.attrs.get("metadata", "{}")
-    if isinstance(raw, bytes):
-        raw = raw.decode("utf-8")
-    current = json.loads(raw) if isinstance(raw, str) else dict(raw)
+    """Append this run to the map's provenance (``commands`` and ``annotate``),
+    each list keeping its last :data:`~metacooler.schema.HISTORY_LENGTH`
+    entries."""
+    current = read_metadata(grp)
     for key, value in (metadata or {}).items():
         if key == "commands":
-            commands = list(current.get("commands", []))
-            commands.extend(value if isinstance(value, list) else [value])
-            current["commands"] = commands
+            append_history(current, key, value if isinstance(value, list) else [value])
         else:
             current[key] = value
     entry = dict(history)
@@ -949,8 +948,8 @@ def _record(
             for table_edit in edit.tables.values()
             for column in getattr(table_edit, kind)
         ]
-    current["annotate"] = [*current.get("annotate", []), entry]
-    grp.attrs["metadata"] = json.dumps(current)
+    append_history(current, "annotate", [entry])
+    write_metadata(grp, current)
 
 
 def _log_edit(edit: _MapEdit) -> None:

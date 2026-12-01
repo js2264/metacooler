@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
-import json
 import logging
 import os
 from pathlib import Path
@@ -20,9 +19,11 @@ from metacooler._version import __version__
 from metacooler.io._utils import (
     check_output_path,
     cooler_writer_shims,
+    read_metadata,
     store_qc,
     write_column,
     write_cooler,
+    write_metadata,
 )
 from metacooler.io.clusters import clusters_digest, copy_clusters
 from metacooler.io.staging import (
@@ -926,14 +927,11 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
 
         # Same reasoning as the QC columns above: whatever block an input
         # carried describes that input alone (cooler carries none today).
-        raw = fdst.attrs.get("metadata")
-        if raw is not None:
-            if isinstance(raw, bytes):
-                raw = raw.decode("utf-8")
-            meta = json.loads(raw) if isinstance(raw, str) else dict(raw)
+        if "metadata" in fdst.attrs:
+            meta = read_metadata(fdst)
             if QC_METADATA_KEY in meta:
                 del meta[QC_METADATA_KEY]
-                fdst.attrs["metadata"] = json.dumps(meta)
+                write_metadata(fdst, meta)
 
     if summed_qc is not None:
         _store_summed_qc(output, summed_qc)
