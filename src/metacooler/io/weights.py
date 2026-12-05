@@ -292,6 +292,9 @@ def drop_stale_weights(
 ) -> list[str]:
     """Delete the weight columns an edit invalidates, and say so.
 
+    The map's dendrograms go too when they depend on what the edit changes, or
+    on a weight it drops (:func:`metacooler.io.dendrograms.drop_stale_dendrograms`).
+
     Args:
         bins: The ``/bins`` group of the map being edited, open for writing.
         assignment: The edit changes the contig-to-genome assignment.
@@ -301,10 +304,18 @@ def drop_stale_weights(
     Returns:
         The names of the columns deleted.
     """
+    from metacooler.io.dendrograms import drop_stale_dendrograms
+
     stale = stale_weights(bins, assignment=assignment, contig_columns=contig_columns)
     for name in stale:
         del bins[name]
     warn_dropped_weights(stale, why)
+    drop_stale_dendrograms(
+        bins.parent,
+        assignment=assignment,
+        contig_columns=contig_columns,
+        weights=stale,
+    )
     return stale
 
 
@@ -493,7 +504,11 @@ def _store_column(
             del bins[scratch]
         raise
     if name in bins:
+        # Dendrograms balanced with the weight replaced no longer are.
+        from metacooler.io.dendrograms import drop_stale_dendrograms
+
         del bins[name]
+        drop_stale_dendrograms(grp, weights=[name])
     bins.move(scratch, name)
     if commands:
         metadata = read_metadata(grp)

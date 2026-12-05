@@ -248,7 +248,13 @@ click.rich_click.COMMAND_GROUPS = {
         },
         {
             "name": "Edit an existing map",
-            "commands": ["reassign", "annotate", "normalize", "metadata"],
+            "commands": [
+                "reassign",
+                "annotate",
+                "normalize",
+                "dendrogram",
+                "metadata",
+            ],
         },
         {
             "name": "Combine and re-bin",
@@ -306,6 +312,7 @@ from metacooler.cli import (  # noqa: E402, F401
     cmd_create,
     cmd_create_cool,
     cmd_create_pairs,
+    cmd_dendrogram,
     cmd_dump,
     cmd_extract,
     cmd_fasta,

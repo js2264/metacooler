@@ -20,10 +20,13 @@ from metacooler.schema import (
     CLUSTER_VIEW_GENOME_POSITION,
     CLUSTERS_GROUP,
     DEFAULT_CHUNKSIZE,
+    DENDROGRAMS_GROUP,
     GENOME_GROUPED_ORDERINGS,
+    NO_GENOME,
     _decode_table_group,
     _decode_text,
     cluster_rounds,
+    dendrogram_attributes,
     read_table,
 )
 from metacooler.schema import (
@@ -32,6 +35,8 @@ from metacooler.schema import (
 
 if TYPE_CHECKING:
     from typing import Literal
+
+    from metacooler.dendrogram import Dendrogram
 
 T = TypeVar("T")
 
@@ -867,6 +872,99 @@ class MetaCooler:
             },
             columns=["round", "cluster", "contig"],
         )
+
+    # ------------------------------------------------------------------
+    # Dendrograms
+    # ------------------------------------------------------------------
+
+    @property
+    def dendrograms(self) -> list[Dendrogram]:
+        """The map's dendrograms: of its genomes, then of each genome's contigs.
+
+        ``metacooler dendrogram`` (:func:`metacooler.compute_dendrograms`)
+        computes them; each is a :class:`~metacooler.Dendrogram`, its leaves
+        named and in the order they are drawn, its merges scipy's linkage
+        matrix. Read once and kept, and checked on every read as
+        :attr:`genomes` is.
+
+        Returns:
+            The dendrogram of the genomes first, if the map has one, then
+            those of the contigs of a genome, in the map's genome order;
+            empty when the map has no ``/dendrograms``.
+        """
+        return list(self._dendrograms)
+
+    @_cached
+    def _dendrograms(self) -> tuple[Dendrogram, ...]:
+        from metacooler.io.dendrograms import read_dendrograms
+
+        with self.open() as grp:
+            if DENDROGRAMS_GROUP not in grp:
+                return ()
+            return tuple(
+                read_dendrograms(
+                    grp[DENDROGRAMS_GROUP],
+                    self.genomes["name"].to_numpy(dtype=object),
+                    self._contig_name_strings,
+                )
+            )
+
+    def dendrogram(self, genome: str | None = None) -> Dendrogram | None:
+        """One dendrogram of the map, read alone.
+
+        Args:
+            genome: The genome whose contigs' dendrogram to read; ``None``
+                for the dendrogram of the genomes.
+
+        Returns:
+            The :class:`~metacooler.Dendrogram`, or ``None`` when the map has
+            none of it: no ``/dendrograms``, a genome of one contig,
+            ``__unbinned__``, or a level not computed.
+
+        Raises:
+            KeyError: If *genome* is not a genome of the map.
+        """
+        from metacooler.io.dendrograms import read_dendrograms
+
+        if "_dendrograms" in self.__dict__:  # all of them are read already
+            name = None if genome is None else str(genome)
+            if name is not None:
+                self._genome_id(name)
+            return next(
+                (d for d in self._dendrograms if d.genome == name),
+                None,
+            )
+        row = NO_GENOME if genome is None else self._genome_id(str(genome))
+        with self.open() as grp:
+            if DENDROGRAMS_GROUP not in grp:
+                return None
+            group = grp[DENDROGRAMS_GROUP]
+            found = np.flatnonzero(group["table"]["genome"][()] == row)
+            if not found.size:
+                return None
+            names = self.genomes["name"].to_numpy(dtype=object)
+            # A dendrogram of the genomes names no contig: none is read.
+            contigs = (
+                np.zeros(0, dtype=object)
+                if genome is None
+                else self._contig_name_strings
+            )
+            return read_dendrograms(group, names, contigs, rows=[int(found[0])])[0]
+
+    @property
+    def dendrogram_parameters(self) -> dict | None:
+        """How the map's dendrograms were computed, or ``None`` without any.
+
+        Returns:
+            The group's ``parameters`` (the levels, the linkage method, the
+            distance, the weight the contacts were balanced with, ...), with
+            ``depends_on``: what they were computed from.
+        """
+        with self.open() as grp:
+            if DENDROGRAMS_GROUP not in grp:
+                return None
+            parameters, depends = dendrogram_attributes(grp[DENDROGRAMS_GROUP])
+        return {**parameters, "depends_on": depends}
 
     @_cached
     def _contig_name_strings(self) -> np.ndarray:

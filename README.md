@@ -238,6 +238,7 @@ assembly:
 - **Implement genomes table**: `name`, `length`, `n_contigs`, `n_bins`, plus optional metadata columns
 - **Support multi-contigs and multi-genomes visualization**: `show` command at `--level bin/contig/genome`
 - **Report contact quality**: the 3D ratio and its intra-contig / intra-MAG / inter-MAG breakdown, tallied at creation time into `metadata.qc` and per-MAG `/genomes` columns, recomputable with `qc`
+- **Cluster genomes and contigs hierarchically**: `dendrogram` stores a tree of the genomes, and one of each genome’s contigs, in `/dendrograms`, from their contacts normalized as metaTOR does (`-log10` of the contacts over the geometric mean of the hits); `MetaCooler.dendrograms` reads them back, `--newick` exports them
 - **Export P(s)**: contact probability vs genomic distance, pooled or per MAG, as a table and a log-log plot (`ps`). `create pairs` writes the per-MAG curve at base-pair resolution beside the output as `<output>.ps.tsv`
 - **Cooler compatibility**: soft link `chroms → contigs`, `format="HDF5::Cooler"`, standard `indexes/chrom_offset`
 - **Canonical contig ordering**: configurable (`genome-then-length`, `genome-then-alpha`, `fasta`, `alpha`; `cool` for `create cool`)

@@ -16,6 +16,7 @@ are re-exported at the top level, so `metacooler.from_pairs(...)` and
 | `merge` | `metacooler.io.merge` |
 | `network` | `metacooler.io.network` |
 | `dump_table` | `metacooler.io.dump` |
+| `write_dendrograms`, `drop_dendrograms` | `metacooler.io.dendrograms` |
 | `create_mmetacool`, `add_entry`, `remove_entry`, `copy_entry`, `copy_entry_cross_file`, `move_entry`, `list_entries` | `metacooler.io.mmetacool` |
 | `is_metacooler`, `is_mmetacooler`, `validate`, `validate_mmetacooler` | `metacooler.schema` |
 | `parse_uri` | `metacooler.uri` |
@@ -30,7 +31,9 @@ Note that `network` and `dump_table` name their output parameter `out`, not
 
 `annotate(inplace=True)`, `reassign(inplace=True)`, `store_weights`,
 `write_clusters`, `drop_clusters`, `contact_qc(store=True)`, the
-`normalize_*` functions and the entry functions edit a file through a staged
+`normalize_*` functions, `write_dendrograms`, `drop_dendrograms`,
+`compute_dendrograms` (unless `store=False`) and the entry functions edit a
+file through a staged
 copy, under its lock taken before their first read, and replace it once the
 copy validates (see [In-place writes](../format.md#in-place-writes)). A caller
 that computes from a map and writes it holds the lock from before its read to
@@ -191,3 +194,17 @@ except Exception:
     options:
       heading: "Parsing genomes tables"
       toc_label: "Parsing genomes tables"
+
+::: metacooler.io.dendrograms
+    options:
+      toc_label: "Dendrograms"
+      heading: "Dendrograms"
+      members:
+        - write_dendrograms
+        - drop_dendrograms
+        - read_dendrograms
+
+`write_dendrograms` and `drop_dendrograms` are re-exported at the top level:
+the way another tool stores its own hierarchical clustering of a map's genomes,
+or of a genome's contigs, read back with `MetaCooler.dendrograms` (see
+[the format](../format.md#dendrograms)).

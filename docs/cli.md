@@ -565,7 +565,7 @@ metacooler collect *.cool \
 
 ## Edit an existing map { #edit }
 
-Four commands change a map that already exists, each a different part of it,
+Five commands change a map that already exists, each a different part of it,
 and none re-bins a single contact.
 
 | Command | What it changes | Cost |
@@ -573,16 +573,18 @@ and none re-bins a single contact.
 | [`reassign`](#reassign) | Which genome each contig belongs to — moving contigs, merging or splitting MAGs, renaming a genome, unbinning contigs — and everything that follows from it: the `/genomes` rows and their ids, the per-genome QC counts, and possibly the contig layout. | Seconds when the contigs keep their places (plus a copy of the file, in place or not); a rewrite of every pixel when restoring a genome-grouped layout means moving them ([why](#reassign-layout)). |
 | [`annotate`](#annotate) | The metadata columns of `/genomes` and `/contigs` — completeness, taxonomy, coverage, … — never the assignment or any column derived from it. | Seconds, plus a copy of the file in place. |
 | [`normalize`](#normalize) | A weight column of `/bins` — ICE (by default genome by genome), NormCC or HiCzin — and never a pixel. Any other tool's normalization is stored the same way, from Python. | One pass over the pixels (tens for `ice`), plus a copy of the file and its full validation. |
+| [`dendrogram`](#dendrogram) | The `/dendrograms` group: hierarchical clusterings of the genomes and of each genome's contigs, from their contacts. | One pass over the pixels, plus a copy of the file. |
 | [`metadata`](#metadata) | The free-form `metadata` attribute: sample, enzyme, sequencing run, … | A copy of the file. |
 
 `reassign` and `annotate` write either an edited copy (`-o`) or the map itself
-(`--inplace`); `normalize`, `metadata` and `qc --store` always edit the map
-itself, as `cooler balance` does.
+(`--inplace`); `normalize`, `dendrogram`, `metadata` and `qc --store` always
+edit the map itself, as `cooler balance` does.
 
 An edit of the map itself — `reassign --inplace`, `annotate --inplace`,
-`normalize`, `metadata add|remove|load`, `qc --store`, the collection commands
-`cp`, `mv` and `rm` and, from Python, `store_weights`, `write_clusters`,
-`drop_clusters` and the entry functions — never writes the map: under the map's
+`normalize`, `dendrogram`, `metadata add|remove|load`, `qc --store`, the
+collection commands `cp`, `mv` and `rm` and, from Python, `store_weights`,
+`write_clusters`, `drop_clusters`, `write_dendrograms`, `drop_dendrograms` and
+the entry functions — never writes the map: under the map's
 lock, taken before it reads the map, it writes a **staged copy** in a private
 directory beside it, validates it in full, and renames it over the map. So the
 map is whole whatever stops the edit — an error, Ctrl-C, a failed validation.
@@ -1194,6 +1196,63 @@ metacooler network gut_T0.metacool --level contig \
 # What the map now holds
 metacooler normalize list gut_T0.metacool
 ```
+
+### `dendrogram` { #dendrogram }
+
+Cluster the map's genomes, and the contigs of each genome, hierarchically,
+from the contacts between them, and store the dendrograms in the map's
+[`/dendrograms` group](format.md#dendrograms), replacing those it holds.
+**API:** `metacooler.compute_dendrograms` (`metacooler.ops.dendrogram`); a
+tool's own dendrograms are stored with `metacooler.write_dendrograms` and
+removed with `metacooler.drop_dendrograms` (`metacooler.io.dendrograms`); they
+are read back with `MetaCooler.dendrograms` and `MetaCooler.dendrogram(genome)`,
+each a `metacooler.Dendrogram` (its leaves, its scipy linkage matrix, and
+`to_newick()`).
+
+```console
+metacooler dendrogram METACOOL_PATH [OPTIONS]
+```
+
+Two levels, both by default: **one dendrogram of the genomes**, from the
+contacts between them, and **one of the contigs of each genome** of two
+contigs or more, from the contacts between its contigs. `__unbinned__` is no
+genome: neither it nor its contigs are in a dendrogram (their contacts count
+in the hits of what they touch). The distance between two units is
+`-log10(C / sqrt(H1 * H2))`: their contacts, divided by the geometric mean of
+their *hits* — the read ends their contacts put on each, anywhere in the map —
+which is metaTOR's `empirical_hit` normalization of the contacts, applied to
+whole units; two units without a contact are a decade past the weakest
+contact. The linkage is `average` (UPGMA) by default, and the branches of a
+dendrogram of 1,000 leaves or fewer are flipped so that neighbouring leaves
+are as close as the tree allows (scipy's `optimal_leaf_ordering`): a viewer
+that lays a genome's contigs out in the order of their dendrogram's leaves
+draws its contact map with the contigs in contact side by side. Each
+dendrogram's leaves are stored in that order.
+
+```bash
+metacooler dendrogram gut_T0.metacool                          # both levels
+metacooler dendrogram gut_T0.metacool --level genome --newick genomes.nwk
+metacooler dendrogram gut_T0.metacool --balance normcc --method complete
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--level` | both | What to cluster: `genome`, the genomes; `contig`, the contigs of each genome. Repeat for both. |
+| `--method` | `average` | The linkage: the height of a merge is the mean (`average`), largest (`complete`) or smallest (`single`) distance between its two sides, or WPGMA's (`weighted`). |
+| `--balance NAME` | — | Sum the contacts balanced with this weight column of `/bins` ([`normalize`](#normalize)) rather than the raw counts. The dendrograms then depend on the weight: a later `normalize --force` of it drops them. |
+| `--optimal-ordering/--no-optimal-ordering` | on | Order the leaves optimally, for dendrograms of 1,000 leaves or fewer (the cost grows as the cube of the leaves: 1.4 s at 1,000). |
+| `--max-leaves N` | `5000` | Leave out, with a warning, the dendrogram of more genomes, or of a genome of more contigs: its distances take `4 × N × (N − 1)` bytes. |
+| `--newick FILE` | — | Also write the dendrograms as Newick, one per line: the genomes' first (its root named `genomes`), then each genome's (its root named after the genome), branch lengths as differences of heights. |
+| `--chunksize N` | `50000000` | Pixels read per chunk. |
+| `-f, --force` | off | Overwrite the `--newick` file. |
+| `-v, --verbose` / `-q, --quiet` | off | Debug logging / warnings and errors only. |
+
+The dendrograms are derived data: they record what they were computed from
+(`depends_on`: the pixels, the assignment, the weight they were balanced
+with), and an edit that changes it drops them, with a warning. A `reassign`
+that moves no contig keeps them, renumbered; `binnify` and `zoomify` keep
+them unless they were balanced (no weight is carried); `merge` and
+`binnify --level genome` drop them. See [the format](format.md#dendrograms).
 
 ### `metadata` { #metadata }
 

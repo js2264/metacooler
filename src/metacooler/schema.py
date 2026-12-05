@@ -548,6 +548,335 @@ def _check_clusters(
         )
 
 
+#: The optional group of a map's dendrograms (see docs/format.md#dendrograms):
+#: the hierarchical clusterings of its genomes and of each genome's contigs,
+#: the columns of its three tables, and its two indexes: the leaves
+#: (``leaf_offset``) and the merges (``merge_offset``) of each dendrogram.
+DENDROGRAMS_GROUP = "dendrograms"
+DENDROGRAM_TABLE_COLUMNS = ("level", "genome", "n_leaves")
+DENDROGRAM_LEAF_COLUMNS = ("dendrogram_id", "unit")
+DENDROGRAM_MERGE_COLUMNS = ("dendrogram_id", "left", "right", "height", "size")
+DENDROGRAM_INDEXES = ("leaf_offset", "merge_offset")
+#: ``table/genome`` of the dendrogram of the genomes, whose leaves are no
+#: genome's contigs.
+NO_GENOME = -1
+
+
+def dendrogram_attributes(group: h5py.Group) -> tuple[dict, list[str]]:
+    """The ``@parameters`` and ``@depends_on`` of a ``/dendrograms`` group.
+
+    Args:
+        group: The ``/dendrograms`` group.
+
+    Returns:
+        The parameters of the run that computed the dendrograms (a dict), and
+        what they were computed from: ``pixels``, ``genome_id``,
+        ``contigs/<column>`` and ``bins/<weight>`` entries.
+
+    Raises:
+        MetaCoolerFormatError: If either attribute is missing, the parameters
+            are not a JSON object, or ``depends_on`` is not a list of text.
+    """
+    raw = _attr(group, "parameters")
+    if raw is None:
+        raise MetaCoolerFormatError("/dendrograms has no 'parameters' attribute")
+    try:
+        parameters = json.loads(str(raw))
+    except ValueError as exc:
+        raise MetaCoolerFormatError(
+            f"/dendrograms attrs['parameters'] is not JSON: {exc}"
+        ) from exc
+    if not isinstance(parameters, dict):
+        raise MetaCoolerFormatError(
+            "/dendrograms attrs['parameters'] must be a JSON object"
+        )
+    depends = group.attrs.get("depends_on")
+    if depends is None:
+        raise MetaCoolerFormatError("/dendrograms has no 'depends_on' attribute")
+    if isinstance(depends, (str, bytes)):
+        depends = [depends]
+    entries = [
+        value.decode("utf-8") if isinstance(value, bytes) else value
+        for value in np.atleast_1d(np.asarray(depends, dtype=object)).tolist()
+    ]
+    if not all(isinstance(value, str) and value for value in entries):
+        raise MetaCoolerFormatError(
+            "/dendrograms attrs['depends_on'] must be a list of non-empty text"
+        )
+    return parameters, entries
+
+
+def _check_dendrograms_structure(group: h5py.Group) -> None:
+    """The O(n_columns) checks of a ``/dendrograms`` group (see :func:`validate`).
+
+    Args:
+        group: The ``/dendrograms`` group.
+
+    Raises:
+        MetaCoolerFormatError: If an attribute, a table, a column or an index
+            is missing, the columns of a table have unequal lengths, or an
+            index is not one entry longer than the table of dendrograms and
+            does not bracket its own table.
+    """
+    dendrogram_attributes(group)
+    lengths = {}
+    for table, columns in (
+        ("table", DENDROGRAM_TABLE_COLUMNS),
+        ("leaves", DENDROGRAM_LEAF_COLUMNS),
+        ("merges", DENDROGRAM_MERGE_COLUMNS),
+    ):
+        if not isinstance(group.get(table), h5py.Group):
+            raise MetaCoolerFormatError(f"Missing group: /dendrograms/{table}")
+        for column in columns:
+            if column not in group[table]:
+                raise MetaCoolerFormatError(
+                    f"Missing column in /dendrograms/{table}: {column}"
+                )
+        lengths[table] = _table_length(group[table], f"dendrograms/{table}")
+    indexes = group.get("indexes")
+    for name in DENDROGRAM_INDEXES:
+        if not isinstance(indexes, h5py.Group) or name not in indexes:
+            raise MetaCoolerFormatError(f"Missing index: /dendrograms/indexes/{name}")
+    assert isinstance(indexes, h5py.Group)  # each index was found in it
+    for name, table in (("leaf_offset", "leaves"), ("merge_offset", "merges")):
+        _check_offset_ends(indexes[name], name, lengths["table"] + 1, lengths[table])
+
+
+def _check_dendrograms(
+    group: h5py.Group, genome_ids: np.ndarray, n_genomes: int
+) -> None:
+    """The full check of a ``/dendrograms`` group (see docs/format.md#dendrograms).
+
+    The merges of each dendrogram must be a linkage of its leaves, monotone,
+    its leaves stored in the order it is drawn (:func:`linkage_problem`).
+
+    Args:
+        group: The ``/dendrograms`` group, structurally checked already.
+        genome_ids: ``/contigs/genome_id``, as int64.
+        n_genomes: Rows of ``/genomes``.
+
+    Raises:
+        MetaCoolerFormatError: If a column is not of its type; a level is
+            neither ``genome`` nor ``contig``, or comes with the wrong
+            ``genome``; there is more than one dendrogram of the genomes, it
+            is not the first, or the dendrograms of contigs are not in
+            ascending genome order, each genome once; a dendrogram has fewer
+            than two leaves; an index does not match ``n_leaves``; a row is
+            filed under another dendrogram than its index says; a leaf is not
+            a row of ``/genomes`` (or ``/contigs``, of the dendrogram's
+            genome) or is repeated; or the merges of a dendrogram are not a
+            valid, monotone linkage of its leaves in the stored order.
+    """
+    table, leaves, merges = group["table"], group["leaves"], group["merges"]
+    integers = (
+        (table, ("genome", "n_leaves")),
+        (leaves, DENDROGRAM_LEAF_COLUMNS),
+        (merges, ("dendrogram_id", "left", "right", "size")),
+        (group["indexes"], DENDROGRAM_INDEXES),
+    )
+    for node, columns in integers:
+        for column in columns:
+            if node[column].dtype.kind not in "iu":
+                raise MetaCoolerFormatError(
+                    f"{node.name}/{column} must hold integers, not {node[column].dtype}"
+                )
+    if merges["height"].dtype.kind != "f":
+        raise MetaCoolerFormatError(
+            f"/dendrograms/merges/height must hold floats, not {merges['height'].dtype}"
+        )
+    levels = [
+        value.decode("utf-8", "replace") if isinstance(value, bytes) else str(value)
+        for value in table["level"][()]
+    ]
+    unknown = sorted(set(levels) - {"genome", "contig"})
+    if unknown:
+        raise MetaCoolerFormatError(
+            f"/dendrograms/table/level must be 'genome' or 'contig', got {unknown[0]!r}"
+        )
+    is_genome = np.array([level == "genome" for level in levels], dtype=bool)
+    genomes = np.asarray(table["genome"][()]).astype(np.int64)
+    n_dendrograms = len(levels)
+    if np.count_nonzero(is_genome) > 1 or (is_genome.any() and not is_genome[0]):
+        raise MetaCoolerFormatError(
+            "/dendrograms holds one dendrogram of the genomes at most, as its first row"
+        )
+    if np.any(genomes[is_genome] != NO_GENOME):
+        raise MetaCoolerFormatError(
+            f"/dendrograms/table/genome is {NO_GENOME} for the dendrogram of the "
+            "genomes"
+        )
+    of_contigs = genomes[~is_genome]
+    if of_contigs.size and (np.min(of_contigs) < 0 or np.max(of_contigs) >= n_genomes):
+        raise MetaCoolerFormatError(
+            f"/dendrograms/table/genome values out of range [0, {n_genomes})"
+        )
+    if np.any(np.diff(of_contigs) <= 0):
+        raise MetaCoolerFormatError(
+            "/dendrograms holds the dendrograms of contigs in ascending genome "
+            "order, one per genome at most"
+        )
+    sizes = np.asarray(table["n_leaves"][()]).astype(np.int64)
+    if np.any(sizes < 2):
+        raise MetaCoolerFormatError(
+            "/dendrograms/table/n_leaves must be at least 2: a dendrogram has two "
+            "leaves or more"
+        )
+    indexes = group["indexes"]
+    leaf_offset = np.asarray(indexes["leaf_offset"][()]).astype(np.int64)
+    merge_offset = np.asarray(indexes["merge_offset"][()]).astype(np.int64)
+    for name, offsets, counts in (
+        ("leaf_offset", leaf_offset, sizes),
+        ("merge_offset", merge_offset, sizes - 1),
+    ):
+        expected = np.zeros(n_dendrograms + 1, dtype=np.int64)
+        expected[1:] = np.cumsum(counts)
+        if not np.array_equal(offsets, expected):
+            raise MetaCoolerFormatError(
+                f"/dendrograms/indexes/{name} is inconsistent with table/n_leaves"
+            )
+    owners = np.arange(n_dendrograms, dtype=np.int64)
+    for node, offsets, counts in (
+        (leaves, leaf_offset, sizes),
+        (merges, merge_offset, sizes - 1),
+    ):
+        stored = np.asarray(node["dendrogram_id"][()]).astype(np.int64)
+        if not np.array_equal(stored, np.repeat(owners, counts)):
+            raise MetaCoolerFormatError(
+                f"{node.name}/dendrogram_id does not match the dendrograms' rows "
+                f"({offsets[-1]} expected, dendrogram by dendrogram)"
+            )
+    units = np.asarray(leaves["unit"][()]).astype(np.int64)
+    n_contigs = len(genome_ids)
+    whose = np.repeat(owners, sizes)
+    leaf_is_genome = is_genome[whose]
+    bounds = np.where(leaf_is_genome, n_genomes, n_contigs)
+    if units.size and (np.min(units) < 0 or np.any(units >= bounds)):
+        raise MetaCoolerFormatError(
+            "/dendrograms/leaves/unit values out of range: a row of /genomes in "
+            "the dendrogram of the genomes, of /contigs in a genome's"
+        )
+    contig_leaf = ~leaf_is_genome
+    if np.any(genome_ids[units[contig_leaf]] != genomes[whose[contig_leaf]]):
+        raise MetaCoolerFormatError(
+            "/dendrograms holds a dendrogram of a genome with a contig of another "
+            "genome: dendrograms are computed from the contig-to-genome "
+            "assignment, and a reassignment drops them"
+        )
+    key = whose * (max(n_genomes, n_contigs) + 1) + units
+    if _has_duplicates(key):
+        raise MetaCoolerFormatError(
+            "/dendrograms/leaves repeats a unit within a dendrogram"
+        )
+    left, right, size = (
+        np.asarray(merges[column][()]).astype(np.int64)
+        for column in ("left", "right", "size")
+    )
+    height = np.asarray(merges["height"][()]).astype(np.float64)
+    problem = linkage_problem(sizes, left, right, height, size)
+    if problem is not None:
+        row, what = problem
+        name = "of the genomes" if is_genome[row] else f"of genome {genomes[row]}"
+        raise MetaCoolerFormatError(f"/dendrograms: the dendrogram {name} {what}")
+
+
+def linkage_problem(
+    n_leaves: np.ndarray,
+    left: np.ndarray,
+    right: np.ndarray,
+    height: np.ndarray,
+    size: np.ndarray,
+    *,
+    drawn: bool = True,
+) -> tuple[int, str] | None:
+    """What is wrong, if anything, with the merges of a run of dendrograms.
+
+    Each dendrogram's merges must be a linkage of its leaves as scipy draws
+    one (``Z``, its leaves numbered ``0`` to ``n - 1`` and the merge of row
+    ``r`` numbered ``n + r``), checked in a few passes over every merge of
+    every dendrogram at once: each merge joins two nodes made before it, no
+    node is merged twice, each merge holds as many leaves as its two children
+    and is no lower than either, and -- unless *drawn* is false -- the leaves
+    are numbered in the order the dendrogram is drawn (each merge's left
+    child's leaves just before its right child's: ``leaves_list(Z)`` is
+    ``0, 1, ..., n - 1``). scipy's ``is_valid_linkage`` checks less: nothing
+    of a dendrogram of two leaves, and no size.
+
+    Args:
+        n_leaves: The leaves of each dendrogram, two or more.
+        left: The left child of each merge, dendrogram after dendrogram, a
+            node of its own dendrogram.
+        right: The right child of each merge.
+        height: The height of each merge.
+        size: How many leaves each merge holds.
+        drawn: Check that the leaves are in drawing order.
+
+    Returns:
+        ``(dendrogram, what)``: the first dendrogram found wrong, and what is
+        wrong with it, completing "the dendrogram ..."; ``None`` when nothing
+        is.
+    """
+    n_leaves = np.asarray(n_leaves, dtype=np.int64)
+    n_merges = n_leaves - 1
+    merge_offset = np.zeros(len(n_leaves) + 1, dtype=np.int64)
+    merge_offset[1:] = np.cumsum(n_merges)
+    owner = np.repeat(np.arange(len(n_leaves)), n_merges)
+    n = n_leaves[owner]
+    row = np.arange(len(owner)) - merge_offset[owner]
+    children = np.stack([left, right]).astype(np.int64)
+
+    def first(bad: np.ndarray) -> int:
+        return int(owner[np.flatnonzero(bad)[0]])
+
+    bad = ((children < 0) | (children >= n + row)).any(axis=0)
+    if bad.any():
+        return first(bad), "merges a node it does not have, or before it is made"
+    # Every node but the root once, as a number unique to its dendrogram.
+    node_offset = np.zeros(len(n_leaves) + 1, dtype=np.int64)
+    node_offset[1:] = np.cumsum(2 * n_leaves - 1)
+    nodes = node_offset[owner] + children
+    order = np.argsort(nodes, axis=None, kind="stable")
+    flat = nodes.ravel()[order]
+    twice = np.flatnonzero(flat[1:] == flat[:-1])
+    if twice.size:
+        # A position of the flattened (2, merges) array: its merge is the column.
+        return int(owner[order[twice[0]] % len(owner)]), "merges a node twice"
+    is_leaf = children < n
+    merge_row = np.where(is_leaf, 0, merge_offset[owner] + children - n)
+    child_size = np.where(is_leaf, 1, np.asarray(size, dtype=np.int64)[merge_row])
+    bad = np.asarray(size, dtype=np.int64) != child_size.sum(axis=0)
+    if bad.any():
+        return first(bad), "has a merge that does not hold its children's leaves"
+    height = np.asarray(height, dtype=np.float64)
+    bad = ~np.isfinite(height) | (height < 0)
+    if bad.any():
+        return first(bad), "has a merge of no finite, positive height"
+    child_height = np.where(is_leaf, 0.0, height[merge_row])
+    bad = height < child_height.max(axis=0)
+    if bad.any():
+        return first(bad), "has a merge lower than one of its children"
+    if not drawn or not len(owner):
+        return None
+    # The leftmost leaf under every node, by pointer jumping: each merge
+    # points at its left child, each leaf at itself, and the pointers are
+    # followed until they stand still -- a pass per doubling of the depth.
+    pointer = np.arange(node_offset[-1])
+    pointer[node_offset[owner] + n + row] = nodes[0]
+    while True:
+        jumped = pointer[pointer]
+        if np.array_equal(jumped, pointer):
+            break
+        pointer = jumped
+    leftmost = pointer - np.repeat(node_offset[:-1], 2 * n_leaves - 1)
+    lo = leftmost[nodes]
+    bad = lo[1] != lo[0] + child_size[0]
+    if bad.any():
+        return first(bad), (
+            "is not stored in the order it is drawn (each merge's left child's "
+            "leaves, then its right child's)"
+        )
+    return None
+
+
 def _has_duplicates(values: np.ndarray) -> bool:
     """Whether *values* repeats an entry: a sort and one adjacent comparison.
 
@@ -909,6 +1238,12 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
                 raise MetaCoolerFormatError("/clusters is not a group")
             _check_clusters_structure(clusters, n_contigs)
 
+        dendrograms = f.get(DENDROGRAMS_GROUP)
+        if dendrograms is not None:
+            if not isinstance(dendrograms, h5py.Group):
+                raise MetaCoolerFormatError("/dendrograms is not a group")
+            _check_dendrograms_structure(dendrograms)
+
         if not full:
             return
 
@@ -1102,6 +1437,10 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
         # --- the clustering rounds, when the map has them ---
         if clusters is not None:
             _check_clusters(clusters, n_contigs, contig_lengths.astype(np.int64))
+
+        # --- the dendrograms, when the map has them ---
+        if dendrograms is not None:
+            _check_dendrograms(dendrograms, genome_ids, n_genomes)
 
         # --- pixel ordering, range, and upper-triangle ---
         # Global bin1_id ordering is proven by the monotonicity of bin1_offset
