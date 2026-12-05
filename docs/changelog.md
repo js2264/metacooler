@@ -34,7 +34,7 @@ may break the interface, a patch release never does.
   from; `binnify --level contig` carries them; `merge` drops them. A map
   without the group is read and written as before. See
   [the format](format.md#dendrograms) and [the command](cli.md#dendrogram).
-  ([compare](https://github.com/js2264/metacooler/compare/devel...claude/hierarchical-clustering-dendrograms-oaspxa))
+  ([#45](https://github.com/js2264/metacooler/pull/45))
 
 ## [0.5.1] - 2026-12-01
 
