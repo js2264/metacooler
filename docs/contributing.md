@@ -354,12 +354,15 @@ written, `zensical.toml`'s `release` and `CITATION.cff`'s version and date.
 It turns `## Unreleased` into the version's section,
 `## [X.Y.Z] - YYYY-MM-DD`, commits `chore(release): vX.Y.Z` and tags `vX.Y.Z`.
 
-The tag starts `release.yml`: CI on the tagged commit; the sdist and the wheel
-built and checked (the tag is `v` and the wheel's version, the changelog has
-the version's section, the sdist ships `tests/data/`, the wheel installs and
-runs); PyPI, by [trusted publishing](https://docs.pypi.org/trusted-publishers/),
-with no stored token; and the GitHub release, its notes the changelog's
-section, the sdist and the wheel attached. `benchmarks.yml` runs on the tag
+The tag starts `release.yml`: the sdist and the wheel built and checked (the
+tag is `v` and the wheel's version, the changelog has the version's section,
+the sdist ships `tests/data/`, the wheel installs and runs); PyPI, by
+[trusted publishing](https://docs.pypi.org/trusted-publishers/), with no
+stored token; and the GitHub release, its notes the changelog's section, the
+sdist and the wheel attached. It does not run CI on the tag again: a release is
+cut from an up-to-date `devel` with green CI, the tagged tree differs from it
+by the version alone, and macOS runners are sometimes too scarce for CI to
+finish. `benchmarks.yml` runs on the tag
 too: it attaches the benchmarks to the release and publishes their page.
 `docs.yml` redeploys the site from `devel`'s push of the release commit, not
 from the tag, which the `github-pages` environment refuses.
