@@ -7,6 +7,8 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-06
+
 ### Added
 
 - **Dendrograms: a hierarchical clustering of the genomes, and of each
