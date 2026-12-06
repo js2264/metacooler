@@ -83,6 +83,11 @@ from metacooler.io.create import (
     _staged_output,
     _stream_remapped_pixels,
 )
+from metacooler.io.dendrograms import (
+    DEPENDS_ON_ASSIGNMENT,
+    carry_dendrograms,
+    warn_dropped_dendrograms,
+)
 from metacooler.io.staging import (
     copy_fresh,
     locked_when_inplace,
@@ -115,6 +120,7 @@ from metacooler.schema import (
     CLUSTERS_GROUP,
     CUSTOM_ORDERING,
     DEFAULT_CHUNKSIZE,
+    DENDROGRAMS_GROUP,
     GENOME_GROUPED_ORDERINGS,
     LAYOUT_CHOICES,
     ContigOrderStrategy,
@@ -820,6 +826,14 @@ def _write_relabelled(
                 "rows; refusing to write genome ids that would not line up."
             )
 
+        # The genomes' rows before the relabelling, which the dendrograms
+        # name them by.
+        old_genomes = pd.Index(
+            [
+                name.decode() if isinstance(name, bytes) else str(name)
+                for name in grp["genomes"]["name"][:]
+            ]
+        )
         if _SCRATCH in grp:
             del grp[_SCRATCH]
         try:
@@ -854,7 +868,17 @@ def _write_relabelled(
         if metadata is not None:
             write_metadata(grp, metadata)
         if assignment_changed:
+            # The dendrograms too, which depend on the assignment.
             drop_stale_weights(grp["bins"], assignment=True, why=_ASSIGNMENT)
+        else:
+            # Every genome keeps its contigs, maybe not its row.
+            carry_dendrograms(
+                grp,
+                grp,
+                genome_map=pd.Index(genomes["name"].astype(str)).get_indexer(
+                    old_genomes
+                ),
+            )
         del grp[_SCRATCH]
 
 
@@ -862,7 +886,16 @@ def _write_relabelled(
 #: and metacooler's; a legacy ``assembly-name`` is carried as
 #: ``genome-assembly``), the pixel columns and the index datasets.
 _REGROUP_ROOT_MEMBERS = frozenset(
-    {"genomes", "contigs", "bins", "pixels", "indexes", "chroms", CLUSTERS_GROUP}
+    {
+        "genomes",
+        "contigs",
+        "bins",
+        "pixels",
+        "indexes",
+        "chroms",
+        CLUSTERS_GROUP,
+        DENDROGRAMS_GROUP,
+    }
 )
 _REGROUP_ROOT_ATTRS = frozenset(
     {
@@ -941,6 +974,7 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
                         f"({', '.join(sorted(column.attrs))})"
                     )
         dropped += _clusters_not_carried(grp)
+        dropped += _dendrograms_not_carried(grp)
     return dropped
 
 
@@ -953,22 +987,38 @@ def _clusters_not_carried(grp: h5py.Group) -> list[str]:
     datasets -- is lost: it is found by rebuilding the group in memory and
     comparing the two.
     """
-    import uuid
-
     from metacooler.io.clusters import _read_group, _write_group
 
-    if CLUSTERS_GROUP not in grp:
+    return _not_rebuilt(grp, CLUSTERS_GROUP, _read_group, _write_group)
+
+
+def _dendrograms_not_carried(grp: h5py.Group) -> list[str]:
+    """What a re-grouping would not carry of the map's ``/dendrograms``, which
+    it rebuilds from their table, leaves and merges
+    (:func:`metacooler.io.dendrograms.carry_dendrograms`), as
+    :func:`_clusters_not_carried` says of the clusters."""
+    from metacooler.io.dendrograms import _read_group, _write_group
+
+    return _not_rebuilt(grp, DENDROGRAMS_GROUP, _read_group, _write_group)
+
+
+def _not_rebuilt(grp: h5py.Group, name: str, read, write) -> list[str]:
+    """What the group *name* of a map holds that rebuilding it from what
+    *read* gives with *write* does not, each named (none without the group)."""
+    import uuid
+
+    if name not in grp:
         return []
-    source = grp[CLUSTERS_GROUP]
+    source = grp[name]
     with h5py.File(
         f"metacooler-probe-{uuid.uuid4().hex}.h5",
         "w",
         driver="core",
         backing_store=False,
     ) as probe:
-        rebuilt = probe.create_group(CLUSTERS_GROUP)
-        _write_group(rebuilt, _read_group(source))
-        return _not_in(source, rebuilt, f"/{CLUSTERS_GROUP}")
+        rebuilt = probe.create_group(name)
+        write(rebuilt, read(source))
+        return _not_in(source, rebuilt, f"/{name}")
 
 
 def _not_in(node: h5py.Group | h5py.Dataset, rebuilt, prefix: str) -> list[str]:
@@ -1076,10 +1126,23 @@ def _rewrite_regrouped(
     )
     # cooler wrote the carried weights' values but not their attributes; and
     # the clustering rounds name contigs by row: renumber them with the rows.
+    # So do the dendrograms, genomes and contigs, when no contig moved: they
+    # depend on the assignment.
     new_row = pd.Index(contig_order).get_indexer(mc.contigs["name"].astype(str))
     with mc.open() as src, h5py.File(target, "r+") as dst:
         restore_weight_attrs(dst["bins"], carried_attrs)
         copy_clusters(src, dst, new_row, contigs["length"].to_numpy(np.int64))
+        if not assignment_changed:
+            carry_dendrograms(
+                src,
+                dst,
+                genome_map=pd.Index(genomes["name"].astype(str)).get_indexer(
+                    mc.genomes["name"].astype(str)
+                ),
+                contig_map=new_row,
+            )
+        elif DENDROGRAMS_GROUP in src:
+            warn_dropped_dendrograms([DEPENDS_ON_ASSIGNMENT])
 
 
 def _carried_contig_qc(block: object, old_contigs: pd.DataFrame) -> pd.DataFrame | None:

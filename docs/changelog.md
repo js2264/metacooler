@@ -7,6 +7,35 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+### Added
+
+- **Dendrograms: a hierarchical clustering of the genomes, and of each
+  genome's contigs.** `metacooler dendrogram MAP` (`metacooler.compute_dendrograms`
+  from Python) clusters the genomes of a map from the contacts between them,
+  and the contigs of each genome from the contacts within it, and stores the
+  trees in the map, in a new optional group, `/dendrograms`. The distance
+  between two genomes, or two contigs, is `-log10` of their contacts divided
+  by the geometric mean of their hits — metaTOR's `empirical_hit`
+  normalization —, merged with average linkage by default (`--method`), the
+  branches flipped so that neighbouring leaves are as close as the tree
+  allows (`--no-optimal-ordering` to keep scipy's order), optionally from
+  contacts balanced with a weight (`--balance`); `--newick FILE` also writes
+  the trees as Newick. `__unbinned__` is in no tree, and a level or genome of
+  more than 5,000 leaves (`--max-leaves`) gets none, with a warning.
+  `MetaCooler.dendrograms`, `MetaCooler.dendrogram(genome)` and
+  `MetaCooler.dendrogram_parameters` read them back as `Dendrogram`s (names
+  of the leaves in the order they are drawn, scipy's linkage matrix,
+  `to_newick()`), and `metacooler.write_dendrograms`/`drop_dendrograms` store
+  or remove another tool's. The group records what the trees were computed
+  from, and every command that edits a map keeps it true: `reassign`
+  renumbers the trees with the genomes and contigs, and drops them, with a
+  warning, when it moves a contig; `annotate`, `normalize` and
+  `store_weights` drop them only when they replace what they were computed
+  from; `binnify --level contig` carries them; `merge` drops them. A map
+  without the group is read and written as before. See
+  [the format](format.md#dendrograms) and [the command](cli.md#dendrogram).
+  ([#45](https://github.com/js2264/metacooler/pull/45))
+
 ## [0.5.1] - 2026-12-01
 
 ### Changed

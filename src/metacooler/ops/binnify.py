@@ -25,7 +25,7 @@ from metacooler.qc import (
     strip_qc_columns,
     strip_qc_metadata,
 )
-from metacooler.schema import CLUSTERS_GROUP, DEFAULT_CHUNKSIZE
+from metacooler.schema import CLUSTERS_GROUP, DEFAULT_CHUNKSIZE, DENDROGRAMS_GROUP
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -809,9 +809,18 @@ def _write_rebinned_metacool(
 
     # Binned by contig, the contigs are the source's, row for row: so are its
     # clustering rounds. Binned by genome, they are not, and the rounds, which
-    # group the source's contigs, are dropped.
+    # group the source's contigs, are dropped. The dendrograms go with the
+    # rounds, and need the source's contacts between contigs, which a
+    # re-binning by contig keeps but a balancing weight's are not: no weight
+    # is carried.
     if source_uri:
         from metacooler.io.clusters import copy_clusters
+        from metacooler.io.dendrograms import (
+            carry_dendrograms,
+            stale_dendrograms,
+            warn_dendrograms_not_carried,
+        )
+        from metacooler.io.weights import weight_columns
         from metacooler.uri import parse_uri
 
         source_path, source_group = parse_uri(str(source_uri))
@@ -826,6 +835,18 @@ def _write_rebinned_metacool(
                     "binned by genome, has not: they are not carried.",
                     source_uri,
                     output,
+                )
+            balanced = stale_dendrograms(source, weights=weight_columns(source["bins"]))
+            if level == "contig" and not balanced:
+                carry_dendrograms(source, f)
+            elif DENDROGRAMS_GROUP in source:
+                warn_dendrograms_not_carried(
+                    source_uri,
+                    output,
+                    "they were computed with the weight "
+                    f"{balanced[0].removeprefix('bins/')}, which is not carried"
+                    if balanced
+                    else "binned by genome, it has none of its contigs",
                 )
 
     validate(output)

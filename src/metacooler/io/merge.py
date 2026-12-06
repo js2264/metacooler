@@ -47,6 +47,7 @@ from metacooler.qc import (
 from metacooler.schema import (
     COOLER_FORMAT,
     COOLER_FORMAT_URL,
+    DENDROGRAMS_GROUP,
     METACOOLER_FORMAT,
     METACOOLER_FORMAT_URL,
     METACOOLER_FORMAT_VERSION,
@@ -773,6 +774,9 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         genomes_hash = _hash_group(f0, "genomes")
         metadata_digests = _metadata_digests(f0)
         clusters_digest_first = clusters_digest(f0)
+        # The merged map sums the contacts of its inputs: no input's
+        # dendrograms are its own.
+        dendrograms_first = DENDROGRAMS_GROUP in f0
         # ``contig-ordering`` may be absent or explicitly null; normalise both
         # sides of the comparison so a missing attribute does not later become
         # ``f.attrs[...] = None``, which h5py rejects with a raw TypeError.
@@ -826,6 +830,8 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
                     f"storage-mode mismatch: {first} stores {storage_mode!r} but "
                     f"{inp} stores {other_mode!r}; a merge needs one."
                 )
+            if DENDROGRAMS_GROUP in f or dendrograms_first:
+                dendrograms_first = True
             if clusters_digest(f) != clusters_digest_first:
                 logger.warning(
                     "%s has other clustering rounds than %s (or none): the merged "
@@ -844,6 +850,14 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
                     ", ".join(differences),
                     first,
                 )
+
+    if dendrograms_first:
+        logger.warning(
+            "The dendrograms of the inputs are not carried to %s: they were "
+            "computed from each input's contacts, which the merged map sums. "
+            "Compute them again with 'metacooler dendrogram'.",
+            output,
+        )
 
     # Before any pixel is merged: reading every input's QC back is cheap, and
     # whether it adds up is better said before the long step than after it.

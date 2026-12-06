@@ -2,7 +2,7 @@
 
 Computation on already-open metacooler files: aggregation, re-binning,
 multi-resolution generation, visualisation, range parsing, normalization,
-contact QC and contact probability P(s). These act on files produced by the
+contact QC, contact probability P(s) and hierarchical clustering. These act on files produced by the
 [I/O functions](io.md).
 
 `aggregate`, `binnify`, and `zoomify` are re-exported at the top level, so
@@ -91,3 +91,25 @@ normalization in a map, and reads one back.
       members:
         - contact_probability
         - plot_ps
+
+::: metacooler.ops.dendrogram
+    options:
+      toc_label: "Hierarchical clustering"
+      heading: "Hierarchical clustering"
+      members:
+        - compute_dendrograms
+
+`compute_dendrograms` is re-exported at the top level
+(`metacooler.compute_dendrograms(...)`). The clustering itself -- the distances
+from the contacts, scipy's linkage, the drawing order and the Newick text --
+lives in `metacooler.dendrogram`, and takes any contacts, not only a map's:
+
+::: metacooler.dendrogram
+    options:
+      heading: "Dendrograms"
+      toc_label: "Dendrograms"
+      members:
+        - Dendrogram
+        - cluster
+        - unit_hits
+        - contact_distances

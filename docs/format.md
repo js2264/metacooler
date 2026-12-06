@@ -41,6 +41,7 @@ file.metacool  (HDF5)
 ├── /pixels     ← contacts
 ├── /indexes    ← fast-access offset arrays
 ├── /clusters   ← optional: the clustering rounds that led to /genomes
+├── /dendrograms ← optional: hierarchical clusterings of the genomes and of each genome's contigs
 └── /chroms     → soft link to /contigs               ← cooler compat
 ```
 
@@ -237,6 +238,110 @@ Of the maps they write from it, those they copy keep it as stored —
 level of `zoomify`, a copy of the map — and those they rewrite drop it: a
 re-grouping `reassign`, `binnify`, `merge`, and the coarser levels of
 `zoomify`.
+
+### `/dendrograms` group { #dendrograms }
+
+Optional. Hierarchical clusterings of the map's units, at two levels: one
+dendrogram of its **genomes**, and one of the **contigs of each genome**.
+`metacooler dendrogram` (`metacooler.compute_dendrograms`) computes them from
+the map's contacts; any tool may store its own with
+`metacooler.write_dendrograms`. `__unbinned__` is no genome: neither it nor
+its contigs are leaves of a dendrogram, and a genome of one contig has none.
+
+```
+/dendrograms
+├── @parameters              ← JSON object: how they were computed
+├── @depends_on              ← list of text: what they were computed from
+├── table/                   ← one row per dendrogram
+├── leaves/                  ← one row per leaf, dendrogram by dendrogram, left to right
+├── merges/                  ← one row per merge, dendrogram by dendrogram (scipy's linkage matrix)
+└── indexes/
+    ├── leaf_offset          ← leaves/ rows of each dendrogram
+    └── merge_offset         ← merges/ rows of each dendrogram
+```
+
+**`@parameters`**, a JSON object: `metacooler dendrogram` stores the `levels`
+computed, the linkage `method`, the `distance`, the weight the contacts were
+`balance`d with (`null` for raw counts), `optimal_ordering` and its bound,
+`max_leaves` and the `metacooler_version`.
+
+**`@depends_on`**, what the dendrograms were computed from, as a weight's
+`depends_on` says it: `pixels`, `genome_id` (the contig-to-genome assignment),
+`bins/<weight>` (the weight the contacts were balanced with) and
+`contigs/<column>`. A writer that changes one of them drops the group (below).
+
+**`table/`**, one row per dendrogram: the dendrogram of the genomes first, if
+any, then those of the contigs of a genome, by ascending genome, each genome
+once:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `level` | `S<n>` (fixed bytes) | `genome` (the dendrogram of the genomes) or `contig` (of one genome's contigs). |
+| `genome` | `int32` | Row of `/genomes` whose contigs the leaves are; `-1` at the `genome` level. |
+| `n_leaves` | `int32` | Number of leaves, two or more. |
+
+**`leaves/`**, one row per leaf, dendrogram after dendrogram, each one's in
+the order it is drawn, left to right:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `dendrogram_id` | `int32` | Row of `table/`. |
+| `unit` | `int32` | Row of `/genomes` (in the dendrogram of the genomes) or of `/contigs` (a contig of the dendrogram's genome), each once per dendrogram. |
+
+**`merges/`**, one row per merge, `n_leaves - 1` per dendrogram, in the order
+they were made: scipy's linkage matrix `Z`, with a dendrogram's leaves
+numbered `0` to `n - 1` in the order of `leaves/`, and the merge of its row
+`r` numbered `n + r`:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `dendrogram_id` | `int32` | Row of `table/`. |
+| `left`, `right` | `int32` | The two nodes merged: a leaf, or an earlier merge of the dendrogram. |
+| `height` | `float64` | Height of the merge, no lower than either child's (a leaf's is 0). |
+| `size` | `int32` | Number of leaves under it. |
+
+The leaves are stored **in the order the dendrogram is drawn**: each merge's
+left child's leaves come just before its right child's, so
+`scipy.cluster.hierarchy.leaves_list(Z)` is `0, 1, ..., n - 1`, and a viewer
+draws a dendrogram over its leaves in the order they are stored. `validate()`
+checks it, with the rest: each merge joins two nodes made before it, no node
+is merged twice, each `size` is its children's sum, and each `height` is
+finite and no lower than its children's.
+
+**`indexes/`** reads a dendrogram in two slices:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `leaf_offset` | `int64`, `n_dendrograms + 1` | The leaves of dendrogram `i` are the rows `leaf_offset[i]` to `leaf_offset[i + 1]` of `leaves/`. |
+| `merge_offset` | `int64`, `n_dendrograms + 1` | Its merges, the rows `merge_offset[i]` to `merge_offset[i + 1]` of `merges/`. |
+
+**The distance** `metacooler dendrogram` clusters with is that of
+`metacooler.dendrogram`: between two units (genomes, or two contigs of a
+genome), `-log10(C_ij / sqrt(H_i * H_j))`, where `C_ij` sums their contacts
+and `H_i` is the *hits* of unit `i`, the read ends its contacts in the whole
+map put on it (a contact within the unit counts twice): metaTOR's
+`empirical_hit` normalization, of whole units. Two units without a contact
+are a decade past the weakest contact of the dendrogram. The linkage is
+`average` (UPGMA) by default, and up to 1,000 leaves scipy's
+`optimal_leaf_ordering` flips the branches so that neighbouring leaves are as
+close as the tree allows.
+
+The group holds one run: `metacooler dendrogram` and `write_dendrograms`
+replace it whole. It is derived data, as a weight is, and the writers that
+make a map from a map keep it only where it still holds: `annotate`, `qc`,
+the `.mmetacool` entries and every in-place edit keep it as stored, unless an
+edit changes what it `depends_on` (a `/contigs` column it names, a weight it
+was balanced with replaced by `store_weights` or dropped with the
+assignment); `reassign` keeps it, genomes and contigs renumbered, when no
+contig changes genome, and drops it when one does; `binnify` by contig and
+`zoomify` keep it (a re-binning keeps every contact between two contigs)
+unless it was balanced, since no weight is carried; `binnify --level genome`
+and `merge` drop it, saying so. `create` and `collect` write maps without
+dendrograms, and `extract`, `aggregate` and `flatten` write plain cooler
+files. metacooler 0.5.1 and earlier, which know nothing of this group, read a
+map that holds it and keep it as stored through every edit that keeps the
+map's other groups, whether or not it still holds; their `reassign`, when it
+re-groups the contigs, drops it, naming it.
 
 ### Storage filters
 

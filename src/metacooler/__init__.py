@@ -28,10 +28,12 @@ from metacooler._version import __version__
 TYPE_CHECKING = False
 if TYPE_CHECKING:
     from metacooler.api import MetaCooler
+    from metacooler.dendrogram import Dendrogram
     from metacooler.io.annotate import annotate
     from metacooler.io.clusters import drop_clusters, write_clusters
     from metacooler.io.collect import collect
     from metacooler.io.create import from_cool, from_pairs
+    from metacooler.io.dendrograms import drop_dendrograms, write_dendrograms
     from metacooler.io.dump import dump_table
     from metacooler.io.extract import extract
     from metacooler.io.fasta import write_fasta
@@ -59,6 +61,7 @@ if TYPE_CHECKING:
     from metacooler.io.weights import read_weights, store_weights
     from metacooler.ops.aggregate import aggregate
     from metacooler.ops.binnify import binnify
+    from metacooler.ops.dendrogram import compute_dendrograms
     from metacooler.ops.normalize import (
         normalize_hiczin,
         normalize_ice,
@@ -89,6 +92,11 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     "annotate",
     "write_clusters",
     "drop_clusters",
+    # hierarchical clustering (dendrograms stored in /dendrograms)
+    "compute_dendrograms",
+    "write_dendrograms",
+    "drop_dendrograms",
+    "Dendrogram",
     "extract",
     "write_fasta",
     "flatten",
@@ -173,6 +181,24 @@ def __getattr__(name: str) -> object:
         from metacooler.io.clusters import drop_clusters as _drop_clusters
 
         return _drop_clusters
+    if name == "compute_dendrograms":
+        from metacooler.ops.dendrogram import (
+            compute_dendrograms as _compute_dendrograms,
+        )
+
+        return _compute_dendrograms
+    if name == "write_dendrograms":
+        from metacooler.io.dendrograms import write_dendrograms as _write_dendrograms
+
+        return _write_dendrograms
+    if name == "drop_dendrograms":
+        from metacooler.io.dendrograms import drop_dendrograms as _drop_dendrograms
+
+        return _drop_dendrograms
+    if name == "Dendrogram":
+        from metacooler.dendrogram import Dendrogram as _Dendrogram
+
+        return _Dendrogram
     if name == "annotate":
         from metacooler.io.annotate import annotate as _annotate
 
