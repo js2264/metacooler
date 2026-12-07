@@ -32,11 +32,11 @@ metacooler create pairs --help
 
 ```console
 metacooler create pairs \
-    --bins fragments.bed \
-    --contigs contigs2mag.tsv \
     --pairs contacts.pairs \
     --output output.metacool \
-    --genomes mag_table.tsv       ## <-- Optional
+    --contigs contigs2mag.tsv \  ## <-- Optional, highly recommended
+    --genomes mag_table.tsv \    ## <-- Optional, highly recommended
+    --bins fragments.bed         ## <-- Optional, defines what a pixel represents
 
 metacooler info output.metacool
 metacooler dump -t genomes output.metacool

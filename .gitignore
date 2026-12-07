@@ -43,6 +43,8 @@ CLAUDE.local.md
 *.mcool
 !tests/data/*cool
 *.pairs.gz
+MM133*
+
 # The test data is tracked, and the sdist ships it (CONVENTIONS.md § 2).
 !tests/data/*.pairs.gz
 outs/
@@ -53,6 +55,7 @@ NOTES.md
 TESTS.md
 TODO.md
 reviewed/
+
 # Environments and editors' files besides those above.
 env/
 venv/
