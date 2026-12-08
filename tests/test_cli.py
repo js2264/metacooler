@@ -7,8 +7,11 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import h5py
+import numpy as np
 import pandas as pd
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from metacooler.cli.main import cli
@@ -133,6 +136,45 @@ class TestAttrs:
     def test_attrs_group(self, runner, tiny_metacooler):
         result = runner.invoke(cli, ["attrs", str(tiny_metacooler), "/genomes"])
         assert result.exit_code == 0
+
+    def test_attrs_shows_the_writers_arrays_and_booleans_as_plain_yaml(
+        self, runner, tmp_path
+    ):
+        # depends_on, covariates and coefficients are arrays, divisive_weights
+        # a numpy boolean: each was a serialized numpy object.
+        path = tmp_path / "map.metacool"
+        shutil.copy(DATA / "assembly_1_rep1_1kb.metacool", path)
+        for args in (["dendrogram", str(path)], ["normalize", "normcc", str(path)]):
+            assert runner.invoke(cli, args).exit_code == 0
+        result = runner.invoke(cli, ["attrs", str(path)])
+        assert result.exit_code == 0, result.output
+        assert "!!python" not in result.stdout
+        tree = yaml.safe_load(result.stdout)
+        assert tree["dendrograms"]["@attrs"]["depends_on"] == ["pixels", "genome_id"]
+        weight = tree["bins"]["normcc"]["@attrs"]
+        assert weight["depends_on"] == ["pixels"]
+        assert weight["covariates"] == ["intercept", "log_length", "log_intra_contacts"]
+        assert len(weight["coefficients"]) == 3
+        assert all(isinstance(c, float) for c in weight["coefficients"])
+        assert weight["divisive_weights"] is False
+
+    def test_attrs_shows_any_attribute_as_plain_yaml(self, runner, tmp_path):
+        path = tmp_path / "map.metacool"
+        shutil.copy(DATA / "assembly_1_rep1_1kb.metacool", path)
+        with h5py.File(path, "r+") as f:
+            attrs = f["genomes"].attrs
+            attrs["matrix"] = np.arange(4, dtype=np.int32).reshape(2, 2)
+            attrs["names"] = np.array([b"a", b"null"])
+            attrs["flag"] = np.bool_(True)
+            attrs["empty"] = h5py.Empty("f8")
+        result = runner.invoke(cli, ["attrs", str(path), "/genomes"])
+        assert result.exit_code == 0, result.output
+        shown = yaml.safe_load(result.stdout)["@attrs"]
+        assert shown["matrix"] == [[0, 1], [2, 3]]
+        # An array's strings are kept as they are, not read as JSON.
+        assert shown["names"] == ["a", "null"]
+        assert shown["flag"] is True
+        assert shown["empty"].startswith("Empty")
 
 
 class TestAggregate:

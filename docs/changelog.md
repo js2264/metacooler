@@ -32,6 +32,14 @@ may break the interface, a patch release never does.
   when the genomes are clustered, so that an `annotate` replacing it drops
   them. See [Filtering with `--filter`](cli.md#filter).
 
+### Fixed
+
+- **`attrs` shows an array or a boolean attribute as YAML's list or boolean**,
+  not as a serialized numpy object: the dendrograms' and the normalizations'
+  `depends_on`, `normcc`'s `covariates` and `coefficients`, and the weights'
+  boolean flags were unreadable, and no YAML reader but PyYAML's unsafe one
+  could load them.
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

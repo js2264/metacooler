@@ -2287,6 +2287,11 @@ Specify the group **once**: giving both a URI group and a `GROUP_PATH`
 (`metacooler attrs reps.mmetacool::entries/rep1 /genomes`) is an error. The URI
 group used to be silently discarded, so the lookup hit the file root.
 
+The YAML holds plain values only: an attribute that is an array (a
+normalization's or the dendrograms' `depends_on`, `normcc`'s `covariates` and
+`coefficients`) is a list, a boolean `true` or `false`, and a string that holds
+JSON (`metadata`) its object.
+
 ### `check` { #check }
 
 Check the integrity of a `.metacool` file (or of every entry in an
