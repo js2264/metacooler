@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _cli_output import flat
 from click.testing import CliRunner
 
 from metacooler.cli.main import cli
@@ -325,14 +326,14 @@ class TestNetworkCLISelection:
             cli, ["network", str(a1_rep1_1kb), "--filter", "length > 1kb"]
         )
         assert result.exit_code == 2
-        assert "--filter" in result.output
+        assert "--filter" in flat(result.output)
 
     def test_an_unknown_genome_is_an_error(self, runner, a1_rep1_1kb):
         result = runner.invoke(
             cli, ["network", str(a1_rep1_1kb), "--genomes", "MAG_99"]
         )
         assert result.exit_code == 1
-        assert "MAG_99" in result.output
+        assert "MAG_99" in flat(result.output)
 
     def test_a_filter_keeping_nothing_is_an_error(self, runner, a1_rep1_1kb):
         result = runner.invoke(
@@ -340,7 +341,7 @@ class TestNetworkCLISelection:
             ["network", str(a1_rep1_1kb), "--filter", "genomes.length > 1Gb"],
         )
         assert result.exit_code == 1
-        assert "Nothing passed --filter" in result.output
+        assert "Nothing passed --filter" in flat(result.output)
 
     def test_help_lists_the_selection(self, runner):
         result = runner.invoke(cli, ["network", "--help"])

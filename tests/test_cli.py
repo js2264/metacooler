@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import pytest
 import yaml
+from _cli_output import flat
 from click.testing import CliRunner
 
 from metacooler.cli.main import cli
@@ -244,7 +245,7 @@ class TestAggregate:
             ["aggregate", str(tiny_metacooler), "--filter", "length>1", "-o", str(out)],
         )
         assert result.exit_code == 2
-        assert "--filter" in result.output
+        assert "--filter" in flat(result.output)
         assert not out.exists()
 
 
