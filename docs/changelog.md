@@ -31,6 +31,7 @@ may break the interface, a patch release never does.
   `filters`), and a `/contigs` column a filter reads in its `@depends_on`
   when the genomes are clustered, so that an `annotate` replacing it drops
   them. See [Filtering with `--filter`](cli.md#filter).
+  ([#47](https://github.com/js2264/metacooler/pull/47))
 
 ### Fixed
 
@@ -38,7 +39,7 @@ may break the interface, a patch release never does.
   not as a serialized numpy object: the dendrograms' and the normalizations'
   `depends_on`, `normcc`'s `covariates` and `coefficients`, and the weights'
   boolean flags were unreadable, and no YAML reader but PyYAML's unsafe one
-  could load them.
+  could load them. ([#47](https://github.com/js2264/metacooler/pull/47))
 
 ## [0.6.0] - 2026-12-06
 
