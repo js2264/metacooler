@@ -68,6 +68,7 @@ if TYPE_CHECKING:
         lock,
         staged_edit,
     )
+    from metacooler.io.taxonomy import drop_taxonomy, read_lineages, write_taxonomy
     from metacooler.io.weights import read_weights, store_weights
     from metacooler.ops.aggregate import aggregate
     from metacooler.ops.binnify import binnify
@@ -120,6 +121,10 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     "write_markers",
     "drop_markers",
     "Markers",
+    # the lineages of the genomes (stored in /taxonomy)
+    "write_taxonomy",
+    "drop_taxonomy",
+    "read_lineages",
     "extract",
     "write_fasta",
     "flatten",
@@ -263,6 +268,18 @@ def __getattr__(name: str) -> object:
         from metacooler.io.markers import Markers as _Markers
 
         return _Markers
+    if name == "write_taxonomy":
+        from metacooler.io.taxonomy import write_taxonomy as _write_taxonomy
+
+        return _write_taxonomy
+    if name == "drop_taxonomy":
+        from metacooler.io.taxonomy import drop_taxonomy as _drop_taxonomy
+
+        return _drop_taxonomy
+    if name == "read_lineages":
+        from metacooler.io.taxonomy import read_lineages as _read_lineages
+
+        return _read_lineages
     if name == "annotate":
         from metacooler.io.annotate import annotate as _annotate
 

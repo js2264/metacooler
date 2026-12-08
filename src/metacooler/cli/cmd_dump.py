@@ -50,6 +50,7 @@ def _given(ctx, name: str) -> bool:
             "scaffolds",
             "pieces",
             "markers",
+            "taxonomy",
             "all",
         ]
     ),
@@ -61,7 +62,8 @@ def _given(ctx, name: str) -> bool:
         "and 'members', one row per contig of a cluster; 'links', one row "
         "per link of a link set; the scaffolds of the genomes: 'scaffolds', "
         "one row per scaffold, and 'pieces', one row per piece of a contig in "
-        "one; or 'markers', one row per marker gene found on a contig. "
+        "one; 'markers', one row per marker gene found on a contig; or "
+        "'taxonomy', one row per genome classified, with its lineage. "
         "'genomes' and 'clusters' end with the statistics computed of each "
         "(N50, and the marker quality of a map with markers). Use 'all' to "
         "dump every table."
@@ -243,6 +245,7 @@ def dump(
                 "scaffolds",
                 "pieces",
                 "markers",
+                "taxonomy",
                 "all",
             ],
             table,

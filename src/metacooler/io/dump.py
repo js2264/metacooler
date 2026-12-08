@@ -189,6 +189,23 @@ def _markers_view(mc: MetaCooler, contig_ids: set[int] | None) -> pd.DataFrame:
     return hits
 
 
+def _taxonomy_view(mc: MetaCooler, contig_ids: set[int] | None) -> pd.DataFrame:
+    """The lineages of the map's genomes, one row per genome classified
+    (:attr:`metacooler.MetaCooler.taxonomy`): for a selection of contigs,
+    those of the genomes that hold one. Empty, with its header, without
+    lineages."""
+    from metacooler.io.taxonomy import TAXONOMY_COLUMNS
+
+    lineages = mc.taxonomy
+    if lineages is None:
+        return pd.DataFrame(columns=list(TAXONOMY_COLUMNS))
+    if contig_ids is not None:
+        held = mc.contigs.loc[sorted(contig_ids), "genome_id"].to_numpy(np.int64)
+        names = set(mc.genomes["name"].to_numpy(dtype=object)[held].tolist())
+        lineages = lineages[lineages["genome"].isin(names)].reset_index(drop=True)
+    return lineages
+
+
 def _with_stats(view: pd.DataFrame, stats: pd.DataFrame, what: str) -> pd.DataFrame:
     """*view*, its rows' statistics appended (:meth:`MetaCooler.genome_stats`,
     :meth:`MetaCooler.cluster_stats`, indexed as *view*'s table): but those
@@ -241,6 +258,7 @@ def dump_table(
         "scaffolds",
         "pieces",
         "markers",
+        "taxonomy",
         "all",
     ],
     genomes: list[str] | None = None,
@@ -277,7 +295,13 @@ def dump_table(
             (``/markers``), one row per marker found on a contig: ``contig``,
             ``set``, ``marker`` and ``count`` (see
             :attr:`metacooler.Markers.hits`); a selection keeps those of a
-            selected contig. ``"genomes"`` and ``"clusters"`` end with the
+            selected contig. ``"taxonomy"`` dumps the lineages of the genomes
+            (``/taxonomy``), one row per genome classified: ``genome``, the
+            taxon at each rank, then the ``tool``, ``version`` and
+            ``database`` that found it (see
+            :attr:`metacooler.MetaCooler.taxonomy`); a selection keeps those
+            of the genomes that hold a selected contig. ``"genomes"`` and
+            ``"clusters"`` end with the
             statistics computed of each genome or cluster
             (:meth:`metacooler.MetaCooler.genome_stats`,
             :meth:`~metacooler.MetaCooler.cluster_stats`), but one named as a
@@ -341,6 +365,8 @@ def dump_table(
             tables += ("scaffolds", "pieces")
         if mc.markers is not None:
             tables += ("markers",)
+        if mc.taxonomy is not None:
+            tables += ("taxonomy",)
         # Guard every destination up front so a clash on the last table does
         # not leave the first four already overwritten.
         for tbl in tables:
@@ -431,6 +457,8 @@ def dump_table(
         df = _scaffolds_view(mc, table, selected_contig_ids)
     elif table == "markers":
         df = _markers_view(mc, selected_contig_ids)
+    elif table == "taxonomy":
+        df = _taxonomy_view(mc, selected_contig_ids)
     elif table == "pixels":
         weights = read_weights(mc, balance) if balance is not None else None
         # Pre-compute filter parameters that are independent of chunk

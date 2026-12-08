@@ -45,6 +45,7 @@ file.metacool  (HDF5)
 ├── /links      ← optional: sets of links between genomes, contigs and clusters
 ├── /scaffolds  ← optional: the scaffolds of the genomes, as pieces of their contigs
 ├── /markers    ← optional: the marker genes found on the contigs
+├── /taxonomy   ← optional: the lineages of the genomes
 └── /chroms     → soft link to /contigs               ← cooler compat
 ```
 
@@ -159,6 +160,10 @@ the results of a stale row empty and its fingerprint that of its contigs. A
 stale row leaves the map well-formed: `validate()` does not refuse it. Stored
 sizes that are not what the contigs count, which no metacooler writer leaves,
 it does refuse (and `metacooler check` reports them under `structure`).
+
+Each lineage of [`/taxonomy`](#taxonomy) records the fingerprint of the contigs
+it was found for, and is read the same way: one whose fingerprint is no longer
+that of its genome's contigs is not shown.
 
 ### `/bins` group
 
@@ -767,6 +772,67 @@ decimals as Python's `round` does:
 | `markers_exact` | Whether the group's contigs were called together, as one genome, with no other contig (one `called_in`, which no other contig shares): its quality is then the one the tool found, whose gene caller trained on exactly those contigs. |
 
 A group without a present marker has 0 for the four numbers.
+
+### `/taxonomy` group { #taxonomy }
+
+Optional. The lineages of the map's genomes: for each genome a tool
+classified, the taxon it placed the genome in at each rank, from its domain
+down, and the tool that did — [GTDB-Tk](https://github.com/Ecogenomics/GTDBTk)
+for the genomes of bacteria and archaea,
+[geNomad](https://github.com/apcamargo/genomad) for viruses, or any other. A
+genome has one lineage at most, a MAG or a mobile element alike. A tool stores
+them with `metacooler.write_taxonomy` and removes them with
+`metacooler.drop_taxonomy` (`metacooler.io.taxonomy`); `metacooler taxonomy
+add` stores those of a tool's tables, which `metacooler.read_lineages` reads.
+They are read back with `MetaCooler.taxonomy`, the genomes named, and printed
+by `metacooler dump -t taxonomy`.
+
+```
+/taxonomy
+├── @sources                 ← JSON list: the tools that found the lineages
+└── table/                   ← one row per genome classified
+```
+
+**`@sources`**, a JSON list of one or more objects, one per tool, version and
+database that found a lineage of the table, each once: `tool`, the tool's name
+(non-empty, such as `GTDB-Tk`), `version`, and `database`, its database and
+release (such as `R220`), each empty if unknown. For instance
+`[{"tool": "GTDB-Tk", "version": "2.4.0", "database": "R220"}]`.
+
+**`table/`**, one row per genome classified, sorted by genome, each once:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `genome_id` | `int32` | The genome: a row of `/genomes`. |
+| `source` | `int32` | What found its lineage: an entry of `@sources`, each the source of a row. |
+| `fingerprint` | `uint64` | The [fingerprint](#fingerprints) of the contigs the genome held when its lineage was found. |
+| `domain`, `realm`, `kingdom`, `phylum`, `class`, `order`, `family`, `genus`, `species` | `S` | The taxon at each rank, without its prefix (`Bacillota`, not `p__Bacillota`): ASCII, empty where the tool assigned none, and given at one rank at least. `realm` and `kingdom` are ranks of viruses, which GTDB has not. |
+
+The table holds its columns alone, and the group nothing else.
+
+A lineage describes the contigs the genome held when the tool classified it:
+a contig that enters or leaves the genome may make it wrong. So, as a
+[stale](#fingerprints) row of `/genomes`, a row whose fingerprint is not that
+of its genome's contigs, or whose genome the map no longer has, is not shown:
+`MetaCooler.taxonomy` and `dump` skip it, with a warning that names its genome,
+and `metacooler check` reports it (its `genome rows` check). `validate()` does
+not refuse it, and the next `write_taxonomy` drops it.
+
+The writers that change the genomes carry the lineages by their contigs: each
+goes to the genome that holds the contigs it was found for — the same genome,
+or the one it became when renamed or renumbered — and is dropped, with a
+warning, when no genome holds them any more (a genome that lost or gained a
+contig, or `__unbinned__`, which takes none). So do `reassign`, in place or
+not, whatever its `--genomes` table gives; `binnify` by contig and `zoomify`;
+and `merge`, the first input's, with a warning about an input whose lineages
+differ. `binnify --level genome`, whose contigs are the genomes, gives each
+genome the lineage it had, unless stale. `annotate`, `normalize`, `qc`,
+`dendrogram`, `write_clusters`, `write_links`, `write_scaffolds`,
+`write_markers` and the `.mmetacool` entries keep them as stored. `create` and
+`collect` write maps without lineages, and `extract`, `aggregate` and `flatten`
+write plain cooler files. metacooler 0.6.0 and earlier, which know nothing of
+this group, keep it as stored: lineages whose contigs such an edit moved are
+not shown, and those of the genomes it renumbered neither.
 
 ### Digests { #digests }
 

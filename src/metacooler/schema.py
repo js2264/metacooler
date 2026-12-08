@@ -1954,6 +1954,177 @@ def _check_markers(group: h5py.Group, n_contigs: int) -> None:
             )
 
 
+# ----------------------------------------------------------------------
+# /taxonomy (see docs/format.md#taxonomy)
+# ----------------------------------------------------------------------
+#: The optional group of the lineages of a map's genomes (see
+#: docs/format.md#taxonomy): one per genome classified, with the tool that
+#: found it.
+TAXONOMY_GROUP = "taxonomy"
+#: Its table: one row per genome classified.
+TAXONOMY_TABLE = "table"
+#: The ranks of a lineage, from the broadest: a column of the table each.
+TAXONOMY_RANKS = (
+    "domain",
+    "realm",
+    "kingdom",
+    "phylum",
+    "class",
+    "order",
+    "family",
+    "genus",
+    "species",
+)
+#: The columns of the table.
+TAXONOMY_TABLE_COLUMNS = ("genome_id", "source", "fingerprint", *TAXONOMY_RANKS)
+#: The keys of each entry of the group's ``sources`` attribute.
+TAXONOMY_SOURCE_KEYS = ("tool", "version", "database")
+
+
+def taxonomy_sources(group: h5py.Group) -> list[dict]:
+    """The ``sources`` attribute of a ``/taxonomy`` group, checked.
+
+    Args:
+        group: The group.
+
+    Returns:
+        Each source: a dict of its ``tool``, ``version`` and ``database``.
+
+    Raises:
+        MetaCoolerFormatError: If the attribute is missing, or is not a JSON
+            list of one or more objects, each with a ``tool`` (non-empty
+            text), a ``version`` and a ``database`` (text, maybe empty), and
+            nothing else, no two alike.
+    """
+    path = f"/{TAXONOMY_GROUP}"
+    raw = _attr(group, "sources")
+    if raw is None:
+        raise MetaCoolerFormatError(f"{path} has no 'sources' attribute")
+    try:
+        sources = json.loads(str(raw))
+    except ValueError as exc:
+        raise MetaCoolerFormatError(
+            f"{path} attrs['sources'] is not JSON: {exc}"
+        ) from exc
+    if (
+        not isinstance(sources, list)
+        or not sources
+        or not all(
+            isinstance(entry, dict)
+            and set(entry) == set(TAXONOMY_SOURCE_KEYS)
+            and all(isinstance(entry[key], str) for key in TAXONOMY_SOURCE_KEYS)
+            and entry["tool"]
+            for entry in sources
+        )
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['sources'] must be a JSON list of one or more objects, "
+            "each with a 'tool' (non-empty text), a 'version' and a 'database' "
+            "(text, maybe empty), and nothing else"
+        )
+    keys = [tuple(entry[key] for key in TAXONOMY_SOURCE_KEYS) for entry in sources]
+    if len(set(keys)) != len(keys):
+        raise MetaCoolerFormatError(f"{path} attrs['sources'] lists a source twice")
+    return sources
+
+
+def _check_taxonomy_structure(group: h5py.Group) -> None:
+    """The O(n_columns) checks of a ``/taxonomy`` group (see :func:`validate`).
+
+    Raises:
+        MetaCoolerFormatError: If its ``sources`` attribute is not what
+            :func:`taxonomy_sources` checks; the group holds anything but its
+            table; or the table is not a group, lacks a column, holds one of
+            no table of the format, or columns of unequal lengths.
+    """
+    path = f"/{TAXONOMY_GROUP}"
+    taxonomy_sources(group)
+    for name in group:
+        if name != TAXONOMY_TABLE:
+            raise MetaCoolerFormatError(
+                f"{path}/{name} is none of the members of {path}: {TAXONOMY_TABLE}"
+            )
+    table = group.get(TAXONOMY_TABLE)
+    if not isinstance(table, h5py.Group):
+        raise MetaCoolerFormatError(f"Missing group: {path}/{TAXONOMY_TABLE}")
+    for column in TAXONOMY_TABLE_COLUMNS:
+        if column not in table:
+            raise MetaCoolerFormatError(
+                f"Missing column in {path}/{TAXONOMY_TABLE}: {column}"
+            )
+    extra = [column for column in table if column not in TAXONOMY_TABLE_COLUMNS]
+    if extra:
+        raise MetaCoolerFormatError(
+            f"{path}/{TAXONOMY_TABLE} holds columns that are none of its own "
+            f"({', '.join(TAXONOMY_TABLE_COLUMNS)}): {', '.join(extra)}"
+        )
+    _table_length(table, f"{TAXONOMY_GROUP}/{TAXONOMY_TABLE}")
+
+
+def _check_taxonomy(group: h5py.Group) -> None:
+    """The full check of a ``/taxonomy`` group (see docs/format.md#taxonomy),
+    once its structure is (:func:`_check_taxonomy_structure`).
+
+    A row of a genome the map no longer has, or whose contigs changed since
+    its lineage was found, is not refused: readers do not show it.
+
+    Raises:
+        MetaCoolerFormatError: If a column is not of its type; a genome id is
+            negative, or the rows are not sorted by genome, each once; a
+            source is not an entry of the ``sources`` attribute, or an entry
+            is the source of no row; a taxon is not ASCII; or a row has no
+            taxon at all.
+    """
+    path = f"/{TAXONOMY_GROUP}"
+    sources = taxonomy_sources(group)
+    table = group[TAXONOMY_TABLE]
+    where = f"{path}/{TAXONOMY_TABLE}"
+    genome = _integers(table, "genome_id", where)
+    if genome.size and genome.min() < 0:
+        raise MetaCoolerFormatError(
+            f"{where}/genome_id values must be 0 or more: each is a row of /genomes"
+        )
+    if np.any(np.diff(genome) <= 0):
+        raise MetaCoolerFormatError(
+            f"{where} is not sorted by genome_id, or repeats a genome"
+        )
+    source = _integers(table, "source", where)
+    if source.size and (source.min() < 0 or source.max() >= len(sources)):
+        raise MetaCoolerFormatError(
+            f"{where}/source values out of range [0, {len(sources)}): each is an "
+            f"entry of {path} attrs['sources']"
+        )
+    unused = np.bincount(source, minlength=len(sources)) == 0
+    if unused.any():
+        raise MetaCoolerFormatError(
+            f"The source {sources[_first_row(unused)]['tool']!r} of {path} is the "
+            f"source of no row of {where}"
+        )
+    if table["fingerprint"].dtype != np.uint64:
+        raise MetaCoolerFormatError(
+            f"{where}/fingerprint must hold uint64, not {table['fingerprint'].dtype}"
+        )
+    classified = np.zeros(len(genome), dtype=bool)
+    for rank in TAXONOMY_RANKS:
+        node = table[rank]
+        if not _is_text_dtype(node.dtype):
+            raise MetaCoolerFormatError(
+                f"{where}/{rank} must hold text, not {node.dtype}"
+            )
+        raw = np.asarray(node[()])
+        foreign = non_ascii_values(raw)
+        if foreign:
+            raise MetaCoolerFormatError(
+                f"{where}/{rank} must hold ASCII names, got {foreign[0]!r}"
+            )
+        classified |= np.char.str_len(np.asarray(_decode_text(raw), dtype=str)) > 0
+    if not classified.all():
+        raise MetaCoolerFormatError(
+            f"{where} holds a row of no taxon: a genome the tool did not classify "
+            "has no row"
+        )
+
+
 #: What the ids of ``/clusters`` and ``/dendrograms`` are rows of, whose
 #: digests (:func:`link_end_digest`) the groups record since metacooler 0.7.
 CLUSTER_DIGESTS = (LINK_END_CONTIGS,)
@@ -2477,6 +2648,12 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
                 raise MetaCoolerFormatError("/markers is not a group")
             _check_markers_structure(markers, n_contigs)
 
+        taxonomy = f.get(TAXONOMY_GROUP)
+        if taxonomy is not None:
+            if not isinstance(taxonomy, h5py.Group):
+                raise MetaCoolerFormatError("/taxonomy is not a group")
+            _check_taxonomy_structure(taxonomy)
+
         if not full:
             return
 
@@ -2681,6 +2858,8 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
             _check_scaffolds(scaffolds, f)
         if markers is not None and MARKERS_GROUP not in unmatched:
             _check_markers(markers, n_contigs)
+        if taxonomy is not None:
+            _check_taxonomy(taxonomy)
 
         # --- pixel ordering, range, and upper-triangle ---
         # Global bin1_id ordering is proven by the monotonicity of bin1_offset
@@ -3168,25 +3347,40 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
 
         try:
             stale = _stale_genome_rows(path, target_group)
+            unclassified = _stale_lineages(path, target_group)
         except (OSError, KeyError, ValueError, MetaCoolerFormatError) as exc:
             results.append(
                 CheckResult(
                     f"genome rows{suffix}",
                     False,
-                    f"/genomes could not be checked against /contigs: {exc}",
+                    f"/genomes and /taxonomy could not be checked against "
+                    f"/contigs: {exc}",
                 )
             )
         else:
-            results.append(
-                CheckResult(
-                    f"genome rows{suffix}",
-                    not stale,
+            problems = []
+            if stale:
+                problems.append(
                     f"{len(stale)} genome(s) hold other contigs than their "
                     f"/genomes row was written for: {_quoted(stale)}. Readers do "
                     "not show their results and QC columns; compute them "
                     "again (docs/format.md#fingerprints)."
-                    if stale
-                    else "every /genomes row describes the contigs its genome holds",
+                )
+            if unclassified:
+                problems.append(
+                    f"{len(unclassified)} /taxonomy row(s) describe other contigs "
+                    "than their genome holds, or a genome the map no longer has: "
+                    f"{_quoted(unclassified)}. Readers do not show them; classify "
+                    "those genomes again (docs/format.md#taxonomy)."
+                )
+            results.append(
+                CheckResult(
+                    f"genome rows{suffix}",
+                    not problems,
+                    " ".join(problems)
+                    if problems
+                    else "every /genomes and /taxonomy row describes the contigs "
+                    "its genome holds",
                 )
             )
 
@@ -3254,6 +3448,20 @@ def _stale_genome_rows(path: Path, group_path: str) -> list[str]:
         )
     names = checked.table["name"].to_numpy(dtype=object)
     return [str(name) for name in names[checked.stale]]
+
+
+def _stale_lineages(path: Path, group_path: str) -> list[str]:
+    """The genomes of a map whose ``/taxonomy`` row describes other contigs
+    than they hold now, by name (``#<id>`` for a genome the map no longer
+    has); none without the group."""
+    from metacooler.io.taxonomy import read_taxonomy
+
+    with h5py.File(path, "r") as f:
+        key = group_path.strip("/")
+        grp = f[key] if key else f
+        if not isinstance(grp.get(TAXONOMY_GROUP), h5py.Group):
+            return []
+        return read_taxonomy(grp)[1]
 
 
 def _unmatched_in(path: Path, group_path: str) -> dict[str, list[str]]:

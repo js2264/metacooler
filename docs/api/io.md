@@ -19,6 +19,8 @@ are re-exported at the top level, so `metacooler.from_pairs(...)` and
 | `write_dendrograms`, `drop_dendrograms` | `metacooler.io.dendrograms` |
 | `write_links`, `drop_links` | `metacooler.io.links` |
 | `write_scaffolds`, `drop_scaffolds`, `export_scaffolds`, `read_agp` | `metacooler.io.scaffolds` |
+| `write_markers`, `drop_markers`, `Markers` | `metacooler.io.markers` |
+| `write_taxonomy`, `drop_taxonomy`, `read_lineages` | `metacooler.io.taxonomy` |
 | `create_mmetacool`, `add_entry`, `remove_entry`, `copy_entry`, `copy_entry_cross_file`, `move_entry`, `list_entries` | `metacooler.io.mmetacool` |
 | `is_metacooler`, `is_mmetacooler`, `validate`, `validate_mmetacooler` | `metacooler.schema` |
 | `parse_uri` | `metacooler.uri` |
@@ -35,7 +37,8 @@ Note that `network` and `dump_table` name their output parameter `out`, not
 `write_clusters`, `drop_clusters`, `contact_qc(store=True)`, the
 `normalize_*` functions, `write_dendrograms`, `drop_dendrograms`,
 `compute_dendrograms` (unless `store=False`), `write_links`, `drop_links`,
-`write_scaffolds`, `drop_scaffolds` and the entry functions edit a
+`write_scaffolds`, `drop_scaffolds`, `write_markers`, `drop_markers`,
+`write_taxonomy`, `drop_taxonomy` and the entry functions edit a
 file through a staged
 copy, under its lock taken before their first read, and replace it once the
 copy validates (see [In-place writes](../format.md#in-place-writes)). A caller
@@ -296,6 +299,86 @@ metacooler.export_scaffolds("sample.metacool", agp="sample.agp")
 A piece is a whole contig unless `start` and `end` (from 0, the end excluded)
 cut it; `metacooler.read_agp(path)` reads the pieces of an AGP file in this
 form.
+
+::: metacooler.io.markers
+    options:
+      toc_label: "Marker genes"
+      heading: "Marker genes"
+      members:
+        - write_markers
+        - drop_markers
+        - Markers
+
+`write_markers`, `drop_markers` and `Markers` are re-exported at the top
+level: the way a tool stores the marker genes it finds on a map's contigs,
+read back with `MetaCooler.markers`. metacooler computes from them the quality
+of every genome, every cluster and any group of contigs each time it is read
+(see [the format](../format.md#markers)):
+
+```python
+import pandas as pd
+
+import metacooler
+
+sets = pd.DataFrame(
+    {
+        "set": ["Bact105", "Bact105", "Arch131"],
+        "marker": ["TIGR00001", "TIGR00002", "TIGR00003"],
+        "weight": [0.8, 1.2, 1.0],
+    }
+)
+hits = pd.DataFrame(
+    {
+        "contig": ["c12", "c40"],
+        "set": ["Bact105", "Bact105"],
+        "marker": ["TIGR00001", "TIGR00002"],
+        "count": [1, 2],
+    }
+)
+metacooler.write_markers(
+    "sample.metacool", sets, hits, parameters={"tool": "my-tool", "version": "1.0"}
+)
+mc = metacooler.MetaCooler("sample.metacool")
+mc.genome_stats()  # n50, ..., completeness, redundancy, ... per genome
+mc.group_stats({"bin_1": ["c12", "c40"]})  # any group of contigs
+```
+
+::: metacooler.io.taxonomy
+    options:
+      toc_label: "Taxonomy"
+      heading: "Taxonomy"
+      members:
+        - write_taxonomy
+        - drop_taxonomy
+        - read_lineages
+        - parse_lineage
+
+`write_taxonomy`, `drop_taxonomy` and `read_lineages` are re-exported at the
+top level: the way a tool stores the lineage it finds for each genome of a
+map, read back with `MetaCooler.taxonomy`. A lineage follows the contigs it
+was found for, and is not shown once they change (see
+[the format](../format.md#taxonomy)):
+
+```python
+import pandas as pd
+
+import metacooler
+
+lineages = pd.DataFrame(
+    {
+        "genome": ["MAG_3", "MAG_7"],
+        "domain": ["Bacteria", "Bacteria"],
+        "phylum": ["Bacillota", "Bacteroidota"],
+        "genus": ["Bacillus", ""],  # MAG_7 not placed in a genus
+    }
+)
+metacooler.write_taxonomy(
+    "sample.metacool", lineages, tool="GTDB-Tk", version="2.4.0", database="R220"
+)
+# Or from the tool's own tables:
+lineages = metacooler.read_lineages(["gtdbtk.bac120.summary.tsv"], "gtdbtk")
+metacooler.MetaCooler("sample.metacool").taxonomy  # genome, ranks, tool, ...
+```
 
 ## Results and labels { #results-and-labels }
 

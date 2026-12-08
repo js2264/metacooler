@@ -119,6 +119,27 @@ may break the interface, a patch release never does.
   A map without the group is read and written as before. See
   [the format](format.md#markers).
   ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Taxonomy: the lineage of each genome, stored in the map.** A tool that
+  classifies genomes stores the lineage it finds for each — the taxon at each
+  rank, `domain`, `realm`, `kingdom`, `phylum`, `class`, `order`, `family`,
+  `genus` and `species` — with `metacooler.write_taxonomy(MAP, LINEAGES,
+  tool=..., version=..., database=...)`, in a new optional group,
+  `/taxonomy`: one lineage per genome, a MAG or a mobile element alike, with
+  the tool, version and database that found it. `metacooler taxonomy add MAP
+  TABLE... -f gtdbtk|genomad|table` stores those of GTDB-Tk's summaries, of
+  geNomad's virus summaries (which classify contigs: a genome takes the
+  deepest lineage its contigs all agree on) or of any two-column table
+  (`metacooler.read_lineages`); `metacooler taxonomy drop` (`drop_taxonomy`)
+  removes them, `MetaCooler.taxonomy` reads them back, `metacooler dump -t
+  taxonomy` prints them (and `-t all` writes `<prefix>.taxonomy.tsv`) and
+  `metacooler tree` lists them. Each lineage records the fingerprint of the
+  contigs it was found for: `reassign`, `binnify`, `zoomify` and `merge`
+  carry it to the genome that holds them, renamed or renumbered, and drop it,
+  with a warning, when a contig enters or leaves the genome; a lineage whose
+  contigs another tool moved is not shown, and `metacooler check` reports it
+  (`genome rows`). A map without the group is read and written as before. See
+  [the format](format.md#taxonomy).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 - **A group whose units changed is not shown, rather than refused or read
   wrong.** `/clusters` now records the digest of the contigs it names, and
   `/dendrograms` those of the contigs and the genomes, as the link sets and

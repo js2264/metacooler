@@ -255,6 +255,7 @@ click.rich_click.COMMAND_GROUPS = {
                 "dendrogram",
                 "scaffolds",
                 "markers",
+                "taxonomy",
                 "metadata",
             ],
         },
@@ -335,6 +336,7 @@ from metacooler.cli import (  # noqa: E402, F401
     cmd_scaffolds,
     cmd_show,
     cmd_stack,
+    cmd_taxonomy,
     cmd_tree,
     cmd_zoomify,
 )

@@ -31,6 +31,7 @@ from metacooler.schema import (
     MARKERS_GROUP,
     NO_GENOME,
     SCAFFOLDS_GROUP,
+    TAXONOMY_GROUP,
     _decode_table_group,
     _decode_text,
     cluster_rounds,
@@ -1405,6 +1406,59 @@ class MetaCooler:
         out = self._stats_of(group, np.asarray(contig, dtype=np.int64), len(names))
         out.insert(0, "group", np.array(names, dtype=object))
         return out
+
+    # ------------------------------------------------------------------
+    # Taxonomy (see docs/format.md#taxonomy)
+    # ------------------------------------------------------------------
+
+    @property
+    def taxonomy(self) -> pd.DataFrame | None:
+        """The lineages of the map's genomes, or ``None`` without them.
+
+        A tool that classifies genomes stores them with
+        :func:`metacooler.write_taxonomy`; ``metacooler taxonomy add`` stores
+        those of GTDB-Tk's and geNomad's tables. One row per genome
+        classified, in the order of :attr:`genomes`: ``genome``, its name;
+        the taxon at each rank, ``domain``, ``realm``, ``kingdom``,
+        ``phylum``, ``class``, ``order``, ``family``, ``genus`` and
+        ``species`` (empty where the tool assigned none); and the ``tool``
+        that found it, its ``version`` and its ``database``. Read once and
+        kept, and checked on every read as :attr:`genomes` is.
+
+        A lineage describes the contigs the genome held when it was
+        classified: that of a genome whose contigs changed since, which a
+        tool other than metacooler moved, is not shown, with a warning
+        (``metacooler check`` names those genomes).
+        """
+        kept = self._taxonomy
+        return None if kept is None else kept.copy()
+
+    @_cached
+    def _taxonomy(self) -> pd.DataFrame | None:
+        from metacooler.fingerprints import genome_fingerprints
+        from metacooler.io.columns import named
+        from metacooler.io.taxonomy import read_taxonomy
+
+        names = self.genomes["name"].to_numpy(dtype=object)
+        with self.open() as grp:
+            if not isinstance(grp.get(TAXONOMY_GROUP), h5py.Group):
+                return None
+            frame, stale = read_taxonomy(
+                grp,
+                names,
+                genome_fingerprints(
+                    self._contig_names_raw, self._contig_genome_ids, len(names)
+                ),
+            )
+        if stale:
+            logger.warning(
+                "%s: the lineage of %d genome(s) is not shown: it was found for "
+                "other contigs than they hold now (%s). Classify them again.",
+                self.uri,
+                len(stale),
+                named(stale),
+            )
+        return frame
 
     def _link_end_names(self, end: str) -> np.ndarray:
         """The names of the units an end of a link set numbers, by id, as

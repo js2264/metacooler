@@ -108,6 +108,7 @@ from metacooler.io.staging import (
     recorded_uri,
     staged_inplace,
 )
+from metacooler.io.taxonomy import carry_taxonomy
 from metacooler.io.unmatched import drop_unmatched
 from metacooler.io.weights import (
     drop_stale_weights,
@@ -141,6 +142,7 @@ from metacooler.schema import (
     LINKS_GROUP,
     MARKERS_GROUP,
     SCAFFOLDS_GROUP,
+    TAXONOMY_GROUP,
     ContigOrderStrategy,
     Layout,
     ordered_columns,
@@ -923,10 +925,11 @@ def _write_relabelled(
             carry_dendrograms(grp, grp, genome_map=genome_map)
             carry_links(grp, grp, genome_map=genome_map)
         # The scaffolds of each genome that keeps its contigs, whatever the
-        # others do.
+        # others do; and the lineage of each, under its new name.
         carry_scaffolds(
             grp, grp, assignment=(old_genomes.to_numpy(dtype=object), old_genome_ids)
         )
+        carry_taxonomy(grp, grp, genome_names=old_genomes.to_numpy(dtype=object))
         del grp[_SCRATCH]
 
 
@@ -946,6 +949,7 @@ _REGROUP_ROOT_MEMBERS = frozenset(
         LINKS_GROUP,
         SCAFFOLDS_GROUP,
         MARKERS_GROUP,
+        TAXONOMY_GROUP,
     }
 )
 _REGROUP_ROOT_ATTRS = frozenset(
@@ -1034,6 +1038,7 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
         dropped += _links_not_carried(grp)
         dropped += _scaffolds_not_carried(grp)
         dropped += _markers_not_carried(grp)
+        dropped += _taxonomy_not_carried(grp)
     return dropped
 
 
@@ -1089,6 +1094,16 @@ def _markers_not_carried(grp: h5py.Group) -> list[str]:
     from metacooler.io.markers import _read_group, _write_group
 
     return _not_rebuilt(grp, MARKERS_GROUP, _read_group, _write_group)
+
+
+def _taxonomy_not_carried(grp: h5py.Group) -> list[str]:
+    """What a re-grouping would not carry of the map's ``/taxonomy``, which
+    it rebuilds from its sources and table
+    (:func:`metacooler.io.taxonomy.carry_taxonomy`), as
+    :func:`_clusters_not_carried` says of the clusters."""
+    from metacooler.io.taxonomy import _read_group, _write_group
+
+    return _not_rebuilt(grp, TAXONOMY_GROUP, _read_group, _write_group)
 
 
 def _not_rebuilt(grp: h5py.Group, name: str, read, write) -> list[str]:
@@ -1222,7 +1237,8 @@ def _rewrite_regrouped(
     # So do the dendrograms, genomes and contigs, when no contig moved: they
     # depend on the assignment. So do the link sets, but those that depend on
     # the assignment when a contig moved; the scaffolds of the genomes that
-    # keep their contigs; and the marker genes, which are of the contigs alone.
+    # keep their contigs; the marker genes, which are of the contigs alone; and
+    # the lineage of each genome that keeps its contigs, which follows them.
     new_row = pd.Index(contig_order).get_indexer(mc.contigs["name"].astype(str))
     genome_map = pd.Index(genomes["name"].astype(str)).get_indexer(
         mc.genomes["name"].astype(str)
@@ -1245,6 +1261,7 @@ def _rewrite_regrouped(
         )
         carry_scaffolds(src, dst, contig_map=new_row, weights=stale)
         carry_markers(src, dst, contig_map=new_row)
+        carry_taxonomy(src, dst)
 
 
 def _carried_contig_qc(block: object, old_contigs: pd.DataFrame) -> pd.DataFrame | None:

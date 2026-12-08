@@ -813,7 +813,8 @@ def _write_rebinned_metacool(
     # rounds, and need the source's contacts between contigs, which a
     # re-binning by contig keeps but a balancing weight's are not: no weight
     # is carried. So do the link sets and the scaffolds. The marker genes are
-    # of the contigs alone: carried with them. The labels of /genomes
+    # of the contigs alone: carried with them. The lineages of the genomes are
+    # of their sequences, which both keep. The labels of /genomes
     # (metacooler.io.columns) name the same genomes: they are marked again.
     if source_uri:
         from metacooler.io.clusters import copy_clusters
@@ -829,6 +830,7 @@ def _write_rebinned_metacool(
             carry_scaffolds,
             warn_scaffolds_not_carried,
         )
+        from metacooler.io.taxonomy import carry_taxonomy
         from metacooler.io.weights import weight_columns
         from metacooler.schema import LINKS_GROUP, MARKERS_GROUP, SCAFFOLDS_GROUP
         from metacooler.uri import parse_uri
@@ -880,6 +882,9 @@ def _write_rebinned_metacool(
                 warn_markers_not_carried(
                     source_uri, output, "binned by genome, it has none of its contigs"
                 )
+            # Binned by genome, each genome is one contig of the same sequence:
+            # its lineage holds, carried by name.
+            carry_taxonomy(source, f, by_name=level == "genome")
 
     validate(output)
     logger.info("Written rebinned metacool to %s", output)
