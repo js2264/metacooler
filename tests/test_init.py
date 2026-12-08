@@ -73,6 +73,8 @@ class TestInit:
             "write_dendrograms",
             "drop_dendrograms",
             "Dendrogram",
+            "write_links",
+            "drop_links",
             "extract",
             "write_fasta",
             "flatten",

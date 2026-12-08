@@ -42,6 +42,7 @@ file.metacool  (HDF5)
 ├── /indexes    ← fast-access offset arrays
 ├── /clusters   ← optional: the clustering rounds that led to /genomes
 ├── /dendrograms ← optional: hierarchical clusterings of the genomes and of each genome's contigs
+├── /links      ← optional: sets of links between genomes, contigs and clusters
 └── /chroms     → soft link to /contigs               ← cooler compat
 ```
 
@@ -342,6 +343,113 @@ files. metacooler 0.5.1 and earlier, which know nothing of this group, read a
 map that holds it and keep it as stored through every edit that keeps the
 map's other groups, whether or not it still holds; their `reassign`, when it
 re-groups the contigs, drops it, naming it.
+
+### `/links` group { #links }
+
+Optional. Sets of links between the map's units — its genomes, its contigs and
+the clusters of its [clustering rounds](#clusters) — each found by a tool and
+stored with what it found of each link. [metaTOR](https://github.com/koszullab/metaTOR)'s
+`host` stores one: the contacts between each mobile element, a cluster of its
+`mge` round, and each genome, the share of the element's contacts each genome
+takes, and whether the genome hosts it. A tool stores each of its sets with
+`metacooler.write_links` and removes one with `metacooler.drop_links`
+(`metacooler.io.links`); they are read back with `MetaCooler.link_sets` and
+`MetaCooler.links(name)`, the units named, and printed by
+`metacooler dump -t links`.
+
+```
+/links
+└── <name>/                  ← one group per set: non-empty ASCII, without '/', not starting with '.'
+    ├── @ends                ← list of two texts: what the sources and the targets are
+    ├── @directed            ← boolean
+    ├── @depends_on          ← list of text: what the links were found from
+    ├── @parameters          ← JSON object: how they were found
+    ├── @digests             ← JSON object: what the ids of each end were rows of
+    └── table/               ← one row per link
+```
+
+**`@ends`**, what the sources of the links are, then what their targets are,
+each one of:
+
+| End | The ids are |
+|-----|-------------|
+| `genomes` | rows of `/genomes`. |
+| `contigs` | rows of `/contigs`. |
+| `clusters/<round>` | the clusters of the round `<round>` of `/clusters`, numbered within the round in the order of `/clusters/table`: its first cluster is `0`. |
+
+**`@directed`**, whether a link goes from its source to its target. An
+undirected set joins units of one kind, its two ends the same, and stores each
+link once, from the lower of its two ids.
+
+**`@depends_on`**, what the links were found from, as a weight's
+`depends_on` says it: `pixels`, `genome_id` (the contig-to-genome
+assignment), `bins/<weight>` (the weight the contacts were balanced with),
+`contigs/<column>` (a `/contigs` column read) and `clusters/<round>` (a
+clustering round read). It names what the ends are made of too: `genome_id`
+for an end of `genomes`, `clusters/<round>` for an end of that round's
+clusters (an end of `contigs` depends on nothing). A writer that changes one
+of them drops the set (below).
+
+**`@parameters`**, a JSON object: how the links were found. By convention,
+`tool`, the command that finds them, which a writer that drops the set names
+in its warning, and `version`.
+
+**`@digests`**, a JSON object, one key per end: what the end's ids were rows
+of when the set was written, as `metacooler.schema.link_end_digest`
+computes it — the SHA-256, in hexadecimal, of the end's name and a NUL byte,
+the number of names in each list below (little-endian 64-bit integers), each
+name of each list followed by a NUL byte, and the integers after them
+(little-endian 64-bit):
+
+| End | Names | Integers |
+|-----|-------|----------|
+| `genomes` | the genomes, in row order; the contigs, by name | the genome row of each contig, by contig name |
+| `contigs` | the contigs, in row order | — |
+| `clusters/<round>` | the clusters of the round, in row order; the contig of each of its members, by cluster, then contig name | the cluster of each member (its number within the round), in the same order |
+
+So the digest of `genomes` stays what it was whatever the order of the
+contigs, and changes once a genome is renamed or moves to another row, or a
+contig changes genome. `validate()` computes them again: a set whose units
+were moved by a writer that does not know link sets (below) fails it, rather
+than naming other units, and `metacooler.drop_links` removes it.
+
+**`table/`**, one row per link, sorted by `(source, target)`, each pair at
+most once:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `source` | `int32` | Id of the source: a row of its end (`@ends[0]`). |
+| `target` | `int32` | Id of the target: a row of its end (`@ends[1]`). |
+| *extra columns* | any | The tool's own columns, one value per link: a signal, a share, a flag, a text. Stored as numbers, booleans or fixed bytes. |
+
+A map holds as many sets as its tools found: `write_links` replaces the set of
+its name, and leaves the others as they are. A set is derived data, as a
+weight is, and the writers that make a map from a map keep it only where it
+still holds: `annotate`, `qc`, the `.mmetacool` entries and every in-place
+edit keep it as stored, unless the edit changes what it `depends_on` (a
+`/contigs` column it names, a weight it was balanced with, replaced by
+`store_weights` or dropped with the assignment, a clustering round it reads).
+`reassign` keeps the sets of a map whose contigs keep their genomes, their
+units renumbered when it re-groups the contigs; when a contig changes genome
+(or `reassign --round` makes a round the genomes) it drops those that depend
+on the assignment — every set with an end of genomes — and keeps the others.
+`write_clusters` keeps the sets of a round it writes again with the same
+clusters, by name, each with the same contigs (renumbered if the round's
+clusters come in another order), and drops those of a round it changes or
+leaves out; `drop_clusters` drops every set of a round. `binnify` by contig and
+`zoomify` keep the sets (a re-binning keeps every contact between two
+contigs) unless one was balanced, since no weight is carried;
+`binnify --level genome`, which makes other contigs, drops them; `merge`, which
+sums other contacts, drops those found from the contacts, keeps the first
+input's others, and warns about an input whose others differ. Each set dropped
+is named in a warning, with the tool that found it. `create` and `collect`
+write maps without link sets, and `extract`, `aggregate` and `flatten` write
+plain cooler files. metacooler 0.6.0 and earlier, which know nothing of this
+group, read a map that holds it, and keep it as stored through every edit
+that keeps the map's other groups, whether or not it still holds: a set
+whose units such an edit moved fails `validate()` (its digests), and
+`MetaCooler.links` refuses it, naming `drop_links`; their `reassign`, when it
+re-groups the contigs, drops the group, naming it.
 
 ### Storage filters
 

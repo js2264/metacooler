@@ -38,6 +38,7 @@ if TYPE_CHECKING:
     from metacooler.io.extract import extract
     from metacooler.io.fasta import write_fasta
     from metacooler.io.flatten import flatten
+    from metacooler.io.links import drop_links, write_links
     from metacooler.io.merge import merge
     from metacooler.io.mmetacool import (
         add_entry,
@@ -97,6 +98,9 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     "write_dendrograms",
     "drop_dendrograms",
     "Dendrogram",
+    # links between units of a map (sets stored in /links)
+    "write_links",
+    "drop_links",
     "extract",
     "write_fasta",
     "flatten",
@@ -199,6 +203,14 @@ def __getattr__(name: str) -> object:
         from metacooler.dendrogram import Dendrogram as _Dendrogram
 
         return _Dendrogram
+    if name == "write_links":
+        from metacooler.io.links import write_links as _write_links
+
+        return _write_links
+    if name == "drop_links":
+        from metacooler.io.links import drop_links as _drop_links
+
+        return _drop_links
     if name == "annotate":
         from metacooler.io.annotate import annotate as _annotate
 

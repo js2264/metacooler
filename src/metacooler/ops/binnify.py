@@ -812,7 +812,7 @@ def _write_rebinned_metacool(
     # group the source's contigs, are dropped. The dendrograms go with the
     # rounds, and need the source's contacts between contigs, which a
     # re-binning by contig keeps but a balancing weight's are not: no weight
-    # is carried.
+    # is carried. So do the link sets.
     if source_uri:
         from metacooler.io.clusters import copy_clusters
         from metacooler.io.dendrograms import (
@@ -820,7 +820,9 @@ def _write_rebinned_metacool(
             stale_dendrograms,
             warn_dendrograms_not_carried,
         )
+        from metacooler.io.links import carry_links, warn_links_not_carried
         from metacooler.io.weights import weight_columns
+        from metacooler.schema import LINKS_GROUP
         from metacooler.uri import parse_uri
 
         source_path, source_group = parse_uri(str(source_uri))
@@ -847,6 +849,15 @@ def _write_rebinned_metacool(
                     f"{balanced[0].removeprefix('bins/')}, which is not carried"
                     if balanced
                     else "binned by genome, it has none of its contigs",
+                )
+            if level == "contig":
+                carry_links(source, f, weights=weight_columns(source["bins"]))
+            elif LINKS_GROUP in source:
+                warn_links_not_carried(
+                    source_uri,
+                    output,
+                    list(source[LINKS_GROUP]),
+                    "binned by genome, it has none of its contigs",
                 )
 
     validate(output)

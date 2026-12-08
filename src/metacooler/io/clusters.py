@@ -32,6 +32,7 @@ from metacooler.schema import (
     _decode_table_group,
     cluster_rounds,
     is_metacooler,
+    round_clusters,
     validate,
 )
 from metacooler.uri import parse_uri
@@ -124,38 +125,7 @@ def _build(
             "members, and the map's genomes), and dump calls a cluster's name "
             f"cluster. Rename: {', '.join(sorted(reserved & set(extra)))}."
         )
-    unnamed = [repr(str(c)) for c in extra if str(c) in ("", ".") or "/" in str(c)]
-    if unnamed:
-        raise ValueError(
-            "Column names must be HDF5 dataset names: not empty, not '.', and "
-            f"without '/' (HDF5 nests them): {', '.join(unnamed)}."
-        )
-    unstored = [
-        f"{c} ({clusters[c].dtype})"
-        for c in extra
-        if clusters[c].dtype.kind in "mMc"
-        or isinstance(
-            clusters[c].dtype, (pd.CategoricalDtype, pd.PeriodDtype, pd.IntervalDtype)
-        )
-    ]
-    if unstored:
-        raise ValueError(
-            "Columns are stored as numbers or as text: convert these (to text, "
-            f"say) first: {', '.join(unstored)}."
-        )
-    gaps = [
-        f"{c} ({clusters[c].dtype})"
-        for c in extra
-        if isinstance(clusters[c].dtype, pd.api.extensions.ExtensionDtype)
-        and clusters[c].dtype.kind in "biu"
-        and clusters[c].isna().any()
-    ]
-    if gaps:
-        raise ValueError(
-            "Nullable boolean or integer columns hold missing values, which "
-            "HDF5 stores in neither: fill them, or convert the columns to "
-            f"floats or text: {', '.join(gaps)}."
-        )
+    refuse_unstorable(clusters, extra)
 
     _refuse_missing(clusters, "clusters", ("round", "name"))
     frame = clusters.reset_index(drop=True)
@@ -248,6 +218,49 @@ def _build(
     for column in extra:
         table[column] = frame[column].to_numpy()
     return _sorted(stored_rounds, table, cluster_ids, contig_ids, contig_lengths)
+
+
+def refuse_unstorable(table: pd.DataFrame, columns: Sequence[object]) -> None:
+    """Refuse the *columns* of *table* that a table group of the map cannot
+    hold as given: a name HDF5 would nest or that is no name, values stored
+    as neither numbers nor text, or missing values in a nullable boolean or
+    integer column, which HDF5 stores in neither.
+
+    Raises:
+        ValueError: Naming the columns, and what to do with them.
+    """
+    unnamed = [repr(str(c)) for c in columns if str(c) in ("", ".") or "/" in str(c)]
+    if unnamed:
+        raise ValueError(
+            "Column names must be HDF5 dataset names: not empty, not '.', and "
+            f"without '/' (HDF5 nests them): {', '.join(unnamed)}."
+        )
+    unstored = [
+        f"{c} ({table[c].dtype})"
+        for c in columns
+        if table[c].dtype.kind in "mMc"
+        or isinstance(
+            table[c].dtype, (pd.CategoricalDtype, pd.PeriodDtype, pd.IntervalDtype)
+        )
+    ]
+    if unstored:
+        raise ValueError(
+            "Columns are stored as numbers or as text: convert these (to text, "
+            f"say) first: {', '.join(unstored)}."
+        )
+    gaps = [
+        f"{c} ({table[c].dtype})"
+        for c in columns
+        if isinstance(table[c].dtype, pd.api.extensions.ExtensionDtype)
+        and table[c].dtype.kind in "biu"
+        and table[c].isna().any()
+    ]
+    if gaps:
+        raise ValueError(
+            "Nullable boolean or integer columns hold missing values, which "
+            "HDF5 stores in neither: fill them, or convert the columns to "
+            f"floats or text: {', '.join(gaps)}."
+        )
 
 
 def _missing(value: object) -> bool:
@@ -406,12 +419,19 @@ def write_clusters(
             and ``contig`` (a contig name of the map). A contig may be a
             member of several clusters.
 
+    The map's link sets that depend on a round (``/links``; see
+    :func:`metacooler.write_links`) are kept when the new group holds the
+    round with the same clusters, by name, each with the same contigs --
+    renumbered if they moved within the round --, and dropped otherwise, with
+    a warning.
+
     Raises:
         ValueError: If a round, a cluster, a parent or a member is not what
             the description above says, or a column of *clusters* is one
             metacooler computes (``n_contigs``, ``length``).
     """
     from metacooler.api import MetaCooler
+    from metacooler.io.links import follow_clusters, linked_rounds
     from metacooler.io.staging import in_session, lock, staged_inplace
 
     path, key = _map_group(uri)
@@ -435,8 +455,15 @@ def write_clusters(
             contigs["name"].astype(str).to_numpy(),
             contig_lengths,
         )
+        held = [entry["name"] for entry in mc.cluster_rounds]
+        # In an edit session, a link set found from a map read before this
+        # write is refused if it depends on one of these rounds.
+        touched = [
+            f"clusters/{name}"
+            for name in dict.fromkeys([*held, *(r["name"] for r in built.rounds)])
+        ]
         with (
-            staged_inplace(uri, planned=mc, touches=()) as staged,
+            staged_inplace(uri, planned=mc, touches=touched) as staged,
             h5py.File(staged, "r+") as f,
         ):
             grp = f[key] if key else f
@@ -454,9 +481,12 @@ def write_clusters(
                 if _SCRATCH in grp:
                     del grp[_SCRATCH]
                 raise
+            # The rounds the link sets depend on, as they were.
+            before = {name: round_clusters(grp, name) for name in linked_rounds(grp)}
             if CLUSTERS_GROUP in grp:
                 del grp[CLUSTERS_GROUP]
             grp.move(_SCRATCH, CLUSTERS_GROUP)
+            follow_clusters(grp, before, held)
     logger.info(
         "Wrote %d cluster(s) in %d round(s) to %s",
         len(built.table),
@@ -469,7 +499,8 @@ def drop_clusters(uri: str | Path) -> bool:
     """Remove the clustering rounds of a map, in place.
 
     Through a staged copy of the map, under its lock (see
-    :mod:`metacooler.io.staging`); a map without rounds is not written.
+    :mod:`metacooler.io.staging`); a map without rounds is not written. The
+    link sets that depend on a round go with them, with a warning.
 
     Args:
         uri: A ``.metacool`` path, or an ``.mmetacool`` entry URI.
@@ -483,6 +514,7 @@ def drop_clusters(uri: str | Path) -> bool:
         ValueError: If *uri* is not a ``.metacool`` map (a plain cooler).
     """
     from metacooler.api import MetaCooler
+    from metacooler.io.links import drop_stale_links, linked_rounds
     from metacooler.io.staging import lock, staged_inplace
 
     path, key = _map_group(uri)
@@ -498,12 +530,17 @@ def drop_clusters(uri: str | Path) -> bool:
         with mc.open() as grp:
             if CLUSTERS_GROUP not in grp:
                 return False
+            # Every round the link sets name, whether /clusters holds it or not.
+            rounds = linked_rounds(grp)
         # Through a staged copy, validated in full, which replaces the map.
         with (
-            staged_inplace(uri, planned=mc, touches=()) as staged,
+            staged_inplace(
+                uri, planned=mc, touches=[f"clusters/{name}" for name in rounds]
+            ) as staged,
             h5py.File(staged, "r+") as f,
         ):
             grp = f[key] if key else f
+            drop_stale_links(grp, rounds=rounds)
             del grp[CLUSTERS_GROUP]
     return True
 

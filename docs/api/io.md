@@ -17,6 +17,7 @@ are re-exported at the top level, so `metacooler.from_pairs(...)` and
 | `network` | `metacooler.io.network` |
 | `dump_table` | `metacooler.io.dump` |
 | `write_dendrograms`, `drop_dendrograms` | `metacooler.io.dendrograms` |
+| `write_links`, `drop_links` | `metacooler.io.links` |
 | `create_mmetacool`, `add_entry`, `remove_entry`, `copy_entry`, `copy_entry_cross_file`, `move_entry`, `list_entries` | `metacooler.io.mmetacool` |
 | `is_metacooler`, `is_mmetacooler`, `validate`, `validate_mmetacooler` | `metacooler.schema` |
 | `parse_uri` | `metacooler.uri` |
@@ -32,7 +33,8 @@ Note that `network` and `dump_table` name their output parameter `out`, not
 `annotate(inplace=True)`, `reassign(inplace=True)`, `store_weights`,
 `write_clusters`, `drop_clusters`, `contact_qc(store=True)`, the
 `normalize_*` functions, `write_dendrograms`, `drop_dendrograms`,
-`compute_dendrograms` (unless `store=False`) and the entry functions edit a
+`compute_dendrograms` (unless `store=False`), `write_links`, `drop_links` and
+the entry functions edit a
 file through a staged
 copy, under its lock taken before their first read, and replace it once the
 copy validates (see [In-place writes](../format.md#in-place-writes)). A caller
@@ -208,3 +210,41 @@ except Exception:
 the way another tool stores its own hierarchical clustering of a map's genomes,
 or of a genome's contigs, read back with `MetaCooler.dendrograms` (see
 [the format](../format.md#dendrograms)).
+
+::: metacooler.io.links
+    options:
+      toc_label: "Link sets"
+      heading: "Link sets"
+      members:
+        - write_links
+        - drop_links
+
+`write_links` and `drop_links` are re-exported at the top level: the way a tool
+stores the links it finds between a map's units — genomes, contigs, the
+clusters of a clustering round — one named set each, read back with
+`MetaCooler.link_sets` and `MetaCooler.links(name)` (see
+[the format](../format.md#links)):
+
+```python
+import pandas as pd
+
+import metacooler
+
+hosts = pd.DataFrame(
+    {
+        "source": ["MGE_1", "MGE_1"],  # clusters of the round "mge"
+        "target": ["MAG_3", "MAG_7"],  # genomes
+        "signal": [120.0, 4.0],
+        "host": [True, False],
+    }
+)
+metacooler.write_links(
+    "sample.metacool",
+    "mge_hosts",
+    hosts,
+    ends=("clusters/mge", "genomes"),
+    depends_on="pixels",
+    parameters={"tool": "my-tool", "version": "1.0"},
+)
+metacooler.MetaCooler("sample.metacool").links("mge_hosts")
+```

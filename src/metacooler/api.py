@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -22,11 +23,20 @@ from metacooler.schema import (
     DEFAULT_CHUNKSIZE,
     DENDROGRAMS_GROUP,
     GENOME_GROUPED_ORDERINGS,
+    LINK_END_CONTIGS,
+    LINK_END_GENOMES,
+    LINK_TABLE_COLUMNS,
+    LINKS_GROUP,
     NO_GENOME,
+    MetaCoolerFormatError,
     _decode_table_group,
     _decode_text,
     cluster_rounds,
     dendrogram_attributes,
+    link_end_digest,
+    link_end_round,
+    link_end_words,
+    link_set_attributes,
     read_table,
 )
 from metacooler.schema import (
@@ -965,6 +975,105 @@ class MetaCooler:
                 return None
             parameters, depends = dendrogram_attributes(grp[DENDROGRAMS_GROUP])
         return {**parameters, "depends_on": depends}
+
+    # ------------------------------------------------------------------
+    # Link sets (see docs/format.md#links)
+    # ------------------------------------------------------------------
+
+    @property
+    def link_sets(self) -> dict[str, dict]:
+        """The map's link sets, by name: what each links, and how it was found.
+
+        Each is a dict with ``ends``, what the sources and the targets of its
+        links are (``genomes``, ``contigs`` or ``clusters/<round>``, the
+        clusters of a round), ``directed``, ``n_links``, ``columns`` (its own
+        columns, after ``source`` and ``target``), ``depends_on`` (what its
+        links were found from) and ``parameters`` (how). Read once and kept,
+        and checked on every read as :attr:`genomes` is.
+
+        Returns:
+            One entry per set, by name; empty when the map has no ``/links``.
+        """
+        return copy.deepcopy(self._link_sets)
+
+    @_cached
+    def _link_sets(self) -> dict[str, dict]:
+        with self.open() as grp:
+            node = grp.get(LINKS_GROUP)
+            if node is None:
+                return {}
+            out = {}
+            for name in node:
+                attributes = link_set_attributes(node[name])
+                table = node[name]["table"]
+                out[name] = {
+                    "ends": attributes.ends,
+                    "directed": attributes.directed,
+                    "n_links": len(table["source"]),
+                    "columns": [c for c in table if c not in LINK_TABLE_COLUMNS],
+                    "depends_on": list(attributes.depends_on),
+                    "parameters": attributes.parameters,
+                }
+            return out
+
+    def links(self, name: str) -> pd.DataFrame:
+        """The links of one set, the units they join named.
+
+        Args:
+            name: The set's name (see :attr:`link_sets`).
+
+        Returns:
+            DataFrame with ``source`` and ``target``, the names of the two
+            units each link joins (genomes, contigs or clusters of a round, as
+            the set's ``ends`` say), then the set's own columns: one row per
+            link, sorted by source, then target, in the order of the map's
+            rows (a round's clusters in their order).
+
+        Raises:
+            KeyError: If the map has no link set *name*.
+            MetaCoolerFormatError: If the units the set links changed since it
+                was written (its digests are not the map's): a writer that
+                knows nothing of link sets kept it as it was, while it moved
+                them.  ``metacooler.drop_links`` removes it.
+        """
+        sets = self._link_sets
+        if name not in sets:
+            raise KeyError(
+                f"{name!r} is not a link set of {self.uri}; its link sets: "
+                f"{', '.join(sets) or 'none'}."
+            )
+        with self.open() as grp:
+            node = grp[LINKS_GROUP][name]
+            attributes = link_set_attributes(node)
+            for end in dict.fromkeys(attributes.ends):
+                if attributes.digests[end] != link_end_digest(grp, end):
+                    raise MetaCoolerFormatError(
+                        f"The link set {name!r} of {self.uri} no longer matches "
+                        f"the map: {link_end_words(end)} changed since it was "
+                        "written, so its ids no longer name what they named. "
+                        f"Remove it with metacooler.drop_links({self.uri!r}, "
+                        f"{name!r}), and find its links again."
+                    )
+            table = _decode_table_group(node["table"])
+        out = pd.DataFrame(
+            {
+                column: self._link_end_names(end)[table[column].to_numpy(np.int64)]
+                for column, end in zip(LINK_TABLE_COLUMNS, attributes.ends, strict=True)
+            }
+        )
+        return pd.concat([out, table.drop(columns=list(LINK_TABLE_COLUMNS))], axis=1)
+
+    def _link_end_names(self, end: str) -> np.ndarray:
+        """The names of the units an end of a link set numbers, by id, as
+        ``str`` objects."""
+        if end == LINK_END_GENOMES:
+            return self.genomes["name"].to_numpy(dtype=object)
+        if end == LINK_END_CONTIGS:
+            return self._contig_name_strings
+        table = self._cluster_table
+        return table["name"].to_numpy(dtype=object)[
+            (table["round"] == link_end_round(end)).to_numpy()
+        ]
 
     @_cached
     def _contig_name_strings(self) -> np.ndarray:

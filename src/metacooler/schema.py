@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -877,6 +878,444 @@ def linkage_problem(
     return None
 
 
+#: The optional group of a map's link sets (see docs/format.md#links): one
+#: subgroup per set, each a table of links between units of the map -- its
+#: genomes, its contigs, or the clusters of one clustering round -- and the
+#: columns metacooler requires in each set's table.
+LINKS_GROUP = "links"
+LINK_TABLE_COLUMNS = ("source", "target")
+#: The ends of a link set: what the ids of ``table/source`` and
+#: ``table/target`` are rows of.  A round's clusters are numbered within the
+#: round, from 0, in the order ``/clusters/table`` holds them.
+LINK_END_GENOMES = "genomes"
+LINK_END_CONTIGS = "contigs"
+#: The prefix of an end, and of a ``depends_on`` entry, naming a clustering
+#: round: ``clusters/<round>``.
+LINK_ROUND_PREFIX = "clusters/"
+
+
+class LinkSetAttributes(NamedTuple):
+    """The attributes of a link set, checked (see :func:`link_set_attributes`)."""
+
+    #: What the ids of ``table/source`` and ``table/target`` are rows of, each
+    #: ``genomes``, ``contigs`` or ``clusters/<round>``.
+    ends: tuple[str, str]
+    #: Whether a link goes from its source to its target; an undirected set
+    #: stores each link once, its source no greater than its target.
+    directed: bool
+    #: What the links were found from, as a dendrogram's ``depends_on`` says
+    #: it, and ``clusters/<round>`` entries.
+    depends_on: list[str]
+    #: How they were found: a JSON object.
+    parameters: dict
+    #: For each end, the digest of what its ids were rows of when the set was
+    #: written (:func:`link_end_digest`).
+    digests: dict[str, str]
+
+
+def link_end_round(end: str) -> str | None:
+    """The round an end of a link set names (``clusters/<round>``), or ``None``
+    for the genomes or the contigs."""
+    if end.startswith(LINK_ROUND_PREFIX):
+        return end[len(LINK_ROUND_PREFIX) :]
+    return None
+
+
+def _is_link_end(end: object) -> bool:
+    """Whether *end* names what an end of a link set may be rows of."""
+    if not isinstance(end, str):
+        return False
+    return end in (LINK_END_GENOMES, LINK_END_CONTIGS) or bool(link_end_round(end))
+
+
+def implied_link_depends(ends: Sequence[str]) -> list[str]:
+    """The ``depends_on`` entries the ends of a link set imply: ``genome_id``
+    for the genomes, whose rows the assignment makes, and ``clusters/<round>``
+    for the clusters of a round."""
+    implied = []
+    for end in ends:
+        entry = "genome_id" if end == LINK_END_GENOMES else end
+        if end != LINK_END_CONTIGS and entry not in implied:
+            implied.append(entry)
+    return implied
+
+
+def _link_set_path(group: h5py.Group) -> str:
+    """A link set's path in its map, for an error message."""
+    return f"/{LINKS_GROUP}/{group.name.rsplit('/', 1)[-1]}"
+
+
+def _json_object_attr(group: h5py.Group, key: str, path: str) -> dict:
+    """A JSON object stored as a text attribute of *group*, checked."""
+    raw = _attr(group, key)
+    if raw is None:
+        raise MetaCoolerFormatError(f"{path} has no {key!r} attribute")
+    try:
+        value = json.loads(str(raw))
+    except ValueError as exc:
+        raise MetaCoolerFormatError(
+            f"{path} attrs[{key!r}] is not JSON: {exc}"
+        ) from exc
+    if not isinstance(value, dict):
+        raise MetaCoolerFormatError(f"{path} attrs[{key!r}] must be a JSON object")
+    return value
+
+
+def _text_list_attr(group: h5py.Group, key: str, path: str) -> list:
+    """A list-of-text attribute of *group*, decoded (not checked further)."""
+    raw = group.attrs.get(key)
+    if raw is None:
+        raise MetaCoolerFormatError(f"{path} has no {key!r} attribute")
+    if isinstance(raw, (str, bytes)):
+        raw = [raw]
+    return [
+        value.decode("utf-8") if isinstance(value, bytes) else value
+        for value in np.atleast_1d(np.asarray(raw, dtype=object)).tolist()
+    ]
+
+
+def link_set_attributes(group: h5py.Group) -> LinkSetAttributes:
+    """The attributes of a link set, a subgroup of ``/links``, checked.
+
+    Args:
+        group: The set's group.
+
+    Returns:
+        Its ends, whether it is directed, what it depends on, its parameters
+        and its digests.
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is missing or is not what
+            docs/format.md#links says: two ends, each ``genomes``,
+            ``contigs`` or ``clusters/<round>``, the same two for an
+            undirected set; a boolean ``directed``; a ``depends_on`` list of
+            text naming at least what the ends imply (``genome_id``,
+            ``clusters/<round>``); JSON ``parameters``; and JSON ``digests``,
+            a non-empty text for each end and nothing else.
+    """
+    path = _link_set_path(group)
+    ends = _text_list_attr(group, "ends", path)
+    if len(ends) != 2 or not all(_is_link_end(end) for end in ends):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['ends'] must be two of 'genomes', 'contigs' and "
+            f"'clusters/<round>', got {ends!r}"
+        )
+    directed = group.attrs.get("directed")
+    if not isinstance(directed, (bool, np.bool_)):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['directed'] must be a boolean, got {directed!r}"
+        )
+    if not directed and ends[0] != ends[1]:
+        raise MetaCoolerFormatError(
+            f"{path} is undirected, so its two ends must be the same: got "
+            f"{ends[0]!r} and {ends[1]!r}"
+        )
+    depends = _text_list_attr(group, "depends_on", path)
+    if not all(isinstance(value, str) and value for value in depends):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['depends_on'] must be a list of non-empty text"
+        )
+    missing = [entry for entry in implied_link_depends(ends) if entry not in depends]
+    if missing:
+        raise MetaCoolerFormatError(
+            f"{path} attrs['depends_on'] must name what its ends are made of: "
+            f"it lacks {', '.join(map(repr, missing))}"
+        )
+    parameters = _json_object_attr(group, "parameters", path)
+    digests = _json_object_attr(group, "digests", path)
+    if set(digests) != set(ends) or not all(
+        isinstance(value, str) and value for value in digests.values()
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['digests'] must hold a non-empty text for each of its "
+            f"ends ({', '.join(dict.fromkeys(ends))}) and nothing else, got "
+            f"the keys {sorted(digests)}"
+        )
+    return LinkSetAttributes(
+        ends=(ends[0], ends[1]),
+        directed=bool(directed),
+        depends_on=depends,
+        parameters=parameters,
+        digests={str(key): str(value) for key, value in digests.items()},
+    )
+
+
+def _stored_names(node: h5py.Dataset) -> np.ndarray:
+    """A name column, as an array of ``str``."""
+    return np.asarray(_decode_text(node[()]), dtype=str)
+
+
+def _round_rows(grp: h5py.Group, round: str) -> np.ndarray:
+    """The rows of ``/clusters/table`` of the round *round* (none if the map
+    has no such round)."""
+    clusters = grp.get(CLUSTERS_GROUP)
+    if not isinstance(clusters, h5py.Group):
+        return np.zeros(0, dtype=np.int64)
+    names = [entry["name"] for entry in cluster_rounds(clusters)]
+    if round not in names:
+        return np.zeros(0, dtype=np.int64)
+    rounds = np.asarray(clusters["table"]["round"][()]).astype(np.int64)
+    return np.flatnonzero(rounds == names.index(round))
+
+
+def round_clusters(
+    grp: h5py.Group, round: str
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The clusters of one round of a map, numbered within the round.
+
+    Args:
+        grp: The map's group.
+        round: The round's name.
+
+    Returns:
+        ``(names, cluster, contig)``: the names of the round's clusters, in
+        the order of ``/clusters/table``; and its members, as the cluster's
+        number within the round and the contig's row of ``/contigs``, in the
+        order of ``/clusters/members``.  Empty for a round the map does not
+        hold.
+    """
+    rows = _round_rows(grp, round)
+    if not rows.size:
+        none = np.zeros(0, dtype=np.int64)
+        return np.zeros(0, dtype=str), none, none
+    clusters = grp[CLUSTERS_GROUP]
+    names = _stored_names(clusters["table"]["name"])[rows]
+    offsets = clusters["indexes"]["cluster_offset"]
+    # A round's clusters are consecutive rows, and so are their members.
+    lo, hi = int(offsets[int(rows[0])]), int(offsets[int(rows[-1]) + 1])
+    members = clusters["members"]
+    cluster = np.asarray(members["cluster_id"][lo:hi]).astype(np.int64) - rows[0]
+    contig = np.asarray(members["contig_id"][lo:hi]).astype(np.int64)
+    return names, cluster, contig
+
+
+def link_end_names(grp: h5py.Group, end: str) -> np.ndarray:
+    """The names of the units an end of a link set numbers, by id: the
+    genomes, the contigs, or the clusters of a round of the map *grp*."""
+    if end == LINK_END_GENOMES:
+        return _stored_names(grp["genomes"]["name"])
+    if end == LINK_END_CONTIGS:
+        return _stored_names(grp["contigs"]["name"])
+    round = link_end_round(end)
+    if round is None:
+        raise ValueError(f"Not an end of a link set: {end!r}")
+    return round_clusters(grp, round)[0]
+
+
+def link_end_size(grp: h5py.Group, end: str) -> int:
+    """How many units an end of a link set numbers, in the map *grp*."""
+    if end in (LINK_END_GENOMES, LINK_END_CONTIGS):
+        return len(grp[end]["name"])
+    round = link_end_round(end)
+    if round is None:
+        raise ValueError(f"Not an end of a link set: {end!r}")
+    return len(_round_rows(grp, round))
+
+
+def link_end_words(end: str) -> str:
+    """An end of a link set, in words."""
+    round = link_end_round(end)
+    return f"the clusters of the round {round!r}" if round else f"the {end}"
+
+
+def _nul_ended(names: np.ndarray) -> bytes:
+    """*names*, each followed by a NUL byte, as UTF-8 (no name holds a NUL)."""
+    if not len(names):
+        return b""
+    return ("\0".join(np.asarray(names, dtype=str).tolist()) + "\0").encode()
+
+
+def link_end_digest(grp: h5py.Group, end: str) -> str:
+    """The digest of what the ids of an end of a link set are rows of.
+
+    The SHA-256, in hexadecimal, of the end's name and a NUL, the number of
+    names below (as little-endian 64-bit integers), then:
+
+    - ``genomes``: the name of each genome, in row order; the name of each
+      contig, by name; and the genome row of each contig, by contig name
+      (64-bit integers).  The genomes and their contigs: the same whatever
+      the order of the contigs, another one once a genome is renamed, moves
+      to another row, or a contig changes genome.
+    - ``contigs``: the name of each contig, in row order.
+    - ``clusters/<round>``: the name of each cluster of the round, in row
+      order; the contig name of each member of the round, by cluster, then
+      contig name; and the cluster of each, by its number within the round.
+
+    Each name ends with a NUL, which no name holds.
+
+    Args:
+        grp: The map's group.
+        end: ``genomes``, ``contigs`` or ``clusters/<round>``.
+
+    Returns:
+        The digest, in hexadecimal.
+    """
+    import hashlib
+
+    contig_names = _stored_names(grp["contigs"]["name"])
+    tail = b""
+    if end == LINK_END_CONTIGS:
+        fields = [contig_names]
+    elif end == LINK_END_GENOMES:
+        genome_ids = np.asarray(grp["contigs"]["genome_id"][()]).astype("<i8")
+        order = np.argsort(contig_names, kind="stable")
+        fields = [_stored_names(grp["genomes"]["name"]), contig_names[order]]
+        tail = genome_ids[order].tobytes()
+    else:
+        round = link_end_round(end)
+        if round is None:
+            raise ValueError(f"Not an end of a link set: {end!r}")
+        names, cluster, contig = round_clusters(grp, round)
+        member_names = contig_names[contig]
+        order = np.lexsort((member_names, cluster))
+        fields = [names, member_names[order]]
+        tail = cluster[order].astype("<i8").tobytes()
+    digest = hashlib.sha256(end.encode() + b"\0")
+    digest.update(np.array([len(field) for field in fields], dtype="<i8").tobytes())
+    for field in fields:
+        digest.update(_nul_ended(field))
+    digest.update(tail)
+    return digest.hexdigest()
+
+
+def _check_link_set_structure(
+    node: h5py.Group, name: str, rounds: Sequence[str]
+) -> None:
+    """The O(n_columns) checks of one link set (see :func:`validate`).
+
+    Args:
+        node: The set's group.
+        name: The set's name.
+        rounds: The names of the map's clustering rounds.
+
+    Raises:
+        MetaCoolerFormatError: If the set's name is not ASCII; an attribute
+            is not what :func:`link_set_attributes` checks; the set links a
+            round the map does not hold; or its table or a required column is
+            missing, or its columns have unequal lengths.
+    """
+    path = f"/{LINKS_GROUP}/{name}"
+    if not name.isascii():
+        raise MetaCoolerFormatError(f"/links set names must be ASCII, got {name!r}")
+    attributes = link_set_attributes(node)
+    for end in attributes.ends:
+        round = link_end_round(end)
+        if round is not None and round not in rounds:
+            raise MetaCoolerFormatError(
+                f"{path} links the clusters of the round {round!r}, which the "
+                "map's /clusters does not hold"
+            )
+    table = node.get("table")
+    if not isinstance(table, h5py.Group):
+        raise MetaCoolerFormatError(f"Missing group: {path}/table")
+    for column in LINK_TABLE_COLUMNS:
+        if column not in table:
+            raise MetaCoolerFormatError(f"Missing column in {path}/table: {column}")
+    _table_length(table, f"{LINKS_GROUP}/{name}/table")
+
+
+def _check_links_structure(links: h5py.Group, rounds: Sequence[str]) -> None:
+    """The O(n_columns) checks of a ``/links`` group (see :func:`validate`):
+    every member is a link set (:func:`_check_link_set_structure`).
+
+    Raises:
+        MetaCoolerFormatError: If a member is not a group, or a set fails.
+    """
+    for name in links:
+        node = links[name]
+        if not isinstance(node, h5py.Group):
+            raise MetaCoolerFormatError(
+                f"/{LINKS_GROUP}/{name} is not a group: every member of /links "
+                "is a link set"
+            )
+        _check_link_set_structure(node, name, rounds)
+
+
+def _check_link_set(
+    node: h5py.Group,
+    name: str,
+    grp: h5py.Group,
+    sizes: dict[str, int],
+    digests: dict[str, str],
+) -> None:
+    """The full check of one link set (see docs/format.md#links).
+
+    Args:
+        node: The set's group, structurally checked already.
+        name: The set's name.
+        grp: The map's group, whose genomes, contigs and clusters the links
+            name.
+        sizes: The units of each end, as :func:`link_end_size` counts them,
+            filled as they are counted (shared by the sets of a map).
+        digests: The digest of each end, as :func:`link_end_digest` computes
+            it, filled likewise.
+
+    Raises:
+        MetaCoolerFormatError: If an id column does not hold integers, or an
+            id is not a row of its end; the links are not sorted by
+            ``(source, target)``, each pair once; an undirected set holds a
+            link whose source is greater than its target; or an end's digest
+            is not the map's: its units changed since the set was written, by
+            a writer that does not know link sets.
+    """
+    path = f"/{LINKS_GROUP}/{name}"
+    attributes = link_set_attributes(node)
+    table = node["table"]
+    ids = {}
+    for column, end in zip(LINK_TABLE_COLUMNS, attributes.ends, strict=True):
+        if table[column].dtype.kind not in "iu":
+            raise MetaCoolerFormatError(
+                f"{path}/table/{column} must hold integers, not {table[column].dtype}"
+            )
+        if end not in sizes:
+            sizes[end] = link_end_size(grp, end)
+        values = np.asarray(table[column][()]).astype(np.int64)
+        if values.size and (np.min(values) < 0 or np.max(values) >= sizes[end]):
+            raise MetaCoolerFormatError(
+                f"{path}/table/{column} values out of range [0, {sizes[end]}): "
+                f"each is a row of {link_end_words(end)}"
+            )
+        ids[column] = values
+    source, target = ids["source"], ids["target"]
+    if not attributes.directed and np.any(source > target):
+        raise MetaCoolerFormatError(
+            f"{path} is undirected: each link is stored once, its source no "
+            "greater than its target"
+        )
+    key = source * max(sizes[attributes.ends[1]], 1) + target
+    if np.any(np.diff(key) <= 0):
+        raise MetaCoolerFormatError(
+            f"{path}/table is not sorted by (source, target), or a (source, "
+            "target) pair is repeated"
+        )
+    for end in dict.fromkeys(attributes.ends):
+        if end not in digests:
+            digests[end] = link_end_digest(grp, end)
+        if attributes.digests[end] != digests[end]:
+            raise MetaCoolerFormatError(
+                f"{path} no longer matches the map: {link_end_words(end)} "
+                "changed since it was written, so its ids no longer name what "
+                "they named (a writer that does not know link sets kept it as "
+                f"it was). Remove it with metacooler.drop_links(MAP, {name!r}), "
+                "and find its links again"
+            )
+
+
+def _check_links(links: h5py.Group, grp: h5py.Group) -> None:
+    """The full check of a ``/links`` group (see docs/format.md#links): of
+    every set (:func:`_check_link_set`), the digests of the map's units
+    computed once.
+
+    Args:
+        links: The ``/links`` group, structurally checked already.
+        grp: The map's group.
+    """
+    sizes: dict[str, int] = {}
+    digests: dict[str, str] = {}
+    for name in links:
+        _check_link_set(links[name], name, grp, sizes, digests)
+
+
 def _has_duplicates(values: np.ndarray) -> bool:
     """Whether *values* repeats an entry: a sort and one adjacent comparison.
 
@@ -1244,6 +1683,17 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
                 raise MetaCoolerFormatError("/dendrograms is not a group")
             _check_dendrograms_structure(dendrograms)
 
+        links = f.get(LINKS_GROUP)
+        if links is not None:
+            if not isinstance(links, h5py.Group):
+                raise MetaCoolerFormatError("/links is not a group")
+            _check_links_structure(
+                links,
+                []
+                if clusters is None
+                else [r["name"] for r in cluster_rounds(clusters)],
+            )
+
         if not full:
             return
 
@@ -1441,6 +1891,10 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
         # --- the dendrograms, when the map has them ---
         if dendrograms is not None:
             _check_dendrograms(dendrograms, genome_ids, n_genomes)
+
+        # --- the link sets, when the map has them ---
+        if links is not None:
+            _check_links(links, f)
 
         # --- pixel ordering, range, and upper-triangle ---
         # Global bin1_id ordering is proven by the monotonicity of bin1_offset

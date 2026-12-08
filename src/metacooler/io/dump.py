@@ -19,7 +19,14 @@ from metacooler.io._utils import (
     resolve_contig_selection,
 )
 from metacooler.io.weights import read_weights
-from metacooler.schema import CLUSTER_DUMP_KEYS, DENSE_MATRIX_BIN_LIMIT
+from metacooler.schema import (
+    CLUSTER_DUMP_KEYS,
+    DENSE_MATRIX_BIN_LIMIT,
+    LINK_END_CONTIGS,
+    LINK_END_GENOMES,
+    LINK_TABLE_COLUMNS,
+    link_end_round,
+)
 
 if TYPE_CHECKING:
     from typing import Literal
@@ -98,6 +105,59 @@ def _selected_pixels(
     yield from mc._iter_pixel_rows(rows, keep if selective else None)
 
 
+def _selected_units(mc: MetaCooler, end: str, contig_ids: set[int]) -> set[str]:
+    """The names of the units of an end of a link set that hold one of
+    *contig_ids*: their genomes, those contigs, or the clusters of the round
+    that hold one."""
+    ids = np.array(sorted(contig_ids), dtype=np.int64)
+    if end == LINK_END_GENOMES:
+        genome_ids = np.unique(mc.contigs["genome_id"].to_numpy(np.int64)[ids])
+        return set(mc.genomes["name"].to_numpy(dtype=object)[genome_ids])
+    if end == LINK_END_CONTIGS:
+        return set(mc._contig_names(ids))
+    cluster_ids, _ = mc._memberships_of(ids)
+    table = mc._cluster_table
+    in_round = table["round"].to_numpy(dtype=object)[cluster_ids] == link_end_round(end)
+    return set(table["name"].to_numpy(dtype=object)[cluster_ids[in_round]])
+
+
+def _links_view(mc: MetaCooler, contig_ids: set[int] | None) -> pd.DataFrame:
+    """Every link of every link set of the map, after the name of its set:
+    for a selection of contigs, those with an end that holds one."""
+    frames = []
+    for name, entry in mc.link_sets.items():
+        df = mc.links(name)
+        if contig_ids is not None:
+            keep = np.zeros(len(df), dtype=bool)
+            for column, end in zip(LINK_TABLE_COLUMNS, entry["ends"], strict=True):
+                units = _selected_units(mc, end, contig_ids)
+                keep |= df[column].isin(units).to_numpy(dtype=bool)
+            df = df[keep]
+        df.insert(0, "set", name)
+        frames.append(df)
+    if not frames:
+        return pd.DataFrame(columns=["set", *LINK_TABLE_COLUMNS])
+    if len(frames) > 1:
+        # A column one set lacks is missing in the rows of the others: its
+        # integers and booleans stay integers and booleans.
+        frames = [_nullable(df) for df in frames]
+    return pd.concat(frames, ignore_index=True)
+
+
+def _nullable(df: pd.DataFrame) -> pd.DataFrame:
+    """*df*, its integer and boolean columns as pandas' nullable types, which
+    hold a missing value as one (NumPy's make it a float, or an object)."""
+    out = df.copy()
+    for column in out.columns:
+        dtype = out[column].dtype
+        if dtype.kind in "iu":
+            nullable = f"{'UInt' if dtype.kind == 'u' else 'Int'}{dtype.itemsize * 8}"
+            out[column] = out[column].astype(nullable)
+        elif dtype.kind == "b":
+            out[column] = out[column].astype("boolean")
+    return out
+
+
 def dump_table(
     uri: str | Path,
     table: Literal[
@@ -109,6 +169,7 @@ def dump_table(
         "indexes",
         "clusters",
         "members",
+        "links",
         "all",
     ],
     genomes: list[str] | None = None,
@@ -130,6 +191,11 @@ def dump_table(
     Args:
         uri: Path to the metacool file.
         table: Which table to dump. Use ``"all"`` to dump all tables.
+            ``"links"`` dumps every link of every link set (``/links``), after
+            the name of its set (``set``): ``source`` and ``target``, the
+            units it joins, then the set's own columns; a genome, contig or
+            filter selection keeps the links with an end that holds a
+            selected contig (its genome, the contig, or a cluster).
         genomes: Multiple genome filter.
         contigs: Multiple contig filter.
         filters: ``--filter`` expressions (see :mod:`metacooler.filters`), e.g.
@@ -183,6 +249,8 @@ def dump_table(
         tables = ("genomes", "contigs", "bins", "pixels", "indexes")
         if mc.cluster_rounds:
             tables += ("clusters", "members")
+        if mc.link_sets:
+            tables += ("links",)
         # Guard every destination up front so a clash on the last table does
         # not leave the first four already overwritten.
         for tbl in tables:
@@ -260,6 +328,8 @@ def dump_table(
             else:
                 df = mc._clusters_of(np.unique(cluster_ids))
                 df = df.rename(columns=CLUSTER_DUMP_KEYS)
+    elif table == "links":
+        df = _links_view(mc, selected_contig_ids)
     elif table == "pixels":
         weights = read_weights(mc, balance) if balance is not None else None
         # Pre-compute filter parameters that are independent of chunk

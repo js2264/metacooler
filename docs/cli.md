@@ -583,8 +583,8 @@ edit the map itself, as `cooler balance` does.
 An edit of the map itself — `reassign --inplace`, `annotate --inplace`,
 `normalize`, `dendrogram`, `metadata add|remove|load`, `qc --store`, the
 collection commands `cp`, `mv` and `rm` and, from Python, `store_weights`,
-`write_clusters`, `drop_clusters`, `write_dendrograms`, `drop_dendrograms` and
-the entry functions — never writes the map: under the map's
+`write_clusters`, `drop_clusters`, `write_dendrograms`, `drop_dendrograms`,
+`write_links`, `drop_links` and the entry functions — never writes the map: under the map's
 lock, taken before it reads the map, it writes a **staged copy** in a private
 directory beside it, validates it in full, and renames it over the map. So the
 map is whole whatever stops the edit — an error, Ctrl-C, a failed validation.
@@ -658,7 +658,8 @@ with metacooler.staged_edit("sample.metacool") as staged:
 ```
 
 - Every writer — `annotate(inplace=True)`, `reassign(inplace=True)`,
-  `store_weights`, `write_clusters`, `drop_clusters`, `contact_qc(store=True)`,
+  `store_weights`, `write_clusters`, `drop_clusters`, `write_dendrograms`,
+  `drop_dendrograms`, `write_links`, `drop_links`, `contact_qc(store=True)`,
   the `normalize_*` functions, the entry functions — given the staged map by
   the session's thread writes it directly: no copy, no validation, no lock of
   its own. Another thread is refused it, and so is any other process, a
@@ -709,7 +710,10 @@ with metacooler.staged_edit("sample.metacool") as staged:
   opened, and whatever was written to it since. `store_weights`,
   `write_clusters`, `drop_clusters` and `metadata` change nothing a weight
   depends on; a re-grouping, a new map written over the staged map or a raw
-  `h5py` write, anything. In a session on a collection, only the writes of
+  `h5py` write, anything. A [link set](format.md#links) found from such a map,
+  `write_links(staged, ..., source=mc)`, is checked the same way, and it may
+  depend on a clustering round, which `write_clusters` and `drop_clusters`
+  change. In a session on a collection, only the writes of
   the weight's own entry count. Compute from the staged map instead, read
   after the last write that changed what the weight depends on — several
   weights may come from one read, as long as no write between changes what
@@ -1674,7 +1678,7 @@ metacooler dump METACOOL_PATH -t TABLE [OPTIONS]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `-t, --table` | `pixels` | `bins`, `chroms`, `contigs`, `genomes`, `pixels`, `indexes`, `clusters`, `members`, or `all`. |
+| `-t, --table` | `pixels` | `bins`, `chroms`, `contigs`, `genomes`, `pixels`, `indexes`, `clusters`, `members`, `links`, or `all`. |
 | `--genomes` | — | Filter rows to the named genome(s). |
 | `--contigs` | — | Filter rows to the named contig(s). |
 | `--filter` | — | Filter rows by property, e.g. `--filter "contigs.length >= 10kb"`. Repeatable; narrows `--genomes`/`--contigs`. See [Filtering with `--filter`](#filter). |
@@ -1701,14 +1705,21 @@ of a map that has them: one row per cluster (`round`, `cluster`,
 `parent_round`, `parent`, `n_contigs`, `length`, `genome` — the genome of the
 map whose contigs the cluster holds exactly, empty for none — then its tool's
 columns), and one row per contig of a cluster (`round`, `cluster`, `contig`); a
-contig selection keeps the clusters that hold a selected contig. A
+contig selection keeps the clusters that hold a selected contig. `-t links`
+dumps the [link sets](format.md#links) of a map that has them, one row per
+link: `set`, the name of its set, `source` and `target`, the names of the two
+units it joins (genomes, contigs or clusters, as the set's ends say), then the
+set's own columns, empty in the rows of a set that lacks one; a contig
+selection keeps the links with an end that holds a selected contig (a genome
+or a cluster it is in, or the contig itself). A
 `/contigs` or `/genomes` column called `contig` or `genome` that a map written
 before those names were reserved still holds is printed as `user_contig` /
 `user_genome`, filtered under that name too, and dropped or replaced by it with
 [`annotate`](#annotate) (where it is then stored under it). `-t all` writes `<prefix>.genomes.tsv`,
 `.contigs.tsv`, `.bins.tsv`, `.pixels.tsv`, and `.indexes.tsv`, and
-`.clusters.tsv` and `.members.tsv` for a map with clustering rounds; `chroms`
-is omitted because it duplicates `contigs`.
+`.clusters.tsv` and `.members.tsv` for a map with clustering rounds, and
+`.links.tsv` for a map with link sets; `chroms` is omitted because it
+duplicates `contigs`.
 
 !!! note "Incompatible combinations are now errors"
     Options that do not apply to the chosen table used to be accepted and
@@ -1717,7 +1728,7 @@ is omitted because it duplicates `contigs`.
 
     | Combination | Why it fails |
     |-------------|--------------|
-    | `--weight` / `--balance` / `--join` with `-t bins/chroms/contigs/genomes/indexes/clusters/members` | Only the pixels table has a value column to weigh or coordinates to join. |
+    | `--weight` / `--balance` / `--join` with `-t bins/chroms/contigs/genomes/indexes/clusters/members/links` | Only the pixels table has a value column to weigh or coordinates to join. |
     | `--genomes` / `--contigs` / `--filter` with `-t indexes` | The indexes table has no genome or contig dimension. |
     | `-o/--output` with `-t all` | `all` writes one file per table — use `--prefix`. |
     | `--prefix` with any table other than `all` | Single-table dumps go to `-o/--output`. |

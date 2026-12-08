@@ -88,6 +88,7 @@ from metacooler.io.dendrograms import (
     carry_dendrograms,
     warn_dropped_dendrograms,
 )
+from metacooler.io.links import carry_links
 from metacooler.io.staging import (
     copy_fresh,
     locked_when_inplace,
@@ -123,6 +124,7 @@ from metacooler.schema import (
     DENDROGRAMS_GROUP,
     GENOME_GROUPED_ORDERINGS,
     LAYOUT_CHOICES,
+    LINKS_GROUP,
     ContigOrderStrategy,
     Layout,
     validate,
@@ -868,17 +870,15 @@ def _write_relabelled(
         if metadata is not None:
             write_metadata(grp, metadata)
         if assignment_changed:
-            # The dendrograms too, which depend on the assignment.
+            # The dendrograms and the link sets too, which depend on the
+            # assignment; the sets that do not keep their rows: the contigs and
+            # the clusters are where they were.
             drop_stale_weights(grp["bins"], assignment=True, why=_ASSIGNMENT)
         else:
             # Every genome keeps its contigs, maybe not its row.
-            carry_dendrograms(
-                grp,
-                grp,
-                genome_map=pd.Index(genomes["name"].astype(str)).get_indexer(
-                    old_genomes
-                ),
-            )
+            genome_map = pd.Index(genomes["name"].astype(str)).get_indexer(old_genomes)
+            carry_dendrograms(grp, grp, genome_map=genome_map)
+            carry_links(grp, grp, genome_map=genome_map)
         del grp[_SCRATCH]
 
 
@@ -895,6 +895,7 @@ _REGROUP_ROOT_MEMBERS = frozenset(
         "chroms",
         CLUSTERS_GROUP,
         DENDROGRAMS_GROUP,
+        LINKS_GROUP,
     }
 )
 _REGROUP_ROOT_ATTRS = frozenset(
@@ -975,6 +976,7 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
                     )
         dropped += _clusters_not_carried(grp)
         dropped += _dendrograms_not_carried(grp)
+        dropped += _links_not_carried(grp)
     return dropped
 
 
@@ -1000,6 +1002,16 @@ def _dendrograms_not_carried(grp: h5py.Group) -> list[str]:
     from metacooler.io.dendrograms import _read_group, _write_group
 
     return _not_rebuilt(grp, DENDROGRAMS_GROUP, _read_group, _write_group)
+
+
+def _links_not_carried(grp: h5py.Group) -> list[str]:
+    """What a re-grouping would not carry of the map's ``/links``, which it
+    rebuilds from each set's attributes and table
+    (:func:`metacooler.io.links.carry_links`), as
+    :func:`_clusters_not_carried` says of the clusters."""
+    from metacooler.io.links import _read_group, _write_group
+
+    return _not_rebuilt(grp, LINKS_GROUP, _read_group, _write_group)
 
 
 def _not_rebuilt(grp: h5py.Group, name: str, read, write) -> list[str]:
@@ -1127,22 +1139,27 @@ def _rewrite_regrouped(
     # cooler wrote the carried weights' values but not their attributes; and
     # the clustering rounds name contigs by row: renumber them with the rows.
     # So do the dendrograms, genomes and contigs, when no contig moved: they
-    # depend on the assignment.
+    # depend on the assignment. So do the link sets, but those that depend on
+    # the assignment when a contig moved.
     new_row = pd.Index(contig_order).get_indexer(mc.contigs["name"].astype(str))
+    genome_map = pd.Index(genomes["name"].astype(str)).get_indexer(
+        mc.genomes["name"].astype(str)
+    )
     with mc.open() as src, h5py.File(target, "r+") as dst:
         restore_weight_attrs(dst["bins"], carried_attrs)
         copy_clusters(src, dst, new_row, contigs["length"].to_numpy(np.int64))
         if not assignment_changed:
-            carry_dendrograms(
-                src,
-                dst,
-                genome_map=pd.Index(genomes["name"].astype(str)).get_indexer(
-                    mc.genomes["name"].astype(str)
-                ),
-                contig_map=new_row,
-            )
+            carry_dendrograms(src, dst, genome_map=genome_map, contig_map=new_row)
         elif DENDROGRAMS_GROUP in src:
             warn_dropped_dendrograms([DEPENDS_ON_ASSIGNMENT])
+        carry_links(
+            src,
+            dst,
+            genome_map=None if assignment_changed else genome_map,
+            contig_map=new_row,
+            assignment=assignment_changed,
+            weights=stale,
+        )
 
 
 def _carried_contig_qc(block: object, old_contigs: pd.DataFrame) -> pd.DataFrame | None:

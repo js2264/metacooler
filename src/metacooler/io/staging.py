@@ -1646,9 +1646,11 @@ def staged_edit(
     The block gets the staged map's path (a URI into it for an entry edited
     in place).  Every metacooler writer given that path by this thread --
     ``annotate(inplace=True)``, ``reassign(inplace=True)``, ``store_weights``,
-    ``write_clusters``, ``drop_clusters``, ``contact_qc(store=True)``, the
-    ``normalize_*`` functions, the entry functions -- writes into it
-    directly: no copy, no validation, no lock of its own.
+    ``write_clusters``, ``drop_clusters``, ``write_dendrograms``,
+    ``drop_dendrograms``, ``write_links``, ``drop_links``,
+    ``contact_qc(store=True)``, the ``normalize_*`` functions, the entry
+    functions -- writes into it directly: no copy, no validation, no lock of
+    its own.
 
     When the block ends, the staged map is validated in full, given the
     map's owner, group, mode and extended attributes (an output gets a new

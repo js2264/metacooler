@@ -292,8 +292,10 @@ def drop_stale_weights(
 ) -> list[str]:
     """Delete the weight columns an edit invalidates, and say so.
 
-    The map's dendrograms go too when they depend on what the edit changes, or
-    on a weight it drops (:func:`metacooler.io.dendrograms.drop_stale_dendrograms`).
+    The map's dendrograms and link sets go too when they depend on what the
+    edit changes, or on a weight it drops
+    (:func:`metacooler.io.dendrograms.drop_stale_dendrograms`,
+    :func:`metacooler.io.links.drop_stale_links`).
 
     Args:
         bins: The ``/bins`` group of the map being edited, open for writing.
@@ -305,12 +307,19 @@ def drop_stale_weights(
         The names of the columns deleted.
     """
     from metacooler.io.dendrograms import drop_stale_dendrograms
+    from metacooler.io.links import drop_stale_links
 
     stale = stale_weights(bins, assignment=assignment, contig_columns=contig_columns)
     for name in stale:
         del bins[name]
     warn_dropped_weights(stale, why)
     drop_stale_dendrograms(
+        bins.parent,
+        assignment=assignment,
+        contig_columns=contig_columns,
+        weights=stale,
+    )
+    drop_stale_links(
         bins.parent,
         assignment=assignment,
         contig_columns=contig_columns,
@@ -504,11 +513,14 @@ def _store_column(
             del bins[scratch]
         raise
     if name in bins:
-        # Dendrograms balanced with the weight replaced no longer are.
+        # Dendrograms balanced with the weight replaced no longer are, nor
+        # links found from it.
         from metacooler.io.dendrograms import drop_stale_dendrograms
+        from metacooler.io.links import drop_stale_links
 
         del bins[name]
         drop_stale_dendrograms(grp, weights=[name])
+        drop_stale_links(grp, weights=[name])
     bins.move(scratch, name)
     if commands:
         metadata = read_metadata(grp)

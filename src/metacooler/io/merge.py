@@ -26,11 +26,13 @@ from metacooler.io._utils import (
     write_metadata,
 )
 from metacooler.io.clusters import clusters_digest, copy_clusters
+from metacooler.io.links import carry_links, contact_free_sets, links_digest
 from metacooler.io.staging import (
     MapChangedError,
     check_inputs_unchanged,
     input_states,
 )
+from metacooler.io.weights import weight_columns
 from metacooler.qc import (
     QC_CATEGORIES,
     QC_CONTIG_COLUMNS,
@@ -775,8 +777,10 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         metadata_digests = _metadata_digests(f0)
         clusters_digest_first = clusters_digest(f0)
         # The merged map sums the contacts of its inputs: no input's
-        # dendrograms are its own.
+        # dendrograms are its own, nor the link sets found from them.
         dendrograms_first = DENDROGRAMS_GROUP in f0
+        weights_first = weight_columns(f0["bins"])
+        links_first = links_digest(f0, contact_free_sets(f0, weights_first))
         # ``contig-ordering`` may be absent or explicitly null; normalise both
         # sides of the comparison so a missing attribute does not later become
         # ``f.attrs[...] = None``, which h5py rejects with a raw TypeError.
@@ -836,6 +840,15 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
                 logger.warning(
                     "%s has other clustering rounds than %s (or none): the merged "
                     "map keeps those of %s.",
+                    inp,
+                    first,
+                    first,
+                )
+            weights = weight_columns(f["bins"])
+            if links_digest(f, contact_free_sets(f, weights)) != links_first:
+                logger.warning(
+                    "%s has other link sets than %s that were not found from its "
+                    "contacts (or none): the merged map keeps those of %s.",
                     inp,
                     first,
                     first,
@@ -916,6 +929,8 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
 
         # The clustering rounds, as metadata: the first input's.
         copy_clusters(fsrc, fdst)
+        # Its link sets too, but those found from its contacts, or a weight.
+        carry_links(fsrc, fdst, pixels=True, weights=weight_columns(fsrc["bins"]))
 
         # Strip cooler's enum dtype from bins/chrom — cooler.merge_coolers()
         # always writes bins/chrom as an HDF5 enum type, which is inconsistent

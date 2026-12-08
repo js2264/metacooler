@@ -37,6 +37,7 @@ def cmd_tree(metacool_path: str, verbose: bool, quiet: bool) -> None:
         "indexes",
         "clusters",
         "dendrograms",
+        "links",
     )
 
     def _build_tree(name: str, obj, parent: Tree) -> None:

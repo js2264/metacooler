@@ -7,6 +7,33 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+### Added
+
+- **Link sets: links between a map's genomes, contigs and clusters, stored in
+  the map.** A tool that finds links between the units of a map — the
+  genomes that host a mobile element, a cluster of a clustering round
+  (metaTOR's `host`), pairs of genomes, contigs and the clusters they touch —
+  stores each set it finds with `metacooler.write_links(MAP, NAME, LINKS,
+  ends=...)`, in a new optional group, `/links`: one row per link, its two
+  units as rows of `/genomes`, `/contigs` or of a round of `/clusters`, and
+  the tool's own columns (a signal, a share, a flag), directed or not.
+  `MetaCooler.link_sets` lists them, `MetaCooler.links(NAME)` reads one back
+  with its units named, `metacooler dump -t links` prints them (and `-t all`
+  writes `<prefix>.links.tsv`), and `metacooler.drop_links` removes them.
+  Each set records what it was found from, and every command that edits a map
+  keeps it true: `reassign` renumbers a set with its genomes and contigs and
+  drops, with a warning naming the tool that found it, a set of genomes once
+  a contig changes genome; `write_clusters` keeps a set of a round it writes
+  again with the same clusters, and drops one of a round it changes;
+  `annotate`, `normalize`, `store_weights` and `drop_clusters` drop a set only
+  when they change what it was found from; `binnify --level contig` and
+  `zoomify` carry the sets; `merge` keeps those not found from the contacts.
+  A set records what its ids were rows of, so one that an earlier metacooler
+  kept as it was while it moved the units fails `metacooler check` instead
+  of naming other units. A map without the group is read and written as
+  before. See [the format](format.md#links).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
 ## [0.6.0] - 2026-12-06
 
 ### Added
