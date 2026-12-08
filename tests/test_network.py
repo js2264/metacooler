@@ -424,6 +424,14 @@ class TestNetworkSelection:
         keep = edges["node1"].isin(nodes) & edges["node2"].isin(nodes)
         return edges[keep].reset_index(drop=True)
 
+    def test_the_pixels_a_selection_holds_bound_its_edges(self):
+        from metacooler.io.network import _n_pixels
+
+        mc = MetaCooler(self.PATH)
+        n_bins = len(mc.bins())
+        assert _n_pixels(mc, np.zeros((0, 2), dtype=np.int64)) == 0
+        assert _n_pixels(mc, np.array([[0, n_bins]])) == _n_pixels(mc, None)
+
     @pytest.mark.parametrize("chunksize", [100, 50_000_000])
     def test_bin_edges_are_the_pixels_between_selected_bins(self, chunksize: int):
         mc = MetaCooler(self.PATH)
