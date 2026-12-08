@@ -1,9 +1,9 @@
 """Link sets: links between the units of a map (docs/format.md#links).
 
 A tool stores each of its sets of links with ``write_links``; ``MetaCooler``
-reads them back, the units named; ``validate`` checks them, digests and all;
-and the writers that make a map from a map carry them, renumbered, or drop
-them when what they were found from changed.
+reads them back, the units named, but not a set whose digests say its units
+changed; ``validate`` checks them; and the writers that make a map from a map
+carry them, renumbered, or drop them when what they were found from changed.
 """
 
 from __future__ import annotations
@@ -523,7 +523,6 @@ _BROKEN = {
         "must hold a non-empty text for each of its ends",
     ),
     "an empty digest": (_digest("genomes", ""), "must hold a non-empty text"),
-    "a round it lacks": (_unknown_round, "links the clusters of the round 'plasmids'"),
     "no table": (lambda g: g.__delitem__("table"), "Missing group: /links/hosts/table"),
     "no target": (
         lambda g: g["table"].__delitem__("target"),
@@ -539,14 +538,13 @@ _BROKEN = {
         _undirected,
         "is undirected: each link is stored once",
     ),
-    "another genomes digest": (
-        _digest("genomes", "0" * 64),
-        "no longer matches the map: the genomes changed",
-    ),
-    "another round digest": (
-        _digest("clusters/mge", "0" * 64),
-        "the clusters of the round 'mge' changed",
-    ),
+}
+
+#: Sets kept as they were while their units changed: not refused, not shown.
+_UNMATCHED = {
+    "another genomes digest": (_digest("genomes", "0" * 64), ["genomes"]),
+    "another round digest": (_digest("clusters/mge", "0" * 64), ["clusters/mge"]),
+    "a round it lacks": (_unknown_round, ["clusters/plasmids"]),
 }
 
 
@@ -598,27 +596,120 @@ def _rename_genome(path: Path, old: str, new: str) -> None:
         f["genomes"].create_dataset("name", data=np.array(names, dtype="S"))
 
 
-def test_a_set_kept_through_another_writers_edit_is_found_out(linked: Path):
+@pytest.mark.parametrize("name", list(_UNMATCHED))
+def test_a_set_that_no_longer_matches_is_not_shown(
+    linked: Path, name: str, caplog: pytest.LogCaptureFixture
+):
+    edit, ends = _UNMATCHED[name]
+    _sites(linked)
+    _corrupt(linked, edit)
+    validate(linked, full=True)  # not refused
+    mc = MetaCooler(linked)
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        assert sorted(mc.link_sets) == ["sites"]
+        assert sorted(mc.link_sets) == ["sites"]
+    assert mc.unmatched_groups == {"links/hosts": ends}
+    # Said once, naming what changed.
+    said = [r.getMessage() for r in caplog.records if "/links/hosts" in r.getMessage()]
+    assert len(said) == 1 and "are not shown" in said[0]
+    with pytest.raises(KeyError, match=r"'hosts' .* is not shown"):
+        mc.links("hosts")
+    assert len(mc.links("sites")) == 3
+    rows = {row.name: row for row in metacooler.check(linked)}
+    assert not rows["group ids"].ok
+    assert "/links/hosts (" in rows["group ids"].detail
+
+
+def test_a_set_kept_through_another_writers_edit_is_not_shown(linked: Path):
     """metacooler 0.6.0's reassign keeps /links as it was while it renames a
     genome: the set's ids would name another genome."""
     _rename_genome(linked, "MAG_A", "MAG_Z")
-    with pytest.raises(MetaCoolerFormatError, match="no longer matches the map"):
-        validate(linked, full=True)
-    mc = MetaCooler(linked)  # the structure is the map's: it opens
-    with pytest.raises(MetaCoolerFormatError, match=r"drop_links\(.*'hosts'\)"):
-        mc.links("hosts")
-    # A writer names the remedy too.
-    with pytest.raises(
-        MetaCoolerFormatError, match=r"drop_links\(.*'hosts'\) removes it"
-    ):
-        write_links(linked, "new", HOSTS, ends=HOST_ENDS)
+    validate(linked, full=True)
+    mc = MetaCooler(linked)
+    assert mc.link_sets == {}
+    assert mc.unmatched_groups == {"links/hosts": ["genomes"]}
+    # A writer keeps it as it is, still not shown; drop_links removes it.
+    renamed = HOSTS.replace({"target": {"MAG_A": "MAG_Z"}})
+    write_links(linked, "new", renamed, ends=HOST_ENDS)
+    assert sorted(MetaCooler(linked).link_sets) == ["new"]
+    assert MetaCooler(linked).unmatched_groups == {"links/hosts": ["genomes"]}
     assert drop_links(linked, "hosts") is True
+    assert MetaCooler(linked).unmatched_groups == {}
+    rows = {row.name: row for row in metacooler.check(linked)}
+    assert rows["group ids"].ok
+
+
+@pytest.mark.parametrize("inplace", [False, True], ids=["new-file", "in-place"])
+def test_a_writer_that_renumbers_drops_a_set_that_no_longer_matches(
+    linked: Path, inplace: bool, caplog: pytest.LogCaptureFixture
+):
+    """Renumbered with the digests of the map written, a set whose ids name
+    other units would look current: it is dropped instead."""
+    _sites(linked)
+    _rename_genome(linked, "MAG_A", "MAG_Z")
+    out = linked if inplace else linked.with_name("out.metacool")
+    assignment = {**ASSIGNMENT, "a1": "MAG_Z", "a2": "MAG_Z", "a3": "MAG_Z"}
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(
+            linked,
+            assignment,
+            None if inplace else out,
+            inplace=inplace,
+            layout="keep",
+        )
+    assert "Dropped /links/hosts: the genomes changed" in caplog.text
+    mc = MetaCooler(out)
+    assert sorted(mc.link_sets) == ["sites"]
+    assert mc.unmatched_groups == {}
+
+
+def test_binnify_drops_a_set_that_no_longer_matches(
+    linked: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    _sites(linked)
+    _rename_genome(linked, "MAG_A", "MAG_Z")
+    out = tmp_path / "coarse.metacool"
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        binnify(linked, out, binsize=1_000)
+    assert "Dropped /links/hosts" in caplog.text
+    assert sorted(MetaCooler(out).link_sets) == ["sites"]
+
+
+def test_write_clusters_drops_a_set_that_no_longer_matches(
+    linked: Path, caplog: pytest.LogCaptureFixture
+):
+    """A round written again renumbers the sets of it: one whose genomes
+    changed is dropped rather than renumbered."""
+    _sites(linked)
+    _rename_genome(linked, "MAG_A", "MAG_Z")
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        write_clusters(linked, ROUNDS, CLUSTERS.iloc[[0, 1, 3, 2]], MEMBERS)
+    assert "Dropped /links/hosts" in caplog.text
+    mc = MetaCooler(linked)
+    assert sorted(mc.link_sets) == ["sites"]
+    assert mc.unmatched_groups == {}
+
+
+def test_a_set_of_unmatched_clusters_is_not_shown(linked: Path):
+    """/clusters written for other contigs is not shown, nor are the sets of
+    its rounds, though their own digests hold."""
+    with h5py.File(linked, "r+") as f:
+        digests = json.loads(f["clusters"].attrs["digests"])
+        f["clusters"].attrs["digests"] = json.dumps({key: "0" * 64 for key in digests})
+    mc = MetaCooler(linked)
+    assert mc.unmatched_groups == {
+        "links/hosts": ["clusters/mge"],
+        "clusters": ["contigs"],
+    }
+    assert mc.cluster_rounds == [] and mc.link_sets == {}
     validate(linked, full=True)
 
 
 def test_two_broken_sets_are_dropped_together(linked: Path):
     _near(linked)
-    _rename_genome(linked, "MAG_A", "MAG_Z")
+    with h5py.File(linked, "r+") as f:
+        for name in ("hosts", "near"):
+            del f["links"][name].attrs["parameters"]
     with pytest.raises(
         MetaCoolerFormatError, match=r"set\(s\) hosts, near .* removes them"
     ):

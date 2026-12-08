@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -415,13 +415,19 @@ def _check_clusters_structure(clusters: h5py.Group, n_contigs: int) -> None:
         clusters: The ``/clusters`` group.
         n_contigs: Rows of ``/contigs``.
 
+    A group that records the digests of the contigs (:func:`recorded_digests`)
+    and indexes another number of them is not refused: it no longer matches
+    the map (:func:`unmatched_groups`).
+
     Raises:
         MetaCoolerFormatError: If a table, a column or an index is missing,
             the columns of a table have unequal lengths, ``cluster_offset``
             does not bracket the members or ``contig_offset`` the contigs'
-            clusters, or ``contig_clusters`` is not as long as the members.
+            clusters, ``contig_clusters`` is not as long as the members, or
+            ``digests`` is malformed.
     """
     cluster_rounds(clusters)
+    recorded_digests(clusters, f"/{CLUSTERS_GROUP}", CLUSTER_DIGESTS)
     table = clusters.get("table")
     for name in CLUSTER_RESERVED_COLUMNS:
         if isinstance(table, h5py.Group) and name in table:
@@ -459,6 +465,12 @@ def _check_clusters_structure(clusters: h5py.Group, n_contigs: int) -> None:
             f"/clusters/indexes/contig_clusters has {len(indexes['contig_clusters'])} "
             f"rows, not one per member ({lengths['members']})"
         )
+    if len(indexes["contig_offset"]) != n_contigs + 1 and recorded_digests(
+        clusters, f"/{CLUSTERS_GROUP}", CLUSTER_DIGESTS
+    ):
+        # Written for other contigs: its digest says it no longer matches the
+        # map, which does not show it (unmatched_groups).
+        return
     _check_offset_ends(
         indexes["contig_offset"], "contig_offset", n_contigs + 1, lengths["members"]
     )
@@ -665,11 +677,12 @@ def _check_dendrograms_structure(group: h5py.Group) -> None:
 
     Raises:
         MetaCoolerFormatError: If an attribute, a table, a column or an index
-            is missing, the columns of a table have unequal lengths, or an
-            index is not one entry longer than the table of dendrograms and
-            does not bracket its own table.
+            is missing, ``digests`` is malformed, the columns of a table have
+            unequal lengths, or an index is not one entry longer than the
+            table of dendrograms and does not bracket its own table.
     """
     dendrogram_attributes(group)
+    recorded_digests(group, f"/{DENDROGRAMS_GROUP}", DENDROGRAM_DIGESTS)
     lengths = {}
     for table, columns in (
         ("table", DENDROGRAM_TABLE_COLUMNS),
@@ -1266,33 +1279,25 @@ def link_end_digest(grp: h5py.Group, end: str) -> str:
     return digest.hexdigest()
 
 
-def _check_link_set_structure(
-    node: h5py.Group, name: str, rounds: Sequence[str]
-) -> None:
+def _check_link_set_structure(node: h5py.Group, name: str) -> None:
     """The O(n_columns) checks of one link set (see :func:`validate`).
+
+    A set that links a round the map no longer holds is not refused: it no
+    longer matches the map (:func:`unmatched_groups`).
 
     Args:
         node: The set's group.
         name: The set's name.
-        rounds: The names of the map's clustering rounds.
 
     Raises:
         MetaCoolerFormatError: If the set's name is not ASCII; an attribute
-            is not what :func:`link_set_attributes` checks; the set links a
-            round the map does not hold; or its table or a required column is
-            missing, or its columns have unequal lengths.
+            is not what :func:`link_set_attributes` checks; or its table or a
+            required column is missing, or its columns have unequal lengths.
     """
     path = f"/{LINKS_GROUP}/{name}"
     if not name.isascii():
         raise MetaCoolerFormatError(f"/links set names must be ASCII, got {name!r}")
-    attributes = link_set_attributes(node)
-    for end in attributes.ends:
-        round = link_end_round(end)
-        if round is not None and round not in rounds:
-            raise MetaCoolerFormatError(
-                f"{path} links the clusters of the round {round!r}, which the "
-                "map's /clusters does not hold"
-            )
+    link_set_attributes(node)
     table = node.get("table")
     if not isinstance(table, h5py.Group):
         raise MetaCoolerFormatError(f"Missing group: {path}/table")
@@ -1302,7 +1307,7 @@ def _check_link_set_structure(
     _table_length(table, f"{LINKS_GROUP}/{name}/table")
 
 
-def _check_links_structure(links: h5py.Group, rounds: Sequence[str]) -> None:
+def _check_links_structure(links: h5py.Group) -> None:
     """The O(n_columns) checks of a ``/links`` group (see :func:`validate`):
     every member is a link set (:func:`_check_link_set_structure`).
 
@@ -1316,7 +1321,7 @@ def _check_links_structure(links: h5py.Group, rounds: Sequence[str]) -> None:
                 f"/{LINKS_GROUP}/{name} is not a group: every member of /links "
                 "is a link set"
             )
-        _check_link_set_structure(node, name, rounds)
+        _check_link_set_structure(node, name)
 
 
 def _check_link_set(
@@ -1324,9 +1329,9 @@ def _check_link_set(
     name: str,
     grp: h5py.Group,
     sizes: dict[str, int],
-    digests: dict[str, str],
 ) -> None:
-    """The full check of one link set (see docs/format.md#links).
+    """The full check of one link set (see docs/format.md#links) that still
+    matches the map (:func:`unmatched_groups`).
 
     Args:
         node: The set's group, structurally checked already.
@@ -1335,16 +1340,12 @@ def _check_link_set(
             name.
         sizes: The units of each end, as :func:`link_end_size` counts them,
             filled as they are counted (shared by the sets of a map).
-        digests: The digest of each end, as :func:`link_end_digest` computes
-            it, filled likewise.
 
     Raises:
         MetaCoolerFormatError: If an id column does not hold integers, or an
             id is not a row of its end; the links are not sorted by
-            ``(source, target)``, each pair once; an undirected set holds a
-            link whose source is greater than its target; or an end's digest
-            is not the map's: its units changed since the set was written, by
-            a writer that does not know link sets.
+            ``(source, target)``, each pair once; or an undirected set holds a
+            link whose source is greater than its target.
     """
     path = f"/{LINKS_GROUP}/{name}"
     attributes = link_set_attributes(node)
@@ -1376,36 +1377,24 @@ def _check_link_set(
             f"{path}/table is not sorted by (source, target), or a (source, "
             "target) pair is repeated"
         )
-    for end in dict.fromkeys(attributes.ends):
-        if end not in digests:
-            digests[end] = link_end_digest(grp, end)
-        if attributes.digests[end] != digests[end]:
-            raise MetaCoolerFormatError(
-                f"{path} no longer matches the map: {link_end_words(end)} "
-                "changed since it was written, so its ids no longer name what "
-                "they named (a writer that does not know link sets kept it as "
-                f"it was). Remove it with metacooler.drop_links(MAP, {name!r}), "
-                "and find its links again"
-            )
 
 
 def _check_links(
-    links: h5py.Group, grp: h5py.Group, digests: dict[str, str] | None = None
+    links: h5py.Group, grp: h5py.Group, unmatched: Mapping[str, object]
 ) -> None:
     """The full check of a ``/links`` group (see docs/format.md#links): of
-    every set (:func:`_check_link_set`), the digests of the map's units
-    computed once.
+    every set that still matches the map (:func:`_check_link_set`).
 
     Args:
         links: The ``/links`` group, structurally checked already.
         grp: The map's group.
-        digests: The digests computed already (:func:`link_end_digest`), by
-            end, filled with those computed here.
+        unmatched: What no longer matches the map, by path
+            (:func:`unmatched_groups`): those sets are not checked.
     """
     sizes: dict[str, int] = {}
-    digests = {} if digests is None else digests
     for name in links:
-        _check_link_set(links[name], name, grp, sizes, digests)
+        if f"{LINKS_GROUP}/{name}" not in unmatched:
+            _check_link_set(links[name], name, grp, sizes)
 
 
 #: The optional group of a map's scaffolds (see docs/format.md#scaffolds):
@@ -1601,16 +1590,13 @@ def _blank_or_spaced(names: np.ndarray) -> np.ndarray:
     return control.any(axis=1) | (codes[:, 0] == 0)
 
 
-def _check_scaffolds(
-    group: h5py.Group, grp: h5py.Group, digests: dict[str, str] | None = None
-) -> None:
-    """The full check of a ``/scaffolds`` group (see docs/format.md#scaffolds).
+def _check_scaffolds(group: h5py.Group, grp: h5py.Group) -> None:
+    """The full check of a ``/scaffolds`` group (see docs/format.md#scaffolds)
+    that still matches the map (:func:`unmatched_groups`).
 
     Args:
         group: The group, structurally checked already.
         grp: The map's group, whose genomes and contigs the scaffolds name.
-        digests: The digests computed already (:func:`link_end_digest`), by
-            end, filled with those computed here.
 
     Raises:
         MetaCoolerFormatError: If a column is not of its type; a name is
@@ -1621,12 +1607,9 @@ def _check_scaffolds(
             piece lies outside its contig, is of a contig of another genome
             than its scaffold's, or overlaps another piece of its contig; a
             gap is negative, or the first of a scaffold is not ``0``; the
-            genomes of ``genomes`` are not sorted, each once; or a digest is
-            not the map's: the genomes or the contigs changed since the
-            scaffolds were written, by a writer that does not know them.
+            genomes of ``genomes`` are not sorted, each once.
     """
     path = f"/{SCAFFOLDS_GROUP}"
-    attributes = scaffolds_attributes(group)
     n_genomes = len(grp["genomes"]["name"])
     contig_genome = np.asarray(grp["contigs"]["genome_id"][()]).astype(np.int64)
     contig_length = np.asarray(grp["contigs"]["length"][()]).astype(np.int64)
@@ -1726,18 +1709,140 @@ def _check_scaffolds(
                 f"{where} is not sorted by genome_id, or repeats a genome"
             )
 
-    digests = {} if digests is None else digests
-    for end_name in SCAFFOLD_DIGESTS:
-        if end_name not in digests:
-            digests[end_name] = link_end_digest(grp, end_name)
-        if attributes.digests[end_name] != digests[end_name]:
-            raise MetaCoolerFormatError(
-                f"{path} no longer matches the map: the {end_name} changed since "
-                "the scaffolds were written, so their ids no longer name what "
-                "they named (a writer that does not know scaffolds kept them as "
-                "they were). Remove them with metacooler.drop_scaffolds(MAP), and "
-                "find them again"
-            )
+
+#: What the ids of ``/clusters`` and ``/dendrograms`` are rows of, whose
+#: digests (:func:`link_end_digest`) the groups record since metacooler 0.7.
+CLUSTER_DIGESTS = (LINK_END_CONTIGS,)
+DENDROGRAM_DIGESTS = (LINK_END_CONTIGS, LINK_END_GENOMES)
+#: The groups that record the digests of what their ids are rows of, other
+#: than the link sets, and which: ``/scaffolds`` always, ``/clusters`` and
+#: ``/dendrograms`` when a writer that knows them wrote them.
+DIGESTED_GROUPS = {
+    CLUSTERS_GROUP: CLUSTER_DIGESTS,
+    DENDROGRAMS_GROUP: DENDROGRAM_DIGESTS,
+    SCAFFOLDS_GROUP: SCAFFOLD_DIGESTS,
+}
+
+
+def recorded_digests(
+    node: h5py.Group, path: str, ends: Sequence[str]
+) -> dict[str, str]:
+    """The digests a group records (its ``digests`` attribute), checked.
+
+    Args:
+        node: The group.
+        path: Its path, for an error message.
+        ends: What its ids are rows of: the keys the attribute must hold.
+
+    Returns:
+        By end, the digest recorded; ``{}`` for a group that records none
+        (one that metacooler 0.6 or earlier wrote).
+
+    Raises:
+        MetaCoolerFormatError: If the attribute is not a JSON object holding
+            a non-empty text for each of *ends*, and nothing else.
+    """
+    if "digests" not in node.attrs:
+        return {}
+    digests = _json_object_attr(node, "digests", path)
+    if set(digests) != set(ends) or not all(
+        isinstance(value, str) and value for value in digests.values()
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['digests'] must hold a non-empty text for "
+            f"{' and '.join(ends)}, and nothing else, got the keys {sorted(digests)}"
+        )
+    return {str(key): str(value) for key, value in digests.items()}
+
+
+def map_digests(grp: h5py.Group, ends: Iterable[str]) -> dict[str, str]:
+    """The digests of the map's units (:func:`link_end_digest`), by end: what
+    a writer records in a group whose ids are rows of *ends*."""
+    return {end: link_end_digest(grp, end) for end in dict.fromkeys(ends)}
+
+
+def changed_ends(
+    grp: h5py.Group, digests: Mapping[str, str], cache: dict[str, str] | None = None
+) -> list[str]:
+    """The ends among *digests* whose digest is no longer the map's: what
+    changed since they were recorded.
+
+    Args:
+        grp: The map's group.
+        digests: Digests recorded, by end.
+        cache: Digests of the map computed already, by end, filled with those
+            computed here.
+    """
+    cache = {} if cache is None else cache
+    changed = []
+    for end, value in digests.items():
+        if end not in cache:
+            cache[end] = link_end_digest(grp, end)
+        if cache[end] != value:
+            changed.append(end)
+    return changed
+
+
+def unmatched_groups(
+    grp: h5py.Group, cache: dict[str, str] | None = None
+) -> dict[str, list[str]]:
+    """What a map holds that no longer matches its units: each link set, and
+    ``/clusters``, ``/dendrograms`` and ``/scaffolds``, whose digests are not
+    the map's (see docs/format.md#digests).
+
+    A writer that knows nothing of a group -- metacooler 0.6 or earlier,
+    another tool -- may keep it as it was while it renames, moves or reorders
+    the units its ids are rows of: its ids then name other units. Readers do
+    not show such a group, with a warning; ``metacooler check`` names it; and
+    the writers that renumber the groups they carry drop it, rather than make
+    it look current.
+
+    Args:
+        grp: The map's group, structurally checked already.
+        cache: Digests of the map computed already, by end, filled with those
+            computed here.
+
+    Returns:
+        By path (``links/<name>``, ``clusters``, ...), the ends that changed,
+        in the order their group names them. A group that records no digest
+        is not checked. A link set of the clusters of a round is unmatched
+        when ``/clusters`` is: the map does not show the round.
+    """
+    cache = {} if cache is None else cache
+    groups: dict[str, list[str]] = {}
+    for group_name, ends in DIGESTED_GROUPS.items():
+        node = grp.get(group_name)
+        if not isinstance(node, h5py.Group):
+            continue
+        changed = changed_ends(
+            grp, recorded_digests(node, f"/{group_name}", ends), cache
+        )
+        if changed:
+            groups[group_name] = changed
+    out: dict[str, list[str]] = {}
+    links = grp.get(LINKS_GROUP)
+    if isinstance(links, h5py.Group):
+        for name in links:
+            digests = link_set_attributes(links[name]).digests
+            changed = changed_ends(grp, digests, cache)
+            if CLUSTERS_GROUP in groups:
+                changed += [
+                    end
+                    for end in digests
+                    if link_end_round(end) is not None and end not in changed
+                ]
+            if changed:
+                out[f"{LINKS_GROUP}/{name}"] = changed
+    return {**out, **groups}
+
+
+def unmatched_words(unmatched: Mapping[str, Sequence[str]]) -> str:
+    """What :func:`unmatched_groups` found, in words: ``/links/hosts (the
+    genomes changed), /clusters (the contigs changed)``."""
+    return ", ".join(
+        f"/{path} ({' and '.join(link_end_words(end) for end in ends)} changed)"
+        for path, ends in unmatched.items()
+    )
 
 
 def _has_duplicates(values: np.ndarray) -> bool:
@@ -2113,12 +2218,7 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
         if links is not None:
             if not isinstance(links, h5py.Group):
                 raise MetaCoolerFormatError("/links is not a group")
-            _check_links_structure(
-                links,
-                []
-                if clusters is None
-                else [r["name"] for r in cluster_rounds(clusters)],
-            )
+            _check_links_structure(links)
 
         scaffolds = f.get(SCAFFOLDS_GROUP)
         if scaffolds is not None:
@@ -2316,21 +2416,18 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
                 f"{int(expected_lengths[bad])} bp"
             )
 
-        # --- the clustering rounds, when the map has them ---
-        if clusters is not None:
+        # --- the groups whose ids are rows of the map's units, when the map
+        # has them: those that still match the map (a group kept as it was by
+        # a writer that moved its units is not shown, not refused) ---
+        unmatched = unmatched_groups(f)
+        if clusters is not None and CLUSTERS_GROUP not in unmatched:
             _check_clusters(clusters, n_contigs, contig_lengths.astype(np.int64))
-
-        # --- the dendrograms, when the map has them ---
-        if dendrograms is not None:
+        if dendrograms is not None and DENDROGRAMS_GROUP not in unmatched:
             _check_dendrograms(dendrograms, genome_ids, n_genomes)
-
-        # --- the link sets and the scaffolds, when the map has them, which
-        # record the digests of the same units: computed once ---
-        digests: dict[str, str] = {}
         if links is not None:
-            _check_links(links, f, digests)
-        if scaffolds is not None:
-            _check_scaffolds(scaffolds, f, digests)
+            _check_links(links, f, unmatched)
+        if scaffolds is not None and SCAFFOLDS_GROUP not in unmatched:
+            _check_scaffolds(scaffolds, f)
 
         # --- pixel ordering, range, and upper-triangle ---
         # Global bin1_id ordering is proven by the monotonicity of bin1_offset
@@ -2840,6 +2937,32 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
                 )
             )
 
+        try:
+            unmatched = _unmatched_in(path, target_group)
+        except (OSError, KeyError, ValueError, MetaCoolerFormatError) as exc:
+            results.append(
+                CheckResult(
+                    f"group ids{suffix}",
+                    False,
+                    "the link sets, /clusters, /dendrograms and /scaffolds could "
+                    f"not be checked against the map's units: {exc}",
+                )
+            )
+        else:
+            results.append(
+                CheckResult(
+                    f"group ids{suffix}",
+                    not unmatched,
+                    f"{unmatched_words(unmatched)}: kept as they were while their "
+                    "units changed, so their ids no longer name what they named. "
+                    "Readers do not show them; write them again "
+                    "(docs/format.md#digests)."
+                    if unmatched
+                    else "no link set, /clusters, /dendrograms or /scaffolds "
+                    "names units that changed since it was written",
+                )
+            )
+
         if deep:
             try:
                 problems = _deep_pixel_problems(path, target_group)
@@ -2878,6 +3001,14 @@ def _stale_genome_rows(path: Path, group_path: str) -> list[str]:
         )
     names = checked.table["name"].to_numpy(dtype=object)
     return [str(name) for name in names[checked.stale]]
+
+
+def _unmatched_in(path: Path, group_path: str) -> dict[str, list[str]]:
+    """What a map holds that no longer matches its units
+    (:func:`unmatched_groups`)."""
+    with h5py.File(path, "r") as f:
+        key = group_path.strip("/")
+        return unmatched_groups(f[key] if key else f)
 
 
 def _quoted(names: Sequence[str], most: int = 5) -> str:

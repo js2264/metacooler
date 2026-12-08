@@ -1533,3 +1533,123 @@ def test_a_membership_given_twice_is_refused_wherever_it_comes_from():
             np.array([1, 1]),
             np.array([10, 20]),
         )
+
+
+# ---------------------------------------------------------------------------
+# The digest of the contigs (docs/format.md#digests)
+# ---------------------------------------------------------------------------
+
+
+def _unmatch(path: Path) -> None:
+    """Record another digest of the contigs, as if a writer that knows
+    nothing of /clusters had renamed or reordered them since."""
+    with h5py.File(path, "r+") as f:
+        f["clusters"].attrs["digests"] = json.dumps({"contigs": "0" * 64})
+
+
+def test_the_clusters_record_the_digest_of_the_contigs(clustered: Path):
+    from metacooler.schema import link_end_digest
+
+    with h5py.File(clustered, "r") as f:
+        assert json.loads(f["clusters"].attrs["digests"]) == {
+            "contigs": link_end_digest(f, "contigs")
+        }
+    assert MetaCooler(clustered).unmatched_groups == {}
+
+
+def test_clusters_whose_contigs_changed_are_not_shown(
+    clustered: Path, caplog: pytest.LogCaptureFixture
+):
+    _unmatch(clustered)
+    validate(clustered, full=True)  # not refused
+    mc = MetaCooler(clustered)
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        assert mc.cluster_rounds == []
+        assert mc.clusters.empty
+        assert mc.cluster_members().empty
+        assert mc.contig_clusters(["c1"]).empty
+    assert mc.unmatched_groups == {"clusters": ["contigs"]}
+    assert "/clusters (the contigs changed)" in caplog.text
+    rows = {row.name: row for row in metacooler.check(clustered)}
+    assert not rows["group ids"].ok
+
+
+def test_clusters_of_another_number_of_contigs_are_not_refused(clustered: Path):
+    """A writer that adds a contig leaves /clusters indexing one fewer: with
+    its digest, the group no longer matches the map, and is not shown."""
+    with h5py.File(clustered, "r+") as f:
+        offsets = f["clusters/indexes/contig_offset"][()]
+        del f["clusters/indexes/contig_offset"]
+        f["clusters/indexes"].create_dataset(
+            "contig_offset", data=np.append(offsets, offsets[-1])
+        )
+        f["clusters"].attrs["digests"] = json.dumps({"contigs": "0" * 64})
+    validate(clustered, full=True)
+    assert MetaCooler(clustered).cluster_rounds == []
+    # Without a digest, it is refused as before.
+    with h5py.File(clustered, "r+") as f:
+        del f["clusters"].attrs["digests"]
+    with pytest.raises(MetaCoolerFormatError, match="contig_offset"):
+        validate(clustered, full=False)
+
+
+def test_clusters_without_a_digest_are_read_as_before(clustered: Path):
+    """metacooler 0.6 wrote no digest: the group is checked and shown."""
+    with h5py.File(clustered, "r+") as f:
+        del f["clusters"].attrs["digests"]
+    validate(clustered, full=True)
+    mc = MetaCooler(clustered)
+    assert mc.unmatched_groups == {}
+    assert len(mc.clusters) == 5
+
+
+def test_a_malformed_clusters_digest_is_refused(clustered: Path):
+    with h5py.File(clustered, "r+") as f:
+        f["clusters"].attrs["digests"] = json.dumps({"genomes": "x"})
+    with pytest.raises(MetaCoolerFormatError, match="must hold a non-empty text"):
+        validate(clustered, full=False)
+
+
+def test_a_writer_drops_clusters_that_no_longer_match(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    source = _map(tmp_path / "map.metacool", binsize=500)
+    write_clusters(source, ROUNDS, CLUSTERS, MEMBERS)
+    _unmatch(source)
+    out = tmp_path / "coarse.metacool"
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        binnify(source, out, 1_000)
+    assert "Dropped /clusters: the contigs changed" in caplog.text
+    assert "(metaTOR)" in caplog.text
+    assert MetaCooler(out).cluster_rounds == []
+
+
+def test_a_regrouping_records_the_digest_of_the_new_contigs(clustered: Path):
+    out = clustered.with_name("out.metacool")
+    reassign(
+        clustered,
+        {"c1": "MAG_Z", "c2": "MAG_B", "c3": "MAG_A", "c4": "MAG_Z"},
+        out,
+        layout="genome-then-length",
+    )
+    from metacooler.schema import link_end_digest
+
+    with h5py.File(out, "r") as f:
+        assert json.loads(f["clusters"].attrs["digests"]) == {
+            "contigs": link_end_digest(f, "contigs")
+        }
+    assert MetaCooler(out).unmatched_groups == {}
+
+
+def test_copy_clusters_drops_a_group_that_no_longer_matches(
+    clustered: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    _unmatch(clustered)
+    with (
+        h5py.File(clustered, "r") as src,
+        h5py.File(tmp_path / "scratch.h5", "w") as dst,
+    ):
+        with caplog.at_level(logging.WARNING, logger="metacooler"):
+            assert copy_clusters(src, dst) is False
+        assert "clusters" not in dst
+    assert "Dropped /clusters" in caplog.text

@@ -16,8 +16,8 @@ assignment), ``contigs/<column>``, ``bins/<weight>`` and ``clusters/<round>``
 other rows carries it, renumbered (:func:`carry_links`). Its ``digests``
 attribute records what its ids were rows of when it was written, so that a
 set kept as it was by a writer that knows nothing of link sets, while it
-moved the units, fails :func:`metacooler.schema.validate` rather than naming
-other units.
+moved the units, is not shown rather than naming other units
+(:mod:`metacooler.io.unmatched`).
 """
 
 from __future__ import annotations
@@ -47,6 +47,7 @@ from metacooler.io.dendrograms import (
     WEIGHT_PREFIX,
 )
 from metacooler.io.dendrograms import _described as _described_entries
+from metacooler.io.unmatched import dropped_unmatched
 from metacooler.schema import (
     CLUSTERS_GROUP,
     LINK_END_CONTIGS,
@@ -59,6 +60,7 @@ from metacooler.schema import (
     _check_link_set_structure,
     _decode_table_group,
     _is_link_end,
+    changed_ends,
     cluster_rounds,
     implied_link_depends,
     is_metacooler,
@@ -469,8 +471,8 @@ def write_links(
                 _write_set(node, built)
                 # Checked before it replaces the map's set, with errors that
                 # name it.
-                _check_link_set_structure(node, name, rounds)
-                _check_link_set(node, name, grp, {}, {})
+                _check_link_set_structure(node, name)
+                _check_link_set(node, name, grp, {})
                 links_group = grp.require_group(LINKS_GROUP)
                 if name in links_group:
                     del links_group[name]
@@ -539,20 +541,24 @@ def drop_links(uri: str | Path, name: str | None = None) -> bool:
 
 def _broken_sets(grp: h5py.Group) -> list[str]:
     """The link sets of a map that fail the check, or ``["*"]`` when
-    ``/links`` itself does (not a group)."""
+    ``/links`` itself does (not a group). A set that no longer matches the
+    map is not checked further, as :func:`metacooler.schema.validate` does
+    not."""
     node = grp.get(LINKS_GROUP)
     if node is None:
         return []
     if not isinstance(node, h5py.Group):
         return ["*"]
-    rounds = _round_names(grp)
     broken = []
+    cache: dict[str, str] = {}
     for name in node:
         try:
             if not isinstance(node[name], h5py.Group):
                 raise MetaCoolerFormatError(f"/links/{name} is not a group")
-            _check_link_set_structure(node[name], name, rounds)
-            _check_link_set(node[name], name, grp, {}, {})
+            _check_link_set_structure(node[name], name)
+            digests = link_set_attributes(node[name]).digests
+            if not changed_ends(grp, digests, cache):
+                _check_link_set(node[name], name, grp, {})
         except MetaCoolerFormatError:
             broken.append(name)
     return broken
@@ -784,10 +790,12 @@ def carry_links(
 
     A set that the writer makes stale -- it changes what the set depends on
     (*pixels*, *assignment*, ...: as :func:`stale_links` takes them) -- is
-    dropped, and so is one that links a unit the new map does not have; each
-    with a warning. Every other set is carried, its units moved to their new
-    rows, and its digests those of the new map. The new map's genomes,
-    contigs and clusters must be written already.
+    dropped, and so is one that links a unit the new map does not have, or,
+    carried to a new map, one that no longer matches the source
+    (:mod:`metacooler.io.unmatched`; a writer that renumbers a map in place
+    drops those first); each with a warning. Every other set is carried, its
+    units moved to their new rows, and its digests those of the new map. The
+    new map's genomes, contigs and clusters must be written already.
 
     Args:
         source: The source map's group (the file root for a ``.metacool``).
@@ -829,11 +837,16 @@ def carry_links(
     if contig_map is not None:
         maps[LINK_END_CONTIGS] = contig_map
     kept = []
+    cache: dict[str, str] = {}
     for name in node:
         if name in stale:
             warn_dropped_links(name, stale[name], _parameters_of(node[name]))
             continue
         stored = _read_set(node[name])
+        if source != target and dropped_unmatched(
+            source, f"{LINKS_GROUP}/{name}", stored.digests, cache
+        ):
+            continue
         renumbered = _renumbered(stored, maps, target)
         if renumbered is None:
             logger.warning(

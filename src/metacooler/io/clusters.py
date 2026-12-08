@@ -15,7 +15,7 @@ import json
 import logging
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import h5py
@@ -23,15 +23,21 @@ import numpy as np
 import pandas as pd
 
 from metacooler.io._utils import write_column
+from metacooler.io.unmatched import drop_unmatched, dropped_unmatched
 from metacooler.schema import (
+    CLUSTER_DIGESTS,
     CLUSTER_RESERVED_COLUMNS,
     CLUSTERS_GROUP,
+    LINKS_GROUP,
     MetaCoolerFormatError,
     _check_clusters,
     _check_clusters_structure,
     _decode_table_group,
+    changed_ends,
     cluster_rounds,
     is_metacooler,
+    map_digests,
+    recorded_digests,
     round_clusters,
     validate,
 )
@@ -55,6 +61,10 @@ class _Clusters:
     contig_id: np.ndarray
     #: Rows of the map's ``/contigs``, which ``contig_offset`` spans.
     n_contigs: int
+    #: The digest of the contigs whose rows ``contig_id`` names
+    #: (:func:`~metacooler.schema.map_digests`); none in a group that
+    #: metacooler 0.6 or earlier wrote.
+    digests: dict[str, str] = field(default_factory=dict)
 
 
 def _rounds(rounds: Sequence[str | Mapping[str, object]]) -> list[dict]:
@@ -342,6 +352,8 @@ def _sorted(
 def _write_group(group: h5py.Group, clusters: _Clusters) -> None:
     """Write *clusters* into the empty *group* (see docs/format.md#clusters)."""
     group.attrs["rounds"] = json.dumps(clusters.rounds)
+    if clusters.digests:
+        group.attrs["digests"] = json.dumps(clusters.digests, sort_keys=True)
     table = group.create_group("table", track_order=True)
     dtypes = {"round": np.int32, "parent": np.int32, "n_contigs": np.int32}
     for column in clusters.table.columns:
@@ -377,6 +389,7 @@ def _read_group(group: h5py.Group) -> _Clusters:
         np.asarray(group["members"]["cluster_id"][()]).astype(np.int32),
         np.asarray(group["members"]["contig_id"][()]).astype(np.int32),
         len(group["indexes"]["contig_offset"]) - 1,
+        recorded_digests(group, f"/{CLUSTERS_GROUP}", CLUSTER_DIGESTS),
     )
 
 
@@ -471,7 +484,9 @@ def write_clusters(
                 del grp[_SCRATCH]
             try:
                 scratch = grp.create_group(_SCRATCH)
-                _write_group(scratch, built)
+                _write_group(
+                    scratch, replace(built, digests=map_digests(grp, CLUSTER_DIGESTS))
+                )
                 # Checked before it replaces the map's group, with errors that
                 # name it.
                 _check_clusters_structure(scratch, len(contig_lengths))
@@ -481,7 +496,10 @@ def write_clusters(
                 if _SCRATCH in grp:
                     del grp[_SCRATCH]
                 raise
-            # The rounds the link sets depend on, as they were.
+            # The link sets that no longer match the map go, rather than be
+            # renumbered as if they did; then the rounds the others depend
+            # on, as they were.
+            drop_unmatched(grp, [LINKS_GROUP])
             before = {name: round_clusters(grp, name) for name in linked_rounds(grp)}
             if CLUSTERS_GROUP in grp:
                 del grp[CLUSTERS_GROUP]
@@ -562,7 +580,10 @@ def _hint_broken_clusters(uri: str | Path, error: MetaCoolerFormatError) -> None
             if not isinstance(node, h5py.Group):
                 raise MetaCoolerFormatError("/clusters is not a group")
             _check_clusters_structure(node, len(lengths))
-            _check_clusters(node, len(lengths), lengths)
+            # One that no longer matches the map is not refused.
+            digests = recorded_digests(node, f"/{CLUSTERS_GROUP}", CLUSTER_DIGESTS)
+            if not changed_ends(grp, digests):
+                _check_clusters(node, len(lengths), lengths)
         except MetaCoolerFormatError:
             raise MetaCoolerFormatError(
                 f"{error}. The /clusters group of {uri} fails the check too: "
@@ -578,28 +599,38 @@ def copy_clusters(
 ) -> bool:
     """Carry a map's ``/clusters`` into the map a writer makes from it.
 
+    A group that no longer matches the source (its digests are not the
+    source's: see :mod:`metacooler.io.unmatched`) is not carried, with a
+    warning.
+
     Args:
         source: The source map's group (the file root for a ``.metacool``).
-        target: The new map's group, which must not hold ``/clusters`` yet.
+        target: The new map's group, which must not hold ``/clusters`` yet;
+            its contigs written already.
         contig_map: The new row of each source contig, when the writer moved
-            them (``reassign`` re-grouping the contigs). ``None`` copies the
+            them (``reassign`` re-grouping the contigs), the group written
+            anew with the digest of the new contigs. ``None`` copies the
             group as stored.
         contig_lengths: The new map's ``/contigs/length``; required with
             *contig_map*.
 
     Returns:
-        Whether the source had clusters.
+        Whether the clusters were carried.
     """
     if CLUSTERS_GROUP not in source:
         return False
+    node = source[CLUSTERS_GROUP]
+    digests = recorded_digests(node, f"/{CLUSTERS_GROUP}", CLUSTER_DIGESTS)
+    if dropped_unmatched(source, CLUSTERS_GROUP, digests):
+        return False
     if contig_map is None:
-        source.copy(source[CLUSTERS_GROUP], target, name=CLUSTERS_GROUP)
+        source.copy(node, target, name=CLUSTERS_GROUP)
         return True
     if contig_lengths is None:
         raise ValueError(
             "copy_clusters needs the new contig lengths with a contig map."
         )
-    stored = _read_group(source[CLUSTERS_GROUP])
+    stored = _read_group(node)
     remapped = _sorted(
         stored.rounds,
         stored.table,
@@ -607,7 +638,10 @@ def copy_clusters(
         np.asarray(contig_map, dtype=np.int64)[stored.contig_id],
         np.asarray(contig_lengths, dtype=np.int64),
     )
-    _write_group(target.create_group(CLUSTERS_GROUP), remapped)
+    _write_group(
+        target.create_group(CLUSTERS_GROUP),
+        replace(remapped, digests=map_digests(target, CLUSTER_DIGESTS)),
+    )
     return True
 
 

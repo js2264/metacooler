@@ -249,6 +249,7 @@ several.
 ```
 /clusters
 ├── @rounds                  ← JSON list, one object per round, in order
+├── @digests                 ← JSON object: what the contig ids were rows of
 ├── table/                   ← one row per cluster, every round
 ├── members/                 ← one row per (cluster, contig)
 └── indexes/
@@ -260,6 +261,11 @@ several.
 **`@rounds`**, a JSON list of objects, one per round, in the order the tool
 made them. Each has a `name` — non-empty, ASCII, unique — and any other keys:
 by convention `tool`, `version`, `parameters` and `date`.
+
+**`@digests`**, a JSON object: the digest of `contigs` when the group was
+written (see [Digests](#digests)). A group whose contigs changed since is not
+shown. metacooler 0.6.0 and earlier wrote none: such a group is read as
+before, unchecked.
 
 **`table/`**, one row per cluster:
 
@@ -306,8 +312,10 @@ contig ids renumbered when it re-groups the contigs; `binnify` by contig and
 makes other contigs, and warns that it drops the group); `merge`, which keeps the first
 input's and warns about an input whose clusters differ. `create` and `collect`
 write maps without clusters, and `extract`, `aggregate` and `flatten` write
-plain cooler files. metacooler 0.3.0 and earlier read a map with this group.
-Of the maps they write from it, those they copy keep it as stored —
+plain cooler files. A writer that carries the group to a new map, or writes it
+again with the contigs renumbered, drops it when it no longer matches the
+source ([Digests](#digests)). metacooler 0.3.0 and earlier read a map with
+this group. Of the maps they write from it, those they copy keep it as stored —
 `annotate`, a relabelling `reassign`, the `.mmetacool` entries, and the base
 level of `zoomify`, a copy of the map — and those they rewrite drop it: a
 re-grouping `reassign`, `binnify`, `merge`, and the coarser levels of
@@ -326,6 +334,7 @@ its contigs are leaves of a dendrogram, and a genome of one contig has none.
 /dendrograms
 ├── @parameters              ← JSON object: how they were computed
 ├── @depends_on              ← list of text: what they were computed from
+├── @digests                 ← JSON object: what the ids were rows of
 ├── table/                   ← one row per dendrogram
 ├── leaves/                  ← one row per leaf, dendrogram by dendrogram, left to right
 ├── merges/                  ← one row per merge, dendrogram by dendrogram (scipy's linkage matrix)
@@ -343,6 +352,11 @@ computed, the linkage `method`, the `distance`, the weight the contacts were
 `depends_on` says it: `pixels`, `genome_id` (the contig-to-genome assignment),
 `bins/<weight>` (the weight the contacts were balanced with) and
 `contigs/<column>`. A writer that changes one of them drops the group (below).
+
+**`@digests`**, a JSON object: the digests of `contigs` and of `genomes` when
+the dendrograms were written (see [Digests](#digests)). Dendrograms whose
+genomes or contigs changed since are not shown. metacooler 0.6.0 and earlier
+wrote none: such a group is read as before, unchecked.
 
 **`table/`**, one row per dendrogram: the dendrogram of the genomes first, if
 any, then those of the contigs of a genome, by ascending genome, each genome
@@ -412,10 +426,12 @@ contig changes genome, and drops it when one does; `binnify` by contig and
 unless it was balanced, since no weight is carried; `binnify --level genome`
 and `merge` drop it, saying so. `create` and `collect` write maps without
 dendrograms, and `extract`, `aggregate` and `flatten` write plain cooler
-files. metacooler 0.5.1 and earlier, which know nothing of this group, read a
-map that holds it and keep it as stored through every edit that keeps the
-map's other groups, whether or not it still holds; their `reassign`, when it
-re-groups the contigs, drops it, naming it.
+files. A writer that carries the group or renumbers it drops it when it no
+longer matches the source ([Digests](#digests)). metacooler 0.5.1 and
+earlier, which know nothing of this group, read a map that holds it and keep
+it as stored through every edit that keeps the map's other groups, whether or
+not it still holds; their `reassign`, when it re-groups the contigs, drops
+it, naming it.
 
 ### `/links` group { #links }
 
@@ -482,9 +498,10 @@ name of each list followed by a NUL byte, and the integers after them
 
 So the digest of `genomes` stays what it was whatever the order of the
 contigs, and changes once a genome is renamed or moves to another row, or a
-contig changes genome. `validate()` computes them again: a set whose units
-were moved by a writer that does not know link sets (below) fails it, rather
-than naming other units, and `metacooler.drop_links` removes it.
+contig changes genome. A set whose digests are not the map's — its units were
+moved by a writer that does not know link sets (below) — is not shown, rather
+than naming other units ([Digests](#digests)); nor is a set of a round of
+`/clusters` that is not shown.
 
 **`table/`**, one row per link, sorted by `(source, target)`, each pair at
 most once:
@@ -520,8 +537,8 @@ write maps without link sets, and `extract`, `aggregate` and `flatten` write
 plain cooler files. metacooler 0.6.0 and earlier, which know nothing of this
 group, read a map that holds it, and keep it as stored through every edit
 that keeps the map's other groups, whether or not it still holds: a set
-whose units such an edit moved fails `validate()` (its digests), and
-`MetaCooler.links` refuses it, naming `drop_links`; their `reassign`, when it
+whose units such an edit moved is not shown ([Digests](#digests)), and the
+writers that carry or renumber the sets drop it; their `reassign`, when it
 re-groups the contigs, drops the group, naming it.
 
 ### `/scaffolds` group { #scaffolds }
@@ -562,10 +579,9 @@ them names in its warning, and `version`.
 
 **`@digests`**, a JSON object: what the ids were rows of when the scaffolds
 were written, the digests of `contigs` and of `genomes` that a link set
-records (see [`/links`](#links)). `validate()` computes them again: scaffolds
-whose genomes or contigs a writer that does not know them moved fail it,
-rather than naming other contigs, and `metacooler.drop_scaffolds` removes
-them.
+records (see [`/links`](#links)). Scaffolds whose genomes or contigs a writer
+that does not know them moved are not shown, rather than naming other contigs
+([Digests](#digests)).
 
 **`sequences/`**, one row per scaffold, sorted by genome:
 
@@ -625,10 +641,48 @@ warning. `qc`, `dendrogram`, `write_clusters`, `write_links` and the
 without scaffolds, and `extract`, `aggregate` and `flatten` write plain cooler
 files. metacooler 0.6.0 and earlier, which know nothing of this group, keep it
 as stored through every edit that keeps the map's other groups, whether or not
-it still holds: scaffolds whose genomes or contigs such an edit moved fail
-`validate()` (their digests), and `MetaCooler.scaffolds` refuses them, naming
-`drop_scaffolds`; their `reassign`, when it re-groups the contigs, drops the
-group, naming it.
+it still holds: scaffolds whose genomes or contigs such an edit moved are not
+shown ([Digests](#digests)), and the writers that carry or renumber them drop
+them; their `reassign`, when it re-groups the contigs, drops the group, naming
+it.
+
+### Digests { #digests }
+
+The link sets, `/clusters`, `/dendrograms` and `/scaffolds` name the map's
+genomes, contigs and clusters by their rows. Each records, in its `@digests`
+attribute, the digest of what its ids were rows of when it was written —
+`genomes`, `contigs` or `clusters/<round>`, as
+`metacooler.schema.link_end_digest` computes it (see [`/links`](#links)):
+
+| Group | Digests |
+|-------|---------|
+| a link set | one per end |
+| `/clusters` | `contigs` |
+| `/dendrograms` | `contigs`, `genomes` |
+| `/scaffolds` | `contigs`, `genomes` |
+
+A writer that knows nothing of a group — metacooler 0.6.0 or earlier, another
+tool — may keep it as it was while it renames, moves or reorders those units:
+its ids then name other units. Such a group **no longer matches the map**, and
+it is not refused, but not shown either: blank rather than wrong.
+
+- The readers do as if the map did not hold it — `MetaCooler.link_sets`,
+  `clusters`, `cluster_rounds`, `dendrograms`, `scaffolds` and `dump` — and
+  say so once, in a warning; `MetaCooler.links(name)` raises a `KeyError`
+  that says why. `MetaCooler.unmatched_groups` lists them, with what changed.
+  A link set of a round of `/clusters` is not shown when `/clusters` is not.
+- `validate()` checks their structure, not their ids against the map; and
+  `metacooler check` names them (its `group ids` check).
+- The writers that carry them to a new map (`binnify`, `merge`, `reassign`)
+  or renumber them in place (`reassign`, and `write_clusters` for the link
+  sets of a round) drop them, with a warning naming the tool that wrote them:
+  renumbered with the digests of the map written, they would look current.
+  Every other writer keeps them as they are, still not shown.
+
+Write such a group again with the tool that wrote it, or remove it
+(`metacooler.drop_links`, `drop_clusters`, `drop_dendrograms`,
+`drop_scaffolds`). A `/clusters` or `/dendrograms` group written by
+metacooler 0.6.0 or earlier records no digest, and is read as it is.
 
 ### Storage filters
 

@@ -25,7 +25,6 @@ from metacooler.schema import (
     LINK_END_CONTIGS,
     LINK_END_GENOMES,
     LINK_TABLE_COLUMNS,
-    SCAFFOLDS_GROUP,
     link_end_round,
 )
 
@@ -285,9 +284,8 @@ def dump_table(
             tables += ("clusters", "members")
         if mc.link_sets:
             tables += ("links",)
-        with mc.open() as grp:
-            if SCAFFOLDS_GROUP in grp:
-                tables += ("scaffolds", "pieces")
+        if mc.scaffolds is not None:
+            tables += ("scaffolds", "pieces")
         # Guard every destination up front so a clash on the last table does
         # not leave the first four already overwritten.
         for tbl in tables:

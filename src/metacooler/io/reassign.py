@@ -107,6 +107,7 @@ from metacooler.io.staging import (
     recorded_uri,
     staged_inplace,
 )
+from metacooler.io.unmatched import drop_unmatched
 from metacooler.io.weights import (
     drop_stale_weights,
     restore_weight_attrs,
@@ -862,6 +863,9 @@ def _write_relabelled(
                 "rows; refusing to write genome ids that would not line up."
             )
 
+        # What no longer matches the map goes, rather than be renumbered as
+        # if it did (metacooler.io.unmatched), as a re-grouping drops it.
+        drop_unmatched(grp)
         # The genomes' rows before the relabelling, which the dendrograms
         # name them by, and the scaffolds' genomes.
         old_genomes = pd.Index(

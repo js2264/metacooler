@@ -30,17 +30,16 @@ from metacooler.schema import (
     LINKS_GROUP,
     NO_GENOME,
     SCAFFOLDS_GROUP,
-    MetaCoolerFormatError,
     _decode_table_group,
     _decode_text,
     cluster_rounds,
     dendrogram_attributes,
-    link_end_digest,
     link_end_round,
-    link_end_words,
     link_set_attributes,
     ordered_columns,
     read_table,
+    unmatched_groups,
+    unmatched_words,
 )
 from metacooler.schema import (
     validate as _validate,
@@ -699,7 +698,7 @@ class MetaCooler:
     @_cached
     def _cluster_rounds(self) -> list[dict]:
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
                 return []
             return cluster_rounds(grp[CLUSTERS_GROUP])
 
@@ -712,7 +711,7 @@ class MetaCooler:
         """
         columns = ["round", "name", "parent_round", "parent", "n_contigs", "length"]
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
                 return pd.DataFrame(columns=columns)
             table = _decode_table_group(grp[CLUSTERS_GROUP]["table"])
         round_names = np.array([r["name"] for r in self.cluster_rounds], dtype=object)
@@ -793,7 +792,7 @@ class MetaCooler:
         )
         out = np.full(len(rows), None, dtype=object)
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp or not len(rows):
+            if not self._shows(grp, CLUSTERS_GROUP) or not len(rows):
                 return out
             offsets = grp[CLUSTERS_GROUP]["indexes"]["cluster_offset"][()]
             offsets = np.asarray(offsets, dtype=np.int64)
@@ -853,7 +852,7 @@ class MetaCooler:
         if round is not None:
             self._check_round(round)
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
                 return self._name_memberships(_NO_ROWS, _NO_ROWS)
             group = grp[CLUSTERS_GROUP]
             lo, hi = 0, len(group["members"]["cluster_id"])
@@ -941,7 +940,7 @@ class MetaCooler:
         """
         ids = np.asarray(contig_ids, dtype=np.int64)
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
                 return _NO_ROWS, np.zeros(len(ids), dtype=np.int64)
             indexes = grp[CLUSTERS_GROUP]["indexes"]
             bounds = _read_rows(
@@ -995,7 +994,7 @@ class MetaCooler:
         from metacooler.io.dendrograms import read_dendrograms
 
         with self.open() as grp:
-            if DENDROGRAMS_GROUP not in grp:
+            if not self._shows(grp, DENDROGRAMS_GROUP):
                 return ()
             return tuple(
                 read_dendrograms(
@@ -1032,7 +1031,7 @@ class MetaCooler:
             )
         row = NO_GENOME if genome is None else self._genome_id(str(genome))
         with self.open() as grp:
-            if DENDROGRAMS_GROUP not in grp:
+            if not self._shows(grp, DENDROGRAMS_GROUP):
                 return None
             group = grp[DENDROGRAMS_GROUP]
             found = np.flatnonzero(group["table"]["genome"][()] == row)
@@ -1057,10 +1056,55 @@ class MetaCooler:
             ``depends_on``: what they were computed from.
         """
         with self.open() as grp:
-            if DENDROGRAMS_GROUP not in grp:
+            if not self._shows(grp, DENDROGRAMS_GROUP):
                 return None
             parameters, depends = dendrogram_attributes(grp[DENDROGRAMS_GROUP])
         return {**parameters, "depends_on": depends}
+
+    # ------------------------------------------------------------------
+    # Groups that no longer match the map (see docs/format.md#digests)
+    # ------------------------------------------------------------------
+
+    @property
+    def unmatched_groups(self) -> dict[str, list[str]]:
+        """What the map holds but does not show, since it no longer matches
+        the map's units: each link set, and ``/clusters``, ``/dendrograms``
+        and ``/scaffolds``, whose recorded digests are not the map's.
+
+        A writer that knows nothing of such a group -- metacooler 0.6 or
+        earlier, another tool -- kept it as it was while it renamed, moved or
+        reordered the genomes, contigs or clusters its ids are rows of: they
+        would name other units. The readers do as if the map did not hold it
+        (:attr:`link_sets`, :attr:`clusters`, :attr:`dendrograms`,
+        :attr:`scaffolds`, ...), and say so once; ``metacooler check`` names
+        it; the writers that carry or renumber it drop it. Write it again
+        with the tool that wrote it.
+
+        Returns:
+            By path (``links/<name>``, ``clusters``, ``dendrograms``,
+            ``scaffolds``), what changed: ``genomes``, ``contigs`` or
+            ``clusters/<round>``. Empty when everything matches.
+        """
+        return copy.deepcopy(self._unmatched)
+
+    @_cached
+    def _unmatched(self) -> dict[str, list[str]]:
+        with self.open() as grp:
+            unmatched = unmatched_groups(grp)
+        if unmatched:
+            logger.warning(
+                "%s holds %s: kept as they were while their units changed, so "
+                "their ids no longer name what they named. They are not shown; "
+                "write them again with the tools that wrote them.",
+                self.uri,
+                unmatched_words(unmatched),
+            )
+        return unmatched
+
+    def _shows(self, grp: h5py.Group, path: str) -> bool:
+        """Whether the map *grp* holds *path* and shows it: it still matches
+        the map's units (:attr:`unmatched_groups`)."""
+        return path in grp and path not in self._unmatched
 
     # ------------------------------------------------------------------
     # Link sets (see docs/format.md#links)
@@ -1090,6 +1134,8 @@ class MetaCooler:
                 return {}
             out = {}
             for name in node:
+                if not self._shows(grp, f"{LINKS_GROUP}/{name}"):
+                    continue
                 attributes = link_set_attributes(node[name])
                 table = node[name]["table"]
                 out[name] = {
@@ -1116,14 +1162,20 @@ class MetaCooler:
             rows (a round's clusters in their order).
 
         Raises:
-            KeyError: If the map has no link set *name*.
-            MetaCoolerFormatError: If the units the set links changed since it
-                was written (its digests are not the map's): a writer that
-                knows nothing of link sets kept it as it was, while it moved
-                them.  ``metacooler.drop_links`` removes it.
+            KeyError: If the map has no link set *name*, or does not show it:
+                the units it links changed since it was written
+                (:attr:`unmatched_groups`).
         """
         sets = self._link_sets
         if name not in sets:
+            path = f"{LINKS_GROUP}/{name}"
+            if path in self._unmatched:
+                raise KeyError(
+                    f"The link set {name!r} of {self.uri} is not shown: "
+                    f"{unmatched_words({path: self._unmatched[path]})} since it "
+                    "was written, so its ids no longer name what they named. "
+                    "Find its links again with the tool that wrote them."
+                )
             raise KeyError(
                 f"{name!r} is not a link set of {self.uri}; its link sets: "
                 f"{', '.join(sets) or 'none'}."
@@ -1131,15 +1183,6 @@ class MetaCooler:
         with self.open() as grp:
             node = grp[LINKS_GROUP][name]
             attributes = link_set_attributes(node)
-            for end in dict.fromkeys(attributes.ends):
-                if attributes.digests[end] != link_end_digest(grp, end):
-                    raise MetaCoolerFormatError(
-                        f"The link set {name!r} of {self.uri} no longer matches "
-                        f"the map: {link_end_words(end)} changed since it was "
-                        "written, so its ids no longer name what they named. "
-                        f"Remove it with metacooler.drop_links({self.uri!r}, "
-                        f"{name!r}), and find its links again."
-                    )
             table = _decode_table_group(node["table"])
         out = pd.DataFrame(
             {
@@ -1167,12 +1210,8 @@ class MetaCooler:
         found from (``depends_on``) and how (``parameters``). Read once and
         kept, and checked on every read as :attr:`genomes` is.
 
-        Raises:
-            MetaCoolerFormatError: If the genomes or the contigs changed since
-                the scaffolds were written (their digests are not the map's):
-                a writer that knows nothing of scaffolds kept them as they
-                were, while it moved them. ``metacooler.drop_scaffolds``
-                removes them.
+        Scaffolds whose genomes or contigs changed since they were written
+        (:attr:`unmatched_groups`) are not shown: ``None``, with a warning.
         """
         kept = self._scaffolds
         return None if kept is None else copy.deepcopy(kept)
@@ -1182,11 +1221,10 @@ class MetaCooler:
         from metacooler.io.scaffolds import read_scaffolds
 
         with self.open() as grp:
-            if SCAFFOLDS_GROUP not in grp:
+            if not self._shows(grp, SCAFFOLDS_GROUP):
                 return None
             return read_scaffolds(
                 grp,
-                self.uri,
                 genome_names=self.genomes["name"].to_numpy(dtype=object),
                 contig_names=self._contig_name_strings,
             )

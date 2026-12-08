@@ -20,7 +20,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -35,15 +35,20 @@ from metacooler.io._utils import (
     write_column,
     write_metadata,
 )
+from metacooler.io.unmatched import dropped_unmatched
 from metacooler.schema import (
+    DENDROGRAM_DIGESTS,
     DENDROGRAMS_GROUP,
     NO_GENOME,
     MetaCoolerFormatError,
     _check_dendrograms,
     _check_dendrograms_structure,
+    changed_ends,
     dendrogram_attributes,
     is_metacooler,
     linkage_problem,
+    map_digests,
+    recorded_digests,
     validate,
 )
 from metacooler.uri import parse_uri
@@ -84,6 +89,10 @@ class _Stored:
     #: ``merges/``: ``left``, ``right``, ``height``, ``size``, one row per
     #: merge, dendrogram after dendrogram.
     merges: np.ndarray
+    #: The digests of the contigs and the genomes whose rows they name
+    #: (:func:`~metacooler.schema.map_digests`); none in a group that
+    #: metacooler 0.6 or earlier wrote.
+    digests: dict[str, str] = field(default_factory=dict)
 
     @property
     def leaf_offset(self) -> np.ndarray:
@@ -105,6 +114,8 @@ def _write_group(group: h5py.Group, stored: _Stored) -> None:
     """Write *stored* into the empty *group* (see docs/format.md#dendrograms)."""
     group.attrs["parameters"] = json.dumps(stored.parameters, sort_keys=True)
     group.attrs["depends_on"] = np.array(stored.depends_on, dtype=h5py.string_dtype())
+    if stored.digests:
+        group.attrs["digests"] = json.dumps(stored.digests, sort_keys=True)
     owners = np.arange(len(stored.genome))
     table = group.create_group("table", track_order=True)
     levels = np.where(stored.genome == NO_GENOME, "genome", "contig")
@@ -143,6 +154,7 @@ def _read_group(group: h5py.Group) -> _Stored:
                 for column in ("left", "right", "height", "size")
             ]
         ).reshape(-1, 4),
+        digests=recorded_digests(group, f"/{DENDROGRAMS_GROUP}", DENDROGRAM_DIGESTS),
     )
 
 
@@ -448,7 +460,10 @@ def write_dendrograms(
                 del grp[_SCRATCH]
             try:
                 scratch = grp.create_group(_SCRATCH)
-                _write_group(scratch, built)
+                _write_group(
+                    scratch,
+                    replace(built, digests=map_digests(grp, DENDROGRAM_DIGESTS)),
+                )
                 # Checked before it replaces the map's group, with errors that
                 # name it.
                 _check_dendrograms_structure(scratch)
@@ -531,9 +546,14 @@ def _hint_broken_dendrograms(uri: str | Path, error: MetaCoolerFormatError) -> N
             if not isinstance(node, h5py.Group):
                 raise MetaCoolerFormatError("/dendrograms is not a group")
             _check_dendrograms_structure(node)
-            _check_dendrograms(
-                node, np.asarray(genome_ids[()]).astype(np.int64), len(names)
+            # One that no longer matches the map is not refused.
+            digests = recorded_digests(
+                node, f"/{DENDROGRAMS_GROUP}", DENDROGRAM_DIGESTS
             )
+            if not changed_ends(grp, digests):
+                _check_dendrograms(
+                    node, np.asarray(genome_ids[()]).astype(np.int64), len(names)
+                )
         except MetaCoolerFormatError:
             raise MetaCoolerFormatError(
                 f"{error}. The /dendrograms group of {uri} fails the check too: "
@@ -710,7 +730,11 @@ def carry_dendrograms(
 
     For a writer whose map has the source's contacts and assignment, the
     genomes or the contigs at most moved to other rows (a reassignment that
-    moves no contig, a re-binning by contig).
+    moves no contig, a re-binning by contig). Carried to a new map, they are
+    dropped, with a warning, when they no longer match the source (see
+    :mod:`metacooler.io.unmatched`; a writer that renumbers a map in place
+    drops them first); renumbered, they record the digests of the map
+    written.
 
     Args:
         source: The source map's group (the file root for a ``.metacool``).
@@ -727,13 +751,15 @@ def carry_dendrograms(
     if DENDROGRAMS_GROUP not in source:
         return False
     in_place = source == target
+    node = source[DENDROGRAMS_GROUP]
+    digests = recorded_digests(node, f"/{DENDROGRAMS_GROUP}", DENDROGRAM_DIGESTS)
+    if not in_place and dropped_unmatched(source, DENDROGRAMS_GROUP, digests):
+        return False
     if genome_map is None and contig_map is None:
         if not in_place:
-            source.copy(source[DENDROGRAMS_GROUP], target, name=DENDROGRAMS_GROUP)
+            source.copy(node, target, name=DENDROGRAMS_GROUP)
         return True
-    renumbered = _renumbered(
-        _read_group(source[DENDROGRAMS_GROUP]), genome_map, contig_map
-    )
+    renumbered = _renumbered(_read_group(node), genome_map, contig_map)
     if in_place:
         del source[DENDROGRAMS_GROUP]
     if renumbered is None:
@@ -743,5 +769,8 @@ def carry_dendrograms(
             _RECOMPUTE,
         )
         return False
-    _write_group(target.create_group(DENDROGRAMS_GROUP), renumbered)
+    _write_group(
+        target.create_group(DENDROGRAMS_GROUP),
+        replace(renumbered, digests=map_digests(target, DENDROGRAM_DIGESTS)),
+    )
     return True

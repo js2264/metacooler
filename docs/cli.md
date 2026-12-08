@@ -2387,6 +2387,8 @@ per entry, tagged with the entry name.
 | `structure` | `validate()`: required groups and columns, offset lengths, pixel sort order, `genome_id` range, and every declared count against the tables. |
 | `dtypes` | The 16 core columns are stored in a usable dtype **kind**. `validate` casts on read, so a `bins/start` written as float64 or a `genome_id` written as a string passes it and fails much later inside cooler. |
 | `cooler-compat` | `cooler.Cooler()` opens the file — the central metacooler invariant that a `.metacool` is always also a cooler. |
+| `genome rows` | Every `/genomes` row describes the contigs its genome holds now: its stored fingerprint is theirs ([Fingerprints](format.md#fingerprints)). A stale row's results are not shown. |
+| `group ids` | No link set, `/clusters`, `/dendrograms` or `/scaffolds` names genomes, contigs or clusters that changed since it was written: its recorded digests are the map's ([Digests](format.md#digests)). One that does is not shown. |
 | `pixels` (`--deep`) | Every pixel, not a sample: in range, upper-triangular, sorted by `(bin1_id, bin2_id)` across chunk boundaries, in the `bin1_offset` slot that claims it, and summing to `attrs['sum']`. |
 
 Exits `0` when everything passed, `1` otherwise, listing the checks that failed.
@@ -2398,7 +2400,9 @@ metacooler check gut_T0.metacool
 # ✓ structure: required groups, columns, indexes and counts are consistent
 # ✓ dtypes: 16 core columns are stored in usable types
 # ✓ cooler-compat: cooler.Cooler() opens it: 44 chroms (= contigs), 661 bins, 36249 pixels
-# gut_T0.metacool: OK (5 checks passed)
+# ✓ genome rows: every /genomes row describes the contigs its genome holds
+# ✓ group ids: no link set, /clusters, /dendrograms or /scaffolds names units that changed since it was written
+# gut_T0.metacool: OK (7 checks passed)
 
 metacooler check --deep gut_T0.metacool        # + a full pixel scan
 metacooler check gut_T0.mmetacool              # every entry in a collection

@@ -2,10 +2,11 @@
 
 A tool stores them with ``write_scaffolds`` (``metacooler scaffolds add``
 those of an AGP file); ``MetaCooler.scaffolds`` reads them back, the genomes
-and contigs named; ``validate`` checks them, digests and all;
-``export_scaffolds`` writes them as AGP or FASTA; and the writers that make a
-map from a map carry the scaffolds of each genome that keeps its contigs, and
-drop the others, or all of them when what they were found from changed.
+and contigs named, but not those whose digests say their units changed;
+``validate`` checks them; ``export_scaffolds`` writes them as AGP or FASTA;
+and the writers that make a map from a map carry the scaffolds of each genome
+that keeps its contigs, and drop the others, or all of them when what they
+were found from changed.
 """
 
 from __future__ import annotations
@@ -210,7 +211,7 @@ def test_a_map_without_scaffolds(tmp_path: Path):
     path = _map(tmp_path / "bare.metacool")
     assert MetaCooler(path).scaffolds is None
     with h5py.File(path, "r") as f:
-        assert read_scaffolds(f, path) is None
+        assert read_scaffolds(f) is None
         assert stale_scaffolds(f, pixels=True) == []
         assert scaffolds_digest(f, ()) == ""
     assert drop_scaffolds(path) is False
@@ -218,7 +219,7 @@ def test_a_map_without_scaffolds(tmp_path: Path):
 
 def test_read_scaffolds_reads_the_names_itself(built: Path):
     with h5py.File(built, "r") as f:
-        scaffolds = read_scaffolds(f, built)
+        scaffolds = read_scaffolds(f)
     assert scaffolds is not None
     assert scaffolds.pieces.equals(_held(built).pieces)
 
@@ -757,14 +758,6 @@ _BROKEN = {
         _column("genomes", "genome_id", [3, 1]),
         "not sorted by genome_id, or repeats a genome",
     ),
-    "another genomes digest": (
-        _digest("genomes", "0" * 64),
-        "no longer matches the map: the genomes changed",
-    ),
-    "another contigs digest": (
-        _digest("contigs", "0" * 64),
-        "no longer matches the map: the contigs changed",
-    ),
 }
 
 
@@ -802,22 +795,58 @@ def _rename_genome(path: Path, old: str, new: str) -> None:
         f["genomes"].create_dataset("name", data=np.array(names, dtype="S"))
 
 
-def test_scaffolds_kept_through_another_writers_edit_are_found_out(
+@pytest.mark.parametrize("end", ["genomes", "contigs"])
+def test_scaffolds_that_no_longer_match_are_not_shown(
+    scaffolded: Path, end: str, caplog: pytest.LogCaptureFixture
+):
+    _corrupt(scaffolded, _digest(end, "0" * 64))
+    validate(scaffolded, full=True)  # not refused
+    mc = MetaCooler(scaffolded)
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        assert mc.scaffolds is None
+    assert mc.unmatched_groups == {"scaffolds": [end]}
+    assert f"/scaffolds (the {end} changed)" in caplog.text
+    rows = {row.name: row for row in metacooler.check(scaffolded)}
+    assert not rows["group ids"].ok
+
+
+def test_scaffolds_kept_through_another_writers_edit_are_not_shown(
     scaffolded: Path,
 ):
     """metacooler 0.6.0's reassign keeps /scaffolds as it was while it renames
     a genome: the scaffolds would name another genome."""
     _rename_genome(scaffolded, "MAG_A", "MAG_Z")
-    with pytest.raises(MetaCoolerFormatError, match="no longer matches the map"):
-        validate(scaffolded, full=True)
-    mc = MetaCooler(scaffolded)  # the structure is the map's: it opens
-    with pytest.raises(MetaCoolerFormatError, match=r"drop_scaffolds\("):
-        _ = mc.scaffolds
-    # A writer names the remedy too.
-    with pytest.raises(MetaCoolerFormatError, match=r"drop_scaffolds\(.*removes it"):
-        write_scaffolds(scaffolded, SINGLETONS)
-    assert drop_scaffolds(scaffolded) is True
     validate(scaffolded, full=True)
+    mc = MetaCooler(scaffolded)
+    assert mc.scaffolds is None
+    assert mc.unmatched_groups == {"scaffolds": ["genomes"]}
+    # Writing them again replaces them.
+    write_scaffolds(scaffolded, SINGLETONS)
+    assert MetaCooler(scaffolded).unmatched_groups == {}
+    assert MetaCooler(scaffolded).scaffolds is not None
+
+
+@pytest.mark.parametrize("inplace", [False, True], ids=["new-file", "in-place"])
+def test_a_writer_that_renumbers_drops_scaffolds_that_no_longer_match(
+    scaffolded: Path, inplace: bool, caplog: pytest.LogCaptureFixture
+):
+    _rename_genome(scaffolded, "MAG_A", "MAG_Z")
+    out = scaffolded if inplace else scaffolded.with_name("out.metacool")
+    assignment = {
+        contig: "MAG_Z" if genome == "MAG_A" else genome
+        for contig, genome in ASSIGNMENT.items()
+    }
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(
+            scaffolded,
+            assignment,
+            None if inplace else out,
+            inplace=inplace,
+            layout="keep",
+        )
+    assert "Dropped /scaffolds: the genomes changed" in caplog.text
+    mc = MetaCooler(out)
+    assert mc.scaffolds is None and mc.unmatched_groups == {}
 
 
 def test_a_map_broken_elsewhere_gets_no_scaffolds_hint(scaffolded: Path):

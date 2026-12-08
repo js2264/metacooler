@@ -53,6 +53,7 @@ class TestCheckSound:
             "dtypes",
             "cooler-compat",
             "genome rows",
+            "group ids",
         }
 
     def test_deep_adds_a_full_pixel_scan(self):
@@ -155,7 +156,7 @@ class TestCheckCLI:
     def test_sound_file_exits_zero(self):
         r = _runner.invoke(cli, ["check", str(SOURCE)])
         assert r.exit_code == 0, r.output
-        assert "OK (6 checks passed)" in r.output
+        assert "OK (7 checks passed)" in r.output
 
     def test_a_collection_root_is_accepted(self):
         r = _runner.invoke(cli, ["check", str(COLLECTION)])
@@ -179,3 +180,16 @@ class TestCheckCLI:
 
         assert _check is check
         assert _CheckResult is CheckResult
+
+
+def test_unreadable_groups_are_named_in_the_group_ids_row(tmp_path: Path):
+    """A link set whose attributes cannot be read fails the structure, and
+    the group ids row, which cannot compute its digests, says so."""
+    dest = tmp_path / "copy.metacool"
+    shutil.copy(SOURCE, dest)
+    with h5py.File(dest, "r+") as f:
+        f.create_group("links").create_group("odd")
+    rows = {r.name: r for r in check(dest)}
+    assert not rows["structure"].ok
+    assert not rows["group ids"].ok
+    assert "could not be checked" in rows["group ids"].detail

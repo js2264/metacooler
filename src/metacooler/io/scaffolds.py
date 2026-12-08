@@ -20,8 +20,8 @@ their ``depends_on`` attribute says -- drops them all
 (:func:`drop_stale_scaffolds`). Their ``digests`` attribute records what their
 ids were rows of when they were written, so that scaffolds kept as they were
 by a writer that knows nothing of them, while it moved the genomes or the
-contigs, fail :func:`metacooler.schema.validate` rather than naming other
-contigs.
+contigs, are not shown rather than naming other contigs
+(:mod:`metacooler.io.unmatched`).
 """
 
 from __future__ import annotations
@@ -55,6 +55,7 @@ from metacooler.io.dendrograms import (
     _described,
 )
 from metacooler.io.links import _map_group, _stored_values, _tool_of
+from metacooler.io.unmatched import dropped_unmatched
 from metacooler.schema import (
     LINK_END_CONTIGS,
     LINK_END_GENOMES,
@@ -71,6 +72,7 @@ from metacooler.schema import (
     _check_scaffolds,
     _check_scaffolds_structure,
     _decode_table_group,
+    changed_ends,
     is_metacooler,
     link_end_digest,
     link_end_names,
@@ -252,38 +254,26 @@ def _ids(table: pd.DataFrame, column: str) -> np.ndarray:
 # ----------------------------------------------------------------------
 def read_scaffolds(
     grp: h5py.Group,
-    uri: str | Path,
     *,
     genome_names: np.ndarray | None = None,
     contig_names: np.ndarray | None = None,
 ) -> Scaffolds | None:
     """The scaffolds of the map *grp*, named (``None`` without ``/scaffolds``).
 
+    Whether they still match the map is the caller's to know
+    (:func:`metacooler.schema.unmatched_groups`): read as stored, they are
+    named by the rows they name.
+
     Args:
         grp: The map's group.
-        uri: The map, which an error names.
         genome_names: The names of the map's genomes, by row, if read
             already.
         contig_names: The names of its contigs, by row, if read already.
-
-    Raises:
-        MetaCoolerFormatError: If the genomes or the contigs changed since the
-            scaffolds were written (their digests are not the map's): a writer
-            that knows nothing of scaffolds kept them as they were, while it
-            moved them. :func:`drop_scaffolds` removes them.
     """
     node = grp.get(SCAFFOLDS_GROUP)
     if node is None:
         return None
     stored = _read_group(node)
-    for end, digest in _digests(grp).items():
-        if stored.digests[end] != digest:
-            raise MetaCoolerFormatError(
-                f"The scaffolds of {uri} no longer match the map: its {end} "
-                "changed since they were written, so their ids no longer name "
-                "what they named. Remove them with metacooler.drop_scaffolds("
-                f"{str(uri)!r}), and find them again."
-            )
     if genome_names is None:
         genome_names = link_end_names(grp, LINK_END_GENOMES).astype(object)
     if contig_names is None:
@@ -879,7 +869,9 @@ def _hint_broken_scaffolds(uri: str | Path, error: MetaCoolerFormatError) -> Non
             if not isinstance(node, h5py.Group):
                 raise MetaCoolerFormatError("/scaffolds is not a group")
             _check_scaffolds_structure(node)
-            _check_scaffolds(node, grp)
+            # Scaffolds that no longer match the map are not refused.
+            if not changed_ends(grp, scaffolds_attributes(node).digests):
+                _check_scaffolds(node, grp)
         except MetaCoolerFormatError:
             pass
         except (KeyError, ValueError, OSError):
@@ -1096,8 +1088,11 @@ def carry_scaffolds(
 
     They are dropped whole, with a warning, when the writer changes what
     else they depend on (*pixels*, *contig_columns*, *weights*: as
-    :func:`stale_scaffolds` takes them), or when no *contig_map* says where
-    the contigs went and *target*'s are not the source's. Otherwise the
+    :func:`stale_scaffolds` takes them); when, carried to a new map, they no
+    longer match the source (see :mod:`metacooler.io.unmatched`; a writer
+    that renumbers a map in place drops them first); or when no
+    *contig_map* says where the contigs went and *target*'s are not the
+    source's. Otherwise the
     scaffolds of each genome whose contigs are, in *target*, every contig of
     one genome -- whatever its name or row there -- are carried, with the
     genome's row of the tool's table, their genome and contigs renumbered;
@@ -1138,6 +1133,8 @@ def carry_scaffolds(
             del source[SCAFFOLDS_GROUP]
         return False
     stored = _read_group(node)
+    if not in_place and dropped_unmatched(source, SCAFFOLDS_GROUP, stored.digests):
+        return False
     if assignment is None:
         genome_names = link_end_names(source, LINK_END_GENOMES)
         old_genome = np.asarray(source["contigs"]["genome_id"][()]).astype(np.int64)

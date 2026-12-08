@@ -29,8 +29,8 @@ may break the interface, a patch release never does.
   when they change what it was found from; `binnify --level contig` and
   `zoomify` carry the sets; `merge` keeps those not found from the contacts.
   A set records what its ids were rows of, so one that an earlier metacooler
-  kept as it was while it moved the units fails `metacooler check` instead
-  of naming other units. A map without the group is read and written as
+  kept as it was while it moved the units is not shown instead of naming
+  other units (see below). A map without the group is read and written as
   before. See [the format](format.md#links).
   ([#46](https://github.com/js2264/metacooler/pull/46))
 - **Results and labels: `reassign` no longer carries a value computed from a
@@ -90,9 +90,25 @@ may break the interface, a patch release never does.
   loses or gains a contig; `annotate`, `normalize`, `store_weights` and
   `merge` drop them only when they change what they were found from;
   `binnify --level contig` and `zoomify` carry them. Scaffolds whose genomes
-  or contigs an earlier metacooler moved fail `metacooler check` instead of
-  naming other contigs. A map without the group is read and written as
+  or contigs an earlier metacooler moved are not shown instead of naming
+  other contigs (see below). A map without the group is read and written as
   before. See [the format](format.md#scaffolds).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **A group whose units changed is not shown, rather than refused or read
+  wrong.** `/clusters` now records the digest of the contigs it names, and
+  `/dendrograms` those of the contigs and the genomes, as the link sets and
+  the scaffolds do. When a tool that knows nothing of such a group — an
+  earlier metacooler, a script — renames, moves or reorders those units and
+  keeps the group as it was, its ids name other units: the readers
+  (`MetaCooler.link_sets`, `clusters`, `dendrograms`, `scaffolds`, `dump`)
+  now do as if the map did not hold it, with one warning, and
+  `MetaCooler.unmatched_groups` lists it; `validate()` no longer refuses the
+  map, and `metacooler check` names the group (`group ids`). `binnify`,
+  `merge` and `reassign` drop it rather than carry it with fresh digests,
+  and `write_clusters` drops such a link set rather than renumber it; every
+  other writer keeps it, still not shown. A group written by metacooler 0.6
+  records no digest and is read as before. See
+  [the format](format.md#digests).
   ([#46](https://github.com/js2264/metacooler/pull/46))
 
 ## [0.6.0] - 2026-12-06
