@@ -70,7 +70,7 @@ GENOMES = pd.DataFrame(
         "reason": ["one contig", ""],
     }
 )
-TOOL = {"tool": "metator scaffold", "version": "1.0"}
+TOOL = {"tool": "metator scaffolds", "version": "1.0"}
 
 #: Contigs of MAG_A and MAG_C.
 SPREAD = ["a1", "a2", "c1"]
@@ -331,8 +331,8 @@ def test_no_scaffold_at_all(scaffolded: Path):
 
 
 def test_the_commands_are_recorded(scaffolded: Path):
-    write_scaffolds(scaffolded, PIECES, commands=["metator scaffold ..."])
-    assert MetaCooler(scaffolded).metadata["commands"][-1] == "metator scaffold ..."
+    write_scaffolds(scaffolded, PIECES, commands=["metator scaffolds ..."])
+    assert MetaCooler(scaffolded).metadata["commands"][-1] == "metator scaffolds ..."
 
 
 def test_what_they_depend_on_is_checked(scaffolded: Path, tmp_path: Path):
@@ -914,7 +914,7 @@ def test_a_relabelling_that_moves_a_contig_drops_those_of_the_genomes(
     assert (
         "Dropped the scaffolds of 2 genome(s) whose contigs this edit changed: "
         "MAG_A, MAG_C. Find them again with the tool that found them (metator "
-        "scaffold)." in caplog.text
+        "scaffolds)." in caplog.text
     )
     validate(out, full=True)
 
@@ -1046,7 +1046,7 @@ def test_an_annotation_keeps_them_unless_they_read_its_column(
     assert (
         "Dropped the scaffolds of the genomes: they were found from the column "
         "/contigs/gc, which this edit changed. Find them again with the tool that "
-        "found them (metator scaffold)." in caplog.text
+        "found them (metator scaffolds)." in caplog.text
     )
     validate(scaffolded, full=True)
 
@@ -1483,13 +1483,13 @@ def test_the_add_command_stores_an_agp_file(tmp_path: Path):
         "--depends-on",
         "pixels,bins.w",
         "--tool",
-        "metator scaffold",
+        "metator scaffolds",
     )
     mc = MetaCooler(path)
     scaffolds = mc.scaffolds
     assert scaffolds is not None
     assert scaffolds.depends_on == ["genome_id", "pixels", "bins/w"]
-    assert scaffolds.parameters == {"tool": "metator scaffold"}
+    assert scaffolds.parameters == {"tool": "metator scaffolds"}
     assert scaffolds.sequences["circular"].tolist() == [False, True, False]
     assert "scaffolds add" in mc.metadata["commands"][-1]
     validate(path, full=True)

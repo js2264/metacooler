@@ -75,7 +75,7 @@ def scaffolds() -> None:
     default=None,
     metavar="TEXT",
     help=(
-        "The tool that found the scaffolds, such as 'metator scaffold': the "
+        "The tool that found the scaffolds, such as 'metator scaffolds': the "
         "warning names it when an edit drops them."
     ),
 )
