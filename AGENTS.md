@@ -129,7 +129,10 @@ metacooler's own, each in full in [docs/internals.md](docs/internals.md):
   ([#filter](docs/internals.md#filter)).
 - **A normalization is a weight column of `/bins`**, stored by `store_weights`
   with its `depends_on`; a writer that changes what a weight depends on drops it
-  ([#normalizations](docs/internals.md#normalizations)).
+  ([#normalizations](docs/internals.md#normalizations)). So does a column of
+  `/genomes` or `/contigs` declared derived (`io/columns.py`): a writer that
+  rebuilds a table declares again those it keeps
+  ([#derived-columns](docs/internals.md#derived-columns)).
 - **An edit in place** takes the map's lock before its first read and writes a
   staged copy that replaces the map only once validated (`io/staging`); never
   `h5py.File(map, "r+")`. A writer of a new output goes through

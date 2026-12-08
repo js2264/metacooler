@@ -57,7 +57,7 @@ One row per genome / MAG.
 | `n_contigs` | `int32` | Number of contigs assigned to this genome. |
 | `n_bins` | `int64` | Number of bins across all contigs of this genome. |
 | `qc_*` | `int64` / `float64` | Optional per-genome contact-quality columns (see [Contact-quality block](#qc-block)). Present when the file was created with `--qc` (the default) or annotated with `metacooler qc --store`. |
-| *extra columns* | any | Optional metadata columns from the `--genomes` table (e.g. `phylum`, `completeness`, `contamination`), at creation or later with `metacooler annotate`. Stored as fixed-length bytes or numeric arrays. A column called `genome` is stored as `user_genome`: `genome` is the key `dump` prints this table under. |
+| *extra columns* | any | Optional metadata columns from the `--genomes` table (e.g. `phylum`, `completeness`, `contamination`), at creation or later with `metacooler annotate`. Stored as fixed-length bytes or numeric arrays. A column called `genome` is stored as `user_genome`: `genome` is the key `dump` prints this table under. A tool's column computed from the map may be [derived](#derived-columns). |
 
 The row *set* is derived from the contig-to-genome assignments: one row per
 distinct genome name in `/contigs`. A `--genomes` metadata table only supplies
@@ -81,10 +81,60 @@ link `/chroms → /contigs` makes it transparent to the cooler ecosystem.
 | `length` | `int32` | Contig length in bp. |
 | `genome_id` | `int32` | Zero-based index into `/genomes`. |
 | `qc_intra_contig_short`, `qc_intra_contig_long` | `int64` / `float64` | Optional per-contig contact-quality columns (see [Contact-quality block](#qc-block)), present whenever the `metadata["qc"]` block was stored with them. |
-| *extra columns* | any | Optional metadata columns from the `--contigs` table (e.g. `gc_content`, `coverage`), at creation or later with `metacooler annotate`. ASCII only: cooler reads every column of this group. Every member of the group must be a dataset; a `/` in a user column name is stored as `_`, since HDF5 would read it as a nested group. A column called `contig` or `genome` is stored as `user_contig` / `user_genome`: those are the keys `dump` prints this table under. |
+| *extra columns* | any | Optional metadata columns from the `--contigs` table (e.g. `gc_content`, `coverage`), at creation or later with `metacooler annotate`. ASCII only: cooler reads every column of this group. Every member of the group must be a dataset; a `/` in a user column name is stored as `_`, since HDF5 would read it as a nested group. A column called `contig` or `genome` is stored as `user_contig` / `user_genome`: those are the keys `dump` prints this table under. A tool's column computed from the map may be [derived](#derived-columns). |
 
 Row order is determined by the `--contig-order` strategy chosen at creation time
 and stored in the `contig-ordering` attribute.
+
+### Derived columns { #derived-columns }
+
+Most extra columns of `/genomes` and `/contigs` are metadata that a user
+brings — a completeness, a taxonomy, a coverage — which no edit of the map
+makes wrong. A tool may also store there what it computes from the map
+itself: [metaTOR](https://github.com/koszullab/metaTOR)'s `scaffold` stores
+the scaffold of each contig and the scaffolds of each MAG, which it finds from
+the contacts between the MAG's contigs. Such a column holds only as long as
+what it was computed from, and its HDF5 attributes say what that is: it is
+**derived**.
+
+| Attribute | Description |
+|-----------|-------------|
+| `depends_on` | What the column was computed from, a non-empty list of text: `pixels`, the contacts; `genome_id`, the contig-to-genome assignment; `contigs/<column>` or `genomes/<column>`, another extra column of the two tables. |
+| `tool` | Optional: the tool that computes the column again, such as `metator scaffold`, which a writer that drops the column names in its warning. |
+
+A column without `depends_on` is metadata. A tool declares the columns it
+writes derived with `metacooler.annotate(..., depends_on=..., tool=...)`
+(`metacooler annotate --depends-on ... --tool ...`), and
+`MetaCooler.derived_columns` reads the declarations back. metacooler's own
+columns — those of the two tables above, the QC columns included — follow the
+contacts and the assignment, which a declaration names instead: they are never
+derived, whatever their attributes say. `validate()` checks that a
+`depends_on` is a list of non-empty text and a `tool` a non-empty text.
+
+A derived column is derived data, as a weight is: a writer that changes what
+it was computed from drops it, with a warning naming its tool, and a writer
+that only moves the rows carries it, its attributes with it. A column is
+dropped whole, never value by value, and what was computed from it goes with
+it: a derived column that names it, and a weight, a link set or a dendrogram
+computed from a `/contigs` column dropped.
+
+| Writer | Drops the derived columns computed from |
+|--------|-----------------------------------------|
+| `reassign` | `genome_id`, once a contig changes genome or a genome is renamed. With a `--genomes` table or a `--round`, which give the genomes their metadata, every derived column of `/genomes` too, and what was computed from a column of `/genomes`. |
+| `annotate` | A column it adds, replaces or drops. A column the run itself writes is what the run declares: derived with `depends_on`, metadata without — unless the run gives it the values it holds, which keep their declaration. |
+| `merge` | `pixels`: the summed contacts are other contacts. |
+
+Every other writer of a map keeps them as they are: a `reassign` that moves no
+contig (renumbering the rows, as it renumbers the genomes), `binnify` by
+contig and every level of `zoomify` (a re-binning keeps every contact between
+two contigs), `binnify --level genome` those of `/genomes` (its contigs are the
+genomes), `normalize`, `dendrogram`, `qc --store`, `metadata`, the `.mmetacool`
+entries (`stack`, `cp`, `mv`) and, from Python, `store_weights`,
+`write_clusters` and `write_links`. `create` and `collect` declare none, and
+`extract`, `aggregate` and `flatten` write plain cooler files. metacooler
+0.6.0 and earlier know nothing of these attributes: their edits keep a derived
+column whether or not it still holds, and some lose its attributes, leaving it
+metadata.
 
 ### `/bins` group
 
@@ -125,8 +175,9 @@ depending on the pixels alone. Names cooler reads as divisive (`KR`, `VC`,
 `VC_SQRT`) are inverted on read, and refused as names for a metacooler weight.
 
 Weights are derived data: `reassign` drops the columns whose `depends_on`
-includes `genome_id` when a contig changes genome, and `annotate` those that
-name a `/contigs` column it changes. Writers that rebuild the pixels or the
+includes `genome_id` when a contig changes genome, `annotate` those that
+name a `/contigs` column it changes, and every writer those that name a
+[derived column](#derived-columns) it drops. Writers that rebuild the pixels or the
 bins (`binnify`, `merge`, `collect`, `extract`, `flatten`) write none.
 
 ### `/pixels` group

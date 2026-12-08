@@ -113,6 +113,34 @@ if TYPE_CHECKING:
     ),
 )
 @click.option(
+    "--depends-on",
+    "depends_on",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    metavar="ENTRY",
+    help=(
+        "Declare the columns the tables give derived: computed from these "
+        "(comma-separated or repeated), so that an edit that changes one drops "
+        "them rather than leave values that no longer hold. "
+        "[cyan]pixels[/cyan] (the contacts), [cyan]genome_id[/cyan] (the "
+        "contig-to-genome assignment), or [cyan]contigs.<name>[/cyan] / "
+        "[cyan]genomes.<name>[/cyan] (another column of the map). See "
+        "docs/format.md, Derived columns."
+    ),
+)
+@click.option(
+    "--tool",
+    type=str,
+    default=None,
+    metavar="TEXT",
+    help=(
+        "The tool that computes the declared columns again, such as "
+        "'metator scaffold': the warning names it when an edit drops them. "
+        "Only with [cyan]--depends-on[/cyan]."
+    ),
+)
+@click.option(
     "-o",
     "--output",
     type=click.Path(path_type=Path),
@@ -145,6 +173,8 @@ def cmd_annotate(
     replace: bool,
     missing: Literal["keep", "na"],
     unmatched: Literal["warn", "ignore", "error"],
+    depends_on: list[str],
+    tool: str | None,
     output: Path | None,
     inplace: bool,
     force: bool,
@@ -176,6 +206,16 @@ def cmd_annotate(
         )
     if genomes_table is None and contigs_table is None and not drop:
         raise click.UsageError("Nothing to do: pass --genomes, --contigs, or --drop.")
+    if tool is not None and not depends_on:
+        raise click.UsageError(
+            "--tool names what computes the declared columns again: it goes "
+            "with --depends-on."
+        )
+    if depends_on and genomes_table is None and contigs_table is None:
+        raise click.UsageError(
+            "--depends-on declares the columns that --genomes and --contigs "
+            "give: pass a table."
+        )
 
     check_output(
         output,
@@ -199,4 +239,17 @@ def cmd_annotate(
         inplace=inplace,
         metadata={"commands": [reconstruct_command()]},
         force=force,
+        depends_on=[_entry(value) for value in depends_on] or None,
+        tool=tool,
     )
+
+
+def _entry(value: str) -> str:
+    """A ``--depends-on`` value as the entry ``annotate`` takes: a column named
+    ``contigs.<name>`` or ``genomes.<name>``, as ``--columns`` and ``--drop``
+    name them, is ``contigs/<name>`` or ``genomes/<name>``; the other forms are
+    taken as they are."""
+    table, dot, column = value.partition(".")
+    if dot and table in ("contigs", "genomes") and column:
+        return f"{table}/{column}"
+    return value

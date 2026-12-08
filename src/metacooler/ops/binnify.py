@@ -812,9 +812,13 @@ def _write_rebinned_metacool(
     # group the source's contigs, are dropped. The dendrograms go with the
     # rounds, and need the source's contacts between contigs, which a
     # re-binning by contig keeps but a balancing weight's are not: no weight
-    # is carried. So do the link sets.
+    # is carried. So do the link sets. The derived columns of the tables
+    # (metacooler.io.columns) hold of the same contigs and genomes, from the
+    # same contacts: they are declared again, those of /contigs when its rows
+    # are the source's.
     if source_uri:
         from metacooler.io.clusters import copy_clusters
+        from metacooler.io.columns import derived_columns, restore_derived_columns
         from metacooler.io.dendrograms import (
             carry_dendrograms,
             stale_dendrograms,
@@ -829,6 +833,14 @@ def _write_rebinned_metacool(
         key = source_group.strip("/")
         with h5py.File(source_path, "r") as fs, h5py.File(output, "r+") as f:
             source = fs[key] if key else fs
+            restore_derived_columns(
+                f,
+                [
+                    column
+                    for column in derived_columns(source).values()
+                    if level == "contig" or column.table == "genomes"
+                ],
+            )
             if level == "contig":
                 copy_clusters(source, f)
             elif CLUSTERS_GROUP in source:

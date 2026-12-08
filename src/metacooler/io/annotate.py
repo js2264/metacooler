@@ -15,11 +15,15 @@ What it guarantees:
   column added here holds what the same table would have given ``create``,
   and a ``--filter`` written against it means the same thing either way.
 - **Only metadata moves.**  Rows are matched by name onto the stored order and
-  never added, removed or reordered; derived columns (``name``, ``length``,
-  ``genome_id``, ``n_contigs``, ``n_bins``, ``qc_*``) are never written; bins,
-  pixels and indexes are not read.  The edit is O(n_contigs); writing it costs
-  a copy of the file (the output, or in place the staged copy that replaces
-  the map).
+  never added, removed or reordered; metacooler's own columns (``name``,
+  ``length``, ``genome_id``, ``n_contigs``, ``n_bins``, ``qc_*``) are never
+  written; bins, pixels and indexes are not read.  The edit is O(n_contigs);
+  writing it costs a copy of the file (the output, or in place the staged copy
+  that replaces the map).
+- **Derived columns stay true.**  A column a tool computes from the map is
+  declared *derived* with *depends_on* (see :mod:`metacooler.io.columns`);
+  an edit drops the derived columns computed from a column it changes, rather
+  than leave values that no longer hold.
 - **Nothing half-written.**  Every table is checked -- names, column clashes,
   ASCII in ``/contigs`` -- before anything is written; a table is rebuilt in a
   scratch group and swapped into place; the map is validated afterwards.  In
@@ -56,6 +60,16 @@ from metacooler.io._utils import (
     write_metadata,
 )
 from metacooler.io.colspec import CONTIG_METADATA_FORMAT_DEFAULT, GENOMES_FORMAT_DEFAULT
+from metacooler.io.columns import (
+    DerivedColumn,
+    check_column_depends,
+    check_tool,
+    declare,
+    derived_columns,
+    drop_stale_derived,
+    is_own_column,
+    normalized_depends,
+)
 from metacooler.io.staging import (
     check_unchanged,
     copy_fresh,
@@ -63,7 +77,6 @@ from metacooler.io.staging import (
     map_output,
     staged_inplace,
 )
-from metacooler.io.weights import drop_stale_weights
 from metacooler.qc import is_qc_column
 from metacooler.schema import (
     MetaCoolerFormatError,
@@ -94,6 +107,11 @@ _SCRATCH = ".annotate-scratch"
 _MAX_QUOTED = 5
 
 
+#: What the columns a run gives were computed from (``depends_on``), and the
+#: tool that computes them again, when it declares them derived.
+_Declaration = tuple[tuple[str, ...], str | None]
+
+
 @dataclasses.dataclass
 class _TableEdit:
     """What annotating does to one table of one map.
@@ -105,6 +123,9 @@ class _TableEdit:
         added: Columns that did not exist, in table order.
         replaced: Existing columns whose values change.
         unchanged: Existing columns given the values they already hold.
+        redeclared: Existing columns given the values they already hold, as
+            stored, which the run declares derived otherwise than they are
+            (see :mod:`metacooler.io.columns`): their attributes change.
         dropped: Columns removed.
         matched: How many rows of the user table matched a row of the map.
     """
@@ -114,13 +135,20 @@ class _TableEdit:
     added: list[str] = dataclasses.field(default_factory=list)
     replaced: list[str] = dataclasses.field(default_factory=list)
     unchanged: list[str] = dataclasses.field(default_factory=list)
+    redeclared: list[str] = dataclasses.field(default_factory=list)
     dropped: list[str] = dataclasses.field(default_factory=list)
     matched: int = 0
 
     @property
     def changed(self) -> bool:
         """Whether the table is rewritten at all."""
-        return bool(self.added or self.replaced or self.dropped)
+        return bool(self.added or self.replaced or self.redeclared or self.dropped)
+
+    @property
+    def given(self) -> list[str]:
+        """The columns the run writes: added, replaced or declared again, as
+        stored."""
+        return [*self.added, *self.replaced, *self.redeclared]
 
 
 @dataclasses.dataclass
@@ -135,6 +163,9 @@ class _MapEdit:
             tables would change while ``replace`` is off.
         absent_drops: ``table.column`` names ``drop`` asked for that this map
             does not have.
+        declaration: What the columns the tables give were computed from,
+            checked against this map, and the tool that computes them again,
+            when the run declares them derived.
     """
 
     uri: str
@@ -142,6 +173,7 @@ class _MapEdit:
     tables: dict[str, _TableEdit] = dataclasses.field(default_factory=dict)
     conflicts: dict[str, str] = dataclasses.field(default_factory=dict)
     absent_drops: list[str] = dataclasses.field(default_factory=list)
+    declaration: _Declaration | None = None
 
     @property
     def changed(self) -> bool:
@@ -166,6 +198,8 @@ def annotate(
     metadata: dict | None = None,
     force: bool = False,
     keep_partial: bool = True,
+    depends_on: str | Sequence[str] | None = None,
+    tool: str | None = None,
 ) -> None:
     """Add, replace or drop metadata columns of ``/genomes`` and ``/contigs``.
 
@@ -213,12 +247,30 @@ def annotate(
             the run (``KeyboardInterrupt`` included), and logs that at INFO.
             The output path itself is never written by a failed run.  With
             *inplace*, a failure always removes the staged copy.
+        depends_on: Declare the columns the tables give *derived*: computed
+            from these, which an edit of the map may change (see
+            :mod:`metacooler.io.columns`). Each entry is ``pixels`` (the
+            contacts), ``genome_id`` (the contig-to-genome assignment), or
+            ``contigs/<column>`` or ``genomes/<column>``: another column of the
+            map, not one the tables give, nor one metacooler derives. A writer
+            that changes one of them drops the columns -- ``reassign`` those
+            that depend on ``genome_id``, ``merge`` those that depend on
+            ``pixels``, ``annotate`` those that depend on a column it changes
+            -- rather than leave values that no longer hold. ``None`` (the
+            default) declares nothing: a column written is metadata, and one
+            given the values it holds keeps what it was declared.
+        tool: The tool that computes the declared columns again, such as
+            ``metator scaffold``, which the warning names when an edit drops
+            them. Only with *depends_on*.
 
     Raises:
         ValueError: On inconsistent arguments, a table that matches nothing (or,
             under ``unmatched="error"``, a row that does), a column the tables
-            would change without *replace*, a derived column in *drop*, or a
-            contig table contradicting the genome assignment.
+            would change without *replace*, one of metacooler's own columns
+            in *drop*, a
+            contig table contradicting the genome assignment, or a
+            *depends_on* that names none of what a column may be computed
+            from.
         MetaCoolerFormatError: If a ``/contigs`` column would hold non-ASCII
             text (cooler could no longer open the map).
         FileNotFoundError: If the map or a table does not exist.
@@ -247,6 +299,7 @@ def annotate(
         raise ValueError(
             "Nothing to do: give a genomes table, a contigs table, or columns to drop."
         )
+    declaration = _declaration(depends_on, tool, genomes_table, contigs_table)
     _check_drops(dropping, wanted)
     for table, given in (("genomes", genomes_table), ("contigs", contigs_table)):
         if given is None and wanted.get(table):
@@ -308,6 +361,7 @@ def annotate(
                     missing=missing,
                     unmatched=unmatched,
                     unmatched_rows=unmatched_rows,
+                    declaration=declaration,
                 )
             )
         _check_plans(edits, genomes_table, contigs_table, dropping, unmatched_rows)
@@ -318,6 +372,9 @@ def annotate(
             "replace": replace,
             "missing": missing,
         }
+        if declaration is not None:
+            history["depends_on"] = list(declaration[0])
+            history["tool"] = declaration[1]
         if inplace:
             _write_in_place(file_path, edits, metadata, history, planned)
             return
@@ -345,6 +402,42 @@ def annotate(
     logger.info("Annotated map written to %s", target)
 
 
+def _declaration(
+    depends_on: str | Sequence[str] | None,
+    tool: str | None,
+    genomes_table: str | Path | None,
+    contigs_table: str | Path | None,
+) -> _Declaration | None:
+    """The run's declaration of the columns it writes (see :func:`annotate`),
+    its entries as given -- each map checks them against its own columns --
+    or ``None``.
+
+    Raises:
+        ValueError: If *tool* comes without *depends_on*, if there is no
+            table to declare the columns of, or if *depends_on* or *tool* is
+            not what they take.
+    """
+    if depends_on is None:
+        if tool is not None:
+            raise ValueError(
+                "tool names what computes the columns again; it goes with "
+                "depends_on, which says what they were computed from."
+            )
+        return None
+    if genomes_table is None and contigs_table is None:
+        raise ValueError(
+            "depends_on declares the columns that the tables give derived, but "
+            "no table was given."
+        )
+    entries = normalized_depends(depends_on)
+    if not entries:
+        raise ValueError(
+            "depends_on must name what the columns were computed from: "
+            "'pixels', 'genome_id', 'contigs/<column>' or 'genomes/<column>'."
+        )
+    return entries, check_tool(tool)
+
+
 def _qualified_names(names: Sequence[str] | None, what: str) -> dict[str, list[str]]:
     """Split ``table.column`` names by table, refusing an unknown table."""
     out: dict[str, list[str]] = {}
@@ -360,7 +453,8 @@ def _qualified_names(names: Sequence[str] | None, what: str) -> dict[str, list[s
 
 
 def _check_drops(dropping: dict[str, list[str]], wanted: dict[str, list[str]]) -> None:
-    """Refuse to drop a derived column, or one also asked for in *columns*."""
+    """Refuse to drop one of metacooler's own columns, or one also asked for
+    in *columns*."""
     from metacooler.io.create import (
         _CONTIGS_RESERVED_COLUMNS,
         _GENOMES_RESERVED_COLUMNS,
@@ -371,9 +465,9 @@ def _check_drops(dropping: dict[str, list[str]], wanted: dict[str, list[str]]) -
         "contigs": _CONTIGS_RESERVED_COLUMNS,
     }
     for table, names in dropping.items():
-        derived = [n for n in names if n in protected[table] or is_qc_column(table, n)]
-        if derived:
-            keys = [n for n in derived if n in ("contig", "genome")]
+        own = [n for n in names if n in protected[table] or is_qc_column(table, n)]
+        if own:
+            keys = [n for n in own if n in ("contig", "genome")]
             hint = (
                 f" A column called {', '.join(map(repr, keys))} that a map "
                 "written before these names were reserved stores is dropped by "
@@ -383,7 +477,7 @@ def _check_drops(dropping: dict[str, list[str]], wanted: dict[str, list[str]]) -
                 else ""
             )
             raise ValueError(
-                f"Cannot drop {', '.join(f'{table}.{n}' for n in derived)}: "
+                f"Cannot drop {', '.join(f'{table}.{n}' for n in own)}: "
                 "metacooler derives these columns. The genome assignment "
                 "changes with 'metacooler reassign', and the qc_* columns with "
                 f"'metacooler qc --store'.{hint}"
@@ -510,6 +604,7 @@ def _plan_map(
     missing: Missing,
     unmatched: Unmatched,
     unmatched_rows: list[str],
+    declaration: _Declaration | None = None,
 ) -> _MapEdit:
     """Work out, without writing, what annotating does to one map."""
     from metacooler.io.collect import _resolve_contig_metadata
@@ -518,6 +613,12 @@ def _plan_map(
     genomes = mc.genomes
     genome_names = genomes["name"].astype(str).to_numpy()
     supplied: dict[str, set[str]] = {}
+    held: dict[str, DerivedColumn] = {}
+    if declaration is not None:
+        # The columns declared derived already: a column the tables give the
+        # values it holds is declared again when it is declared otherwise.
+        with mc.open() as grp:
+            held = derived_columns(grp)
 
     if genomes_extra is not None:
         keys = genomes_extra["genome_id"].astype(str)
@@ -540,6 +641,8 @@ def _plan_map(
             replace=replace,
             missing=missing,
             conflicts=edit.conflicts,
+            declaration=declaration,
+            held=held,
         )
 
     if contig_table is not None:
@@ -581,6 +684,8 @@ def _plan_map(
             replace=replace,
             missing=missing,
             conflicts=edit.conflicts,
+            declaration=declaration,
+            held=held,
         )
 
     for table, columns in dropping.items():
@@ -599,7 +704,42 @@ def _plan_map(
                 table_edit.dropped.append(name)
             else:
                 edit.absent_drops.append(f"{table}.{column}")
+    if declaration is not None:
+        edit.declaration = _checked_declaration(mc, edit, declaration)
     return edit
+
+
+def _checked_declaration(
+    mc: MetaCooler, edit: _MapEdit, declaration: _Declaration
+) -> _Declaration:
+    """The run's declaration, its entries checked against the columns of the
+    map *mc* once edited: those the tables do not give, nor metacooler
+    derives.
+
+    Raises:
+        ValueError: If an entry names none of them (naming the map, for a
+            collection's entry).
+    """
+    columns = {}
+    for table in ("genomes", "contigs"):
+        stored = mc.genomes if table == "genomes" else mc.contigs
+        table_edit = edit.tables.get(table, _TableEdit(table=table))
+        given = {*table_edit.given, *table_edit.unchanged}
+        after = [
+            *(c for c in stored.columns if c not in table_edit.dropped),
+            *(c for c in table_edit.added if c not in stored.columns),
+        ]
+        columns[table] = [
+            c for c in after if c not in given and not is_own_column(table, c)
+        ]
+    entries, tool = declaration
+    try:
+        return check_column_depends(entries, columns), tool
+    except ValueError as error:
+        if not edit.group.strip("/"):
+            raise
+        # An entry of a collection: which one.
+        raise ValueError(f"{mc.uri}: {error}") from None
 
 
 def _report_genomes(
@@ -644,6 +784,8 @@ def _plan_table(
     replace: bool,
     missing: Missing,
     conflicts: dict[str, str],
+    declaration: _Declaration | None = None,
+    held: dict[str, DerivedColumn] | None = None,
 ) -> _TableEdit:
     """Decide, column by column, what one table gets.
 
@@ -656,6 +798,8 @@ def _plan_table(
         replace: Whether an existing column may change.
         missing: What unlisted rows of a replaced column get.
         conflicts: Filled with the columns that would change without *replace*.
+        declaration: The run's declaration of the columns it writes, if any.
+        held: The map's derived columns, by ``<table>/<column>``.
 
     Returns:
         The table's edit.
@@ -675,7 +819,13 @@ def _plan_table(
             listed = pd.Index(series.index).get_indexer(row_names) >= 0
             new = _combine(old, new, listed)
         if _same_values(old, new):
-            edit.unchanged.append(column)
+            current = (held or {}).get(f"{table}/{name}")
+            if declaration is not None and (
+                current is None or (current.depends_on, current.tool) != declaration
+            ):
+                edit.redeclared.append(name)
+            else:
+                edit.unchanged.append(column)
             continue
         if not replace:
             conflicts[f"{table}.{column}"] = _describe_change(old, new, row_names)
@@ -881,7 +1031,7 @@ def _write_map(
         # the second build failed, plus the scratch group behind.
         try:
             for table_edit in changed:
-                _build_table(grp, table_edit)
+                _build_table(grp, table_edit, edit.declaration)
         except BaseException:
             if _SCRATCH in grp:
                 del grp[_SCRATCH]
@@ -891,27 +1041,44 @@ def _write_map(
             grp.move(f"{_SCRATCH}/{table_edit.table}", table_edit.table)
         if _SCRATCH in grp:
             del grp[_SCRATCH]
-        contig_edit = edit.tables.get("contigs")
-        if contig_edit is not None and contig_edit.changed:
-            # A normalization that read one of these columns (a coverage, a
-            # site count) no longer describes the table.
-            changed = [*contig_edit.added, *contig_edit.replaced, *contig_edit.dropped]
-            drop_stale_weights(
-                grp["bins"],
-                contig_columns=changed,
-                why=f"the /contigs column(s) {', '.join(changed)}",
-            )
+        # A derived column computed from one of the columns changed no longer
+        # holds, nor a normalization that read one (a coverage, a site count),
+        # nor what was computed from those; the columns the tables give are
+        # what the run says they are.
+        edited = {t.table: t for t in changed}
+        drop_stale_derived(
+            grp,
+            contig_columns=_changed_columns(edited.get("contigs")),
+            genome_columns=_changed_columns(edited.get("genomes")),
+            keep=[
+                f"{t.table}/{column}"
+                for t in edit.tables.values()
+                for column in [*t.given, *t.unchanged]
+            ],
+        )
         _record(grp, edit, metadata, history)
     _log_edit(edit)
 
 
-def _build_table(grp: h5py.Group, edit: _TableEdit) -> None:
+def _changed_columns(edit: _TableEdit | None) -> list[str]:
+    """The columns of a table whose values an edit changes: added, replaced
+    or dropped (a column declared again keeps its values)."""
+    if edit is None:
+        return []
+    return [*edit.added, *edit.replaced, *edit.dropped]
+
+
+def _build_table(
+    grp: h5py.Group, edit: _TableEdit, declaration: _Declaration | None = None
+) -> None:
     """Build one table with its edit applied, in the scratch group.
 
-    Untouched columns are copied as they are -- dtype, chunking and filters
-    included -- and the column order is kept, a replaced column staying where
-    it was and added ones going last.  The table is never visible half-built:
-    the caller swaps it into place only once every changed table is built.
+    Untouched columns are copied as they are -- dtype, chunking, filters and
+    attributes included -- and the column order is kept, a replaced column
+    staying where it was and added ones going last.  A column written anew
+    has no attributes, but those of *declaration*, which the columns declared
+    again get too.  The table is never visible half-built: the caller swaps
+    it into place only once every changed table is built.
     """
     old = grp[edit.table]
     scratch = grp.require_group(_SCRATCH)
@@ -927,6 +1094,10 @@ def _build_table(grp: h5py.Group, edit: _TableEdit) -> None:
             old.copy(column, new, name=column)
     for column in edit.added:
         write_column(new, column, edit.values[column])
+    if declaration is not None:
+        entries, tool = declaration
+        for column in edit.given:
+            declare(new[column], entries, tool)
 
 
 def _record(
@@ -948,6 +1119,12 @@ def _record(
             for table_edit in edit.tables.values()
             for column in getattr(table_edit, kind)
         ]
+    if edit.declaration is not None:
+        entry["redeclared"] = [
+            f"{table_edit.table}.{column}"
+            for table_edit in edit.tables.values()
+            for column in table_edit.redeclared
+        ]
     append_history(current, "annotate", [entry])
     write_metadata(grp, current)
 
@@ -955,7 +1132,7 @@ def _record(
 def _log_edit(edit: _MapEdit) -> None:
     """Say what was written to one map."""
     parts = []
-    for kind in ("added", "replaced", "dropped"):
+    for kind in ("added", "replaced", "redeclared", "dropped"):
         names = [
             f"{t.table}.{c}" for t in edit.tables.values() for c in getattr(t, kind)
         ]

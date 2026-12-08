@@ -974,6 +974,41 @@ def _text_list_attr(group: h5py.Group, key: str, path: str) -> list:
     ]
 
 
+def _check_derived_columns(group: h5py.Group, table: str) -> None:
+    """The attributes of the derived columns of a table (see
+    docs/format.md#derived-columns): a ``depends_on`` is a list of non-empty
+    text, a ``tool`` a non-empty text.
+
+    Args:
+        group: ``/genomes`` or ``/contigs``.
+        table: Its name, for the message.
+
+    Raises:
+        MetaCoolerFormatError: If a column's ``depends_on`` or ``tool`` is not
+            what it must be.
+    """
+    for name, column in group.items():
+        path = f"/{table}/{name}"
+        if "depends_on" in column.attrs:
+            depends = _text_list_attr(column, "depends_on", path)
+            if not depends or not all(
+                isinstance(value, str) and value for value in depends
+            ):
+                raise MetaCoolerFormatError(
+                    f"{path} attrs['depends_on'] must be a list of non-empty text"
+                )
+        if "tool" in column.attrs:
+            tool = column.attrs["tool"]
+            if isinstance(tool, bytes):
+                tool = tool.decode("utf-8", "replace")
+            elif isinstance(tool, np.generic):
+                tool = tool.item()
+            if not isinstance(tool, str) or not tool:
+                raise MetaCoolerFormatError(
+                    f"{path} attrs['tool'] must be a non-empty text, got {tool!r}"
+                )
+
+
 def link_set_attributes(group: h5py.Group) -> LinkSetAttributes:
     """The attributes of a link set, a subgroup of ``/links``, checked.
 
@@ -1604,6 +1639,9 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
         # --- per-group column lengths must agree, then cross-check counts ---
         n_genomes = _table_length(g, "genomes")
         n_contigs = _table_length(c, "contigs")
+        # --- what the derived columns were computed from ---
+        _check_derived_columns(g, "genomes")
+        _check_derived_columns(c, "contigs")
         n_bins = _table_length(b, "bins")
         n_pixels = _table_length(p, "pixels")
         if n_pixels == 0:

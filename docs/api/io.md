@@ -248,3 +248,29 @@ metacooler.write_links(
 )
 metacooler.MetaCooler("sample.metacool").links("mge_hosts")
 ```
+
+## Derived columns { #derived-columns }
+
+A tool that stores in `/genomes` or `/contigs` what it computes from the map
+itself — the scaffolds of each MAG, found from the contacts between its
+contigs — declares those columns derived when it writes them with `annotate`:
+what they were computed from, and the tool that computes them again. An edit
+that changes one of those drops them, with a warning naming the tool, rather
+than leave values that no longer hold (see
+[the format](../format.md#derived-columns)):
+
+```python
+import metacooler
+
+metacooler.annotate(
+    "sample.metacool",
+    contigs_table="scaffolds.tsv",
+    inplace=True,
+    depends_on=["genome_id", "pixels"],
+    tool="my-tool scaffold",
+)
+metacooler.MetaCooler("sample.metacool").derived_columns
+# {'contigs/scaffold': {'table': 'contigs', 'column': 'scaffold',
+#                       'depends_on': ['genome_id', 'pixels'],
+#                       'tool': 'my-tool scaffold'}}
+```

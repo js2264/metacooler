@@ -33,6 +33,24 @@ may break the interface, a patch release never does.
   of naming other units. A map without the group is read and written as
   before. See [the format](format.md#links).
   ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Derived columns: a column of `/genomes` or `/contigs` that a tool
+  computes from the map says what it was computed from, and the edits that
+  change that drop it.** `metacooler annotate --depends-on ENTRY --tool TEXT`
+  (`annotate(depends_on=..., tool=...)`) declares the columns its tables give
+  derived: computed from the contacts (`pixels`), from the contig-to-genome
+  assignment (`genome_id`), or from another column (`contigs.<name>`,
+  `genomes.<name>`) — the scaffolds metaTOR finds within each MAG, say.
+  `reassign` drops those computed from the assignment once a contig changes
+  genome (and, with a `--genomes` table or a `--round`, the derived columns
+  of `/genomes`), `merge` those computed from the contacts, and `annotate`
+  those computed from a column it changes, each with a warning naming the
+  tool to run again, and with what was computed from them: another derived
+  column, a weight, a link set. `binnify`, `zoomify`, a reassignment that
+  moves no contig and every other edit keep them, declarations included.
+  `MetaCooler.derived_columns` reads the declarations back, and
+  `metacooler check` checks them. A column without one is metadata, as
+  before. See [the format](format.md#derived-columns).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 
 ## [0.6.0] - 2026-12-06
 

@@ -977,6 +977,45 @@ class MetaCooler:
         return {**parameters, "depends_on": depends}
 
     # ------------------------------------------------------------------
+    # Derived columns (see docs/format.md#derived-columns)
+    # ------------------------------------------------------------------
+
+    @property
+    def derived_columns(self) -> dict[str, dict]:
+        """The derived columns of ``/genomes`` and ``/contigs``, by
+        ``<table>/<column>``: what each was computed from.
+
+        A tool declares a column it computes from the map derived (with
+        ``annotate``'s ``depends_on``), so that an edit that changes what it
+        was computed from drops it, rather than leave values that no longer
+        hold (see :mod:`metacooler.io.columns`). Each entry is a dict with
+        ``table``, ``column``, ``depends_on`` (``pixels``, ``genome_id``,
+        ``contigs/<column>`` or ``genomes/<column>`` entries) and ``tool``
+        (what computes it again, or ``None``). Read once and kept, and checked
+        on every read as :attr:`genomes` is.
+
+        Returns:
+            One entry per derived column, ``/genomes``' first, in table order;
+            empty when the map has none.
+        """
+        return copy.deepcopy(self._derived_columns)
+
+    @_cached
+    def _derived_columns(self) -> dict[str, dict]:
+        from metacooler.io.columns import derived_columns
+
+        with self.open() as grp:
+            return {
+                key: {
+                    "table": column.table,
+                    "column": column.name,
+                    "depends_on": list(column.depends_on),
+                    "tool": column.tool,
+                }
+                for key, column in derived_columns(grp).items()
+            }
+
+    # ------------------------------------------------------------------
     # Link sets (see docs/format.md#links)
     # ------------------------------------------------------------------
 

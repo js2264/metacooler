@@ -26,6 +26,7 @@ from metacooler.io._utils import (
     write_metadata,
 )
 from metacooler.io.clusters import clusters_digest, copy_clusters
+from metacooler.io.columns import drop_stale_columns
 from metacooler.io.links import carry_links, contact_free_sets, links_digest
 from metacooler.io.staging import (
     MapChangedError,
@@ -927,10 +928,21 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
             del fdst["indexes"]["genome_offset"]
         fdst["indexes"].copy(fsrc["indexes"]["genome_offset"], "genome_offset")
 
+        # Its derived columns, but those computed from its contacts, which the
+        # merged map sums (and those computed from one of those).
+        dropped = drop_stale_columns(fdst, pixels=True)
+
         # The clustering rounds, as metadata: the first input's.
         copy_clusters(fsrc, fdst)
-        # Its link sets too, but those found from its contacts, or a weight.
-        carry_links(fsrc, fdst, pixels=True, weights=weight_columns(fsrc["bins"]))
+        # Its link sets too, but those found from its contacts, or a weight,
+        # or a column dropped.
+        carry_links(
+            fsrc,
+            fdst,
+            pixels=True,
+            contig_columns=dropped["contigs"],
+            weights=weight_columns(fsrc["bins"]),
+        )
 
         # Strip cooler's enum dtype from bins/chrom — cooler.merge_coolers()
         # always writes bins/chrom as an HDF5 enum type, which is inconsistent
