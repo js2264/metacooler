@@ -9,7 +9,9 @@ import rich_click as click
 
 from metacooler.cli._options import (
     check_output,
+    filter_option,
     force_option,
+    parse_comma_list,
     quiet_option,
     verbose_option,
 )
@@ -35,6 +37,27 @@ from metacooler.schema import DEFAULT_CHUNKSIZE
         "At [cyan]--level bin[/cyan] the nodes are bin ids already."
     ),
 )
+@click.option(
+    "--genomes",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help=(
+        "Keep only the contacts between the contigs of these genome(s) "
+        "(comma-separated or repeated)."
+    ),
+)
+@click.option(
+    "--contigs",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help=(
+        "Keep only the contacts between these contig(s), on top of those of "
+        "[cyan]--genomes[/cyan] (comma-separated or repeated)."
+    ),
+)
+@filter_option
 @click.option(
     "--weight",
     type=str,
@@ -87,6 +110,9 @@ def cmd_network(
     metacool_path: str,
     level: str,
     ids: bool,
+    genomes: list[str],
+    contigs: list[str],
+    filters: list[str],
     weight: str,
     output: Path | None,
     header: bool,
@@ -104,6 +130,8 @@ def cmd_network(
     At --level bin: raw pixel pairs.
     At --level contig: aggregated by contig pairs (contig ids with --ids).
     At --level genome: aggregated by genome pairs (genome ids with --ids).
+    With --genomes/--contigs/--filter: the contacts between two selected
+    contigs only.
     """
     import sys
 
@@ -127,4 +155,7 @@ def cmd_network(
         balance=balance,
         drop_spurious=drop_spurious,
         ids=ids,
+        genomes=genomes or None,
+        contigs=contigs or None,
+        filters=filters or None,
     )

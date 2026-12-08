@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
+import pandas as pd
 import pytest
 from click.testing import CliRunner
 
 from metacooler.cli.main import cli
 from metacooler.schema import METACOOLER_FORMAT, METACOOLER_FORMAT_VERSION
+
+DATA = Path(__file__).parent / "data"
 
 
 @pytest.fixture
@@ -146,6 +150,60 @@ class TestAggregate:
         )
         assert result.exit_code == 0
         assert out.exists()
+
+    @pytest.mark.parametrize("level", ["contig", "genome"])
+    def test_aggregate_a_selection_as_the_api_does(self, runner, tmp_path, level):
+        import cooler
+
+        from metacooler.ops.aggregate import aggregate
+
+        source = DATA / "assembly_1_rep1_1kb.metacool"
+        out = tmp_path / "cli.cool"
+        result = runner.invoke(
+            cli,
+            [
+                "aggregate",
+                str(source),
+                "--level",
+                level,
+                "--genomes",
+                "MAG_02,MAG_09",
+                "--contigs",
+                "contig_1_010",
+                "--filter",
+                "contigs.length >= 10kb",
+                "-o",
+                str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        api = tmp_path / "api.cool"
+        aggregate(
+            source,
+            api,
+            level=level,
+            genomes=["MAG_02", "MAG_09"],
+            contigs=["contig_1_010"],
+            filters=["contigs.length >= 10kb"],
+        )
+        got, want = cooler.Cooler(str(out)), cooler.Cooler(str(api))
+        for table in ("chroms", "pixels"):
+            pd.testing.assert_frame_equal(
+                pd.DataFrame(getattr(got, table)()[:]),
+                pd.DataFrame(getattr(want, table)()[:]),
+            )
+
+    def test_aggregate_refuses_a_malformed_filter(
+        self, runner, tiny_metacooler, tmp_path
+    ):
+        out = tmp_path / "agg.cool"
+        result = runner.invoke(
+            cli,
+            ["aggregate", str(tiny_metacooler), "--filter", "length>1", "-o", str(out)],
+        )
+        assert result.exit_code == 2
+        assert "--filter" in result.output
+        assert not out.exists()
 
 
 class TestShow:

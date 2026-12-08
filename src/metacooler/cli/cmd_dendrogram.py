@@ -8,7 +8,9 @@ import rich_click as click
 
 from metacooler.cli._options import (
     check_output,
+    filter_option,
     force_option,
+    parse_comma_list,
     quiet_option,
     verbose_option,
 )
@@ -36,6 +38,24 @@ _MAX_LEAVES = 5000
     "[yellow]contig[/yellow]: one of the contigs of each genome. Repeat for "
     "both, the default. [cyan]__unbinned__[/cyan] is in neither.",
 )
+@click.option(
+    "--genomes",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help="Cluster only these genome(s) and their contigs (comma-separated or "
+    "repeated).",
+)
+@click.option(
+    "--contigs",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help="Cluster only these contig(s), on top of those of "
+    "[cyan]--genomes[/cyan]; a genome stands for its selected contigs "
+    "(comma-separated or repeated).",
+)
+@filter_option
 @click.option(
     "--method",
     type=click.Choice(_METHODS),
@@ -86,6 +106,9 @@ _MAX_LEAVES = 5000
 def dendrogram_cmd(
     metacool_path: str,
     levels: tuple[str, ...],
+    genomes: list[str],
+    contigs: list[str],
+    filters: list[str],
     method: str,
     balance: str | None,
     optimal_ordering: bool,
@@ -100,7 +123,9 @@ def dendrogram_cmd(
 
     The distance between two genomes, or two contigs of a genome, is ``-log10``
     of their contacts divided by the geometric mean of their hits (metaTOR's
-    ``empirical_hit``); the map's previous dendrograms are replaced.
+    ``empirical_hit``); the map's previous dendrograms are replaced. With
+    ``--genomes``/``--contigs``/``--filter``, the dendrograms of the selected
+    contigs, each genome standing for its selected contigs.
     """
     from metacooler.cli._provenance import reconstruct_command
     from metacooler.cli.logging_utils import setup_logging
@@ -118,6 +143,9 @@ def dendrogram_cmd(
         max_leaves=max_leaves,
         chunksize=chunksize,
         commands=[reconstruct_command()],
+        genomes=genomes or None,
+        contigs=contigs or None,
+        filters=filters or None,
     )
     if newick is not None:
         newick.write_text("".join(f"{d.to_newick()}\n" for d in dendrograms))

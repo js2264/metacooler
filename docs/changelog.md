@@ -7,6 +7,31 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+### Added
+
+- **`network`, `aggregate` and `dendrogram` take a selection: `--genomes`,
+  `--contigs` and `--filter`**, as `dump`, `extract`, `ps` and `show` do
+  (`genomes=`, `contigs=`, `filters=` from Python). Each then works on the
+  selected contigs alone: a contact counts when both its contigs are
+  selected, and a genome stands for its selected contigs, so
+  `network --level genome --filter "genomes.Completeness > 90" --filter
+  "contigs.length >= 1kb"` is the network of the complete MAGs, their short
+  contigs left out. `network` keeps the nodes' names, ids and bin ids, the
+  whole map's weights for `--balance` and its cutoff for `--drop-spurious`,
+  and reads only the selected contigs' pixels; `extract` and then `network`
+  could not do this, since `extract` writes a plain cooler, with neither
+  genomes nor weights. `aggregate` writes a chromosome per selected contig,
+  or per genome with a selected contig, as long as its selected contigs, and
+  a genome too long for a cooler (`__unbinned__`, on a large assembly) can
+  now be left out with `--filter "genomes.genome != __unbinned__"`, which its
+  error says. `dendrogram` clusters the selection, the hits of its units still
+  the whole map's, and `--max-leaves` counts the selected units, so a length
+  filter brings a genome of too many short contigs back under the bound; the
+  selection is stored in `/dendrograms`' `@parameters` (`genomes`, `contigs`,
+  `filters`), and a `/contigs` column a filter reads in its `@depends_on`
+  when the genomes are clustered, so that an `annotate` replacing it drops
+  them. See [Filtering with `--filter`](cli.md#filter).
+
 ## [0.6.0] - 2026-12-06
 
 ### Added
