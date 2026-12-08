@@ -6,7 +6,7 @@ import contextlib
 import copy
 import logging
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast, overload
 
@@ -28,6 +28,7 @@ from metacooler.schema import (
     LINK_END_GENOMES,
     LINK_TABLE_COLUMNS,
     LINKS_GROUP,
+    MARKERS_GROUP,
     NO_GENOME,
     SCAFFOLDS_GROUP,
     _decode_table_group,
@@ -50,6 +51,7 @@ if TYPE_CHECKING:
 
     from metacooler.dendrogram import Dendrogram
     from metacooler.io.columns import GenomeCheck
+    from metacooler.io.markers import Markers, _Stored
     from metacooler.io.scaffolds import Scaffolds
 
 T = TypeVar("T")
@@ -1068,21 +1070,22 @@ class MetaCooler:
     @property
     def unmatched_groups(self) -> dict[str, list[str]]:
         """What the map holds but does not show, since it no longer matches
-        the map's units: each link set, and ``/clusters``, ``/dendrograms``
-        and ``/scaffolds``, whose recorded digests are not the map's.
+        the map's units: each link set, and ``/clusters``, ``/dendrograms``,
+        ``/scaffolds`` and ``/markers``, whose recorded digests are not the
+        map's.
 
         A writer that knows nothing of such a group -- metacooler 0.6 or
         earlier, another tool -- kept it as it was while it renamed, moved or
         reordered the genomes, contigs or clusters its ids are rows of: they
         would name other units. The readers do as if the map did not hold it
         (:attr:`link_sets`, :attr:`clusters`, :attr:`dendrograms`,
-        :attr:`scaffolds`, ...), and say so once; ``metacooler check`` names
+        :attr:`scaffolds`, :attr:`markers`, ...), and say so once; ``metacooler check`` names
         it; the writers that carry or renumber it drop it. Write it again
         with the tool that wrote it.
 
         Returns:
             By path (``links/<name>``, ``clusters``, ``dendrograms``,
-            ``scaffolds``), what changed: ``genomes``, ``contigs`` or
+            ``scaffolds``, ``markers``), what changed: ``genomes``, ``contigs`` or
             ``clusters/<round>``. Empty when everything matches.
         """
         return copy.deepcopy(self._unmatched)
@@ -1228,6 +1231,180 @@ class MetaCooler:
                 genome_names=self.genomes["name"].to_numpy(dtype=object),
                 contig_names=self._contig_name_strings,
             )
+
+    # ------------------------------------------------------------------
+    # Marker genes, and the statistics of groups of contigs (see
+    # docs/format.md#markers)
+    # ------------------------------------------------------------------
+
+    @property
+    def markers(self) -> Markers | None:
+        """The marker genes found on the map's contigs, or ``None`` without
+        them.
+
+        A tool that finds them (metaTOR's ``markers``) stores them with
+        :func:`metacooler.write_markers`; ``metacooler markers add`` stores
+        those of tables. A :class:`~metacooler.Markers`: the markers of each
+        set, and their weights (``sets``), the markers found on each contig
+        (``hits``), how the genes of each contig were called (``contigs``),
+        how each set makes a quality (``formulas``) and how they were found
+        (``parameters``). Read once and kept, and checked on every read as
+        :attr:`genomes` is. They make the quality of any group of contigs:
+        :meth:`genome_stats`, :meth:`cluster_stats`, :meth:`group_stats`.
+
+        Markers whose contigs changed since they were written
+        (:attr:`unmatched_groups`) are not shown: ``None``, with a warning.
+        """
+        kept = self._markers
+        return None if kept is None else copy.deepcopy(kept)
+
+    @_cached
+    def _markers(self) -> Markers | None:
+        from metacooler.io.markers import read_markers
+
+        with self.open() as grp:
+            if not self._shows(grp, MARKERS_GROUP):
+                return None
+            return read_markers(grp, self._contig_name_strings)
+
+    @_cached
+    def _stored_markers(self) -> _Stored | None:
+        from metacooler.io.markers import stored_markers
+
+        with self.open() as grp:
+            if not self._shows(grp, MARKERS_GROUP):
+                return None
+            return stored_markers(grp)
+
+    def _stats_of(
+        self, group: np.ndarray, contig: np.ndarray, n_groups: int
+    ) -> pd.DataFrame:
+        """The statistics of groups of contigs given by their members (the
+        group and the contig row of each, a contig once in a group): the
+        length statistics, and the marker ones when the map shows markers."""
+        from metacooler.stats import length_stats, marker_stats
+
+        with self.open() as grp:
+            lengths = grp["contigs"]["length"][()]
+        out = length_stats(group, contig, n_groups, lengths)
+        stored = self._stored_markers
+        if stored is None:
+            return out
+        hits = pd.DataFrame(
+            {
+                "contig_id": stored.contig,
+                "marker_id": stored.marker,
+                "count": stored.count,
+            }
+        )
+        markers = marker_stats(
+            group,
+            contig,
+            n_groups,
+            hits,
+            stored.marker_set,
+            stored.weight,
+            stored.set_names,
+            stored.n_genes,
+            stored.called_in,
+        )
+        return pd.concat([out, markers], axis=1)
+
+    def genome_stats(self) -> pd.DataFrame:
+        """The statistics of each genome, computed from its contigs as they
+        are now: never stored, so never out of date.
+
+        ``n50``, ``l50``, ``n90`` and ``l90``, from the lengths of its
+        contigs; and, when the map shows marker genes (:attr:`markers`), the
+        quality they make (see :mod:`metacooler.stats`): ``marker_set``, the
+        set kept (the highest weighted completeness, the first set on a tie),
+        ``present_markers``, ``completeness``, ``redundancy``,
+        ``weighted_completeness`` and ``weighted_redundancy`` in it,
+        ``n_genes``, the genes called on its contigs (``-1`` when one's is
+        unknown), and ``markers_exact``, whether its contigs were called
+        together, as one genome, with no other contig: its quality is then the
+        one the tool found.
+
+        Read once and kept, and checked on every read as :attr:`genomes` is.
+
+        Returns:
+            One row per genome, in the order of :attr:`genomes`: ``genome``,
+            its name, then the statistics.
+        """
+        return self._genome_stats.copy()
+
+    @_cached
+    def _genome_stats(self) -> pd.DataFrame:
+        genome_ids = self._contig_genome_ids
+        names = self.genomes["name"].to_numpy(dtype=object)
+        out = self._stats_of(
+            genome_ids, np.arange(len(genome_ids), dtype=np.int64), len(names)
+        )
+        out.insert(0, "genome", names)
+        return out
+
+    def cluster_stats(self, round: str | None = None) -> pd.DataFrame:
+        """The statistics of each cluster of the clustering rounds, as
+        :meth:`genome_stats` gives those of the genomes, from its members.
+
+        Args:
+            round: The name of one round, for its clusters only; ``None`` for
+                every round.
+
+        Returns:
+            One row per cluster, in the order of :attr:`clusters`: ``round``
+            and ``cluster``, its name, then the statistics; empty, with those
+            two columns, when the map has no ``/clusters``.
+
+        Raises:
+            KeyError: If *round* is not a round of the map.
+        """
+        if round is not None:
+            self._check_round(round)
+        table = self._cluster_table
+        rows = (
+            np.arange(len(table))
+            if round is None
+            else np.flatnonzero(table["round"].to_numpy() == round)
+        )
+        with self.open() as grp:
+            if not self._shows(grp, CLUSTERS_GROUP) or not len(rows):
+                return pd.DataFrame(columns=["round", "cluster"])
+            group = grp[CLUSTERS_GROUP]
+            offsets = group["indexes"]["cluster_offset"]
+            lo, hi = int(offsets[rows[0]]), int(offsets[rows[-1] + 1])
+            cluster_ids = group["members"]["cluster_id"][lo:hi].astype(np.int64)
+            contig_ids = group["members"]["contig_id"][lo:hi].astype(np.int64)
+        out = self._stats_of(cluster_ids - rows[0], contig_ids, len(rows))
+        out.insert(0, "round", table["round"].to_numpy(dtype=object)[rows])
+        out.insert(1, "cluster", table["name"].to_numpy(dtype=object)[rows])
+        return out.set_axis(rows)
+
+    def group_stats(self, groups: Mapping[str, Iterable[str]]) -> pd.DataFrame:
+        """The statistics of groups of contigs of one's own (a curated bin, a
+        merge of two genomes), as :meth:`genome_stats` gives those of the
+        genomes.
+
+        Args:
+            groups: The contigs of each group, by name; a contig may be in
+                several groups, and is counted once in each.
+
+        Returns:
+            One row per group, in the order given: ``group``, its name, then
+            the statistics.
+
+        Raises:
+            KeyError: If a contig is not a contig of the map.
+        """
+        names = [str(name) for name in groups]
+        members = [list(dict.fromkeys(str(c) for c in groups[name])) for name in groups]
+        sizes = np.array([len(contigs) for contigs in members], dtype=np.int64)
+        every = [contig for contigs in members for contig in contigs]
+        contig = self._contig_ids_of(every) if every else np.zeros(0, dtype=np.int64)
+        group = np.repeat(np.arange(len(names), dtype=np.int64), sizes)
+        out = self._stats_of(group, np.asarray(contig, dtype=np.int64), len(names))
+        out.insert(0, "group", np.array(names, dtype=object))
+        return out
 
     def _link_end_names(self, end: str) -> np.ndarray:
         """The names of the units an end of a link set numbers, by id, as

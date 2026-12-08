@@ -28,7 +28,7 @@ def cmd_tree(metacool_path: str, verbose: bool, quiet: bool) -> None:
     file_path, group_path = parse_uri(metacool_path)
 
     # The groups of a map, in this order; chroms is a shim (soft link to
-    # contigs) and is omitted. clusters is optional.
+    # contigs) and is omitted. Those after indexes are optional.
     _MAP_GROUPS = (
         "genomes",
         "contigs",
@@ -39,6 +39,7 @@ def cmd_tree(metacool_path: str, verbose: bool, quiet: bool) -> None:
         "dendrograms",
         "links",
         "scaffolds",
+        "markers",
     )
 
     def _build_tree(name: str, obj, parent: Tree) -> None:

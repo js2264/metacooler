@@ -94,6 +94,31 @@ may break the interface, a patch release never does.
   other contigs (see below). A map without the group is read and written as
   before. See [the format](format.md#scaffolds).
   ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Marker genes, and the quality of any group of contigs computed from
+  them.** A tool that finds the marker genes of the contigs — metaTOR's
+  `markers`, which finds them as miComplete does — stores them with
+  `metacooler.write_markers(MAP, SETS, HITS, genes=...)` in a new optional
+  group, `/markers`: the markers of each marker set and their weights, the
+  markers found on each contig and their copies, and how the genes of each
+  contig were called; `metacooler markers add MAP --sets --hits [--genes]`
+  stores those that tables list, `metacooler markers drop` (`drop_markers`)
+  removes them, `MetaCooler.markers` reads them back,
+  `metacooler dump -t markers` prints them and `metacooler tree` lists them.
+  Stored by contig, they make the
+  quality of every genome, every cluster and any group of contigs, computed
+  each time it is read and never stored, so that it follows every
+  `reassign`: `MetaCooler.genome_stats()`, `cluster_stats(round)` and
+  `group_stats(groups)` give miComplete's completeness, redundancy and their
+  weighted forms in the set of the highest weighted completeness, the genes
+  called, and whether the quality is the one the tool found, with the N50,
+  L50, N90 and L90 of each group's contigs, which a map without markers gets
+  too. `metacooler dump -t genomes` and `-t clusters` now end with these
+  columns (a stored column of the same name is printed instead), and a dump
+  read back as a table of the genomes drops them. `reassign`, `binnify
+  --level contig`, `zoomify` and `merge` carry the markers with the contigs.
+  A map without the group is read and written as before. See
+  [the format](format.md#markers).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 - **A group whose units changed is not shown, rather than refused or read
   wrong.** `/clusters` now records the digest of the contigs it names, and
   `/dendrograms` those of the contigs and the genomes, as the link sets and

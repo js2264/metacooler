@@ -28,6 +28,7 @@ from metacooler.io._utils import (
 from metacooler.io.clusters import clusters_digest, copy_clusters
 from metacooler.io.columns import refresh_genomes
 from metacooler.io.links import carry_links, contact_free_sets, links_digest
+from metacooler.io.markers import carry_markers, markers_digest
 from metacooler.io.scaffolds import carry_scaffolds, scaffolds_digest
 from metacooler.io.staging import (
     MapChangedError,
@@ -784,6 +785,7 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         weights_first = weight_columns(f0["bins"])
         links_first = links_digest(f0, contact_free_sets(f0, weights_first))
         scaffolds_first = scaffolds_digest(f0, weights_first)
+        markers_first = markers_digest(f0)
         # ``contig-ordering`` may be absent or explicitly null; normalise both
         # sides of the comparison so a missing attribute does not later become
         # ``f.attrs[...] = None``, which h5py rejects with a raw TypeError.
@@ -860,6 +862,14 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
                 logger.warning(
                     "%s has other scaffolds than %s that were not found from its "
                     "contacts (or none): the merged map keeps those of %s.",
+                    inp,
+                    first,
+                    first,
+                )
+            if markers_digest(f) != markers_first:
+                logger.warning(
+                    "%s has other marker genes than %s (or none): the merged map "
+                    "keeps those of %s.",
                     inp,
                     first,
                     first,
@@ -948,6 +958,8 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         carry_links(fsrc, fdst, pixels=True, weights=weight_columns(fsrc["bins"]))
         # And its scaffolds, on the same terms.
         carry_scaffolds(fsrc, fdst, pixels=True, weights=weight_columns(fsrc["bins"]))
+        # And its marker genes, which are of the contigs alone.
+        carry_markers(fsrc, fdst)
 
         # Strip cooler's enum dtype from bins/chrom — cooler.merge_coolers()
         # always writes bins/chrom as an HDF5 enum type, which is inconsistent

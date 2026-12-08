@@ -1710,17 +1710,262 @@ def _check_scaffolds(group: h5py.Group, grp: h5py.Group) -> None:
             )
 
 
+# ----------------------------------------------------------------------
+# /markers (see docs/format.md#markers)
+# ----------------------------------------------------------------------
+#: The optional group of the marker genes found on a map's contigs (see
+#: docs/format.md#markers): the markers of each marker set, the markers found
+#: on each contig, and how the genes of each contig were called.
+MARKERS_GROUP = "markers"
+#: Its tables: one row per marker of a set, one per marker found on a contig,
+#: and one per contig of the map; and the columns of each.
+MARKER_TABLE = "table"
+MARKER_HITS = "hits"
+MARKER_CONTIGS = "contigs"
+MARKER_TABLE_COLUMNS = ("set", "name", "weight")
+MARKER_HIT_COLUMNS = ("contig_id", "marker_id", "count")
+MARKER_CONTIG_COLUMNS = ("n_genes", "called_in")
+#: What the ids of the group are rows of, whose digest it records
+#: (:func:`link_end_digest`).
+MARKER_DIGESTS = (LINK_END_CONTIGS,)
+#: How the markers of a group of contigs make its quality (see
+#: :mod:`metacooler.stats`): ``micomplete``, miComplete's completeness,
+#: redundancy and their weighted forms.
+MARKER_FORMULAS = ("micomplete",)
+
+
+class MarkersAttributes(NamedTuple):
+    """The attributes of ``/markers``, checked (see :func:`markers_attributes`)."""
+
+    #: The marker sets, in the order a tie keeps them: each a dict with its
+    #: ``name`` and its ``formula``.
+    sets: list[dict]
+    #: How the markers were found: a JSON object.
+    parameters: dict
+    #: The digest of the contigs when the markers were written
+    #: (:func:`link_end_digest`).
+    digests: dict[str, str]
+
+
+def markers_attributes(group: h5py.Group) -> MarkersAttributes:
+    """The attributes of a ``/markers`` group, checked.
+
+    Args:
+        group: The group.
+
+    Returns:
+        Its marker sets, parameters and digests.
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is missing or is not what
+            docs/format.md#markers says: ``sets``, a JSON list of one or more
+            objects, each with a ``name`` (non-empty text, each once) and a
+            ``formula`` (one of :data:`MARKER_FORMULAS`), and nothing else;
+            JSON ``parameters``; and JSON ``digests``, a non-empty text for
+            ``contigs`` and nothing else.
+    """
+    path = f"/{MARKERS_GROUP}"
+    raw = _attr(group, "sets")
+    if raw is None:
+        raise MetaCoolerFormatError(f"{path} has no 'sets' attribute")
+    try:
+        sets = json.loads(str(raw))
+    except ValueError as exc:
+        raise MetaCoolerFormatError(f"{path} attrs['sets'] is not JSON: {exc}") from exc
+    if (
+        not isinstance(sets, list)
+        or not sets
+        or not all(
+            isinstance(entry, dict)
+            and set(entry) == {"name", "formula"}
+            and isinstance(entry["name"], str)
+            and entry["name"]
+            and entry["formula"] in MARKER_FORMULAS
+            for entry in sets
+        )
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['sets'] must be a JSON list of one or more objects, "
+            "each with a 'name' (non-empty text) and a 'formula' (one of "
+            f"{', '.join(MARKER_FORMULAS)}), and nothing else"
+        )
+    names = [entry["name"] for entry in sets]
+    if len(set(names)) != len(names):
+        raise MetaCoolerFormatError(f"{path} attrs['sets'] names a set twice")
+    parameters = _json_object_attr(group, "parameters", path)
+    digests = recorded_digests(group, path, MARKER_DIGESTS)
+    if not digests:
+        raise MetaCoolerFormatError(f"{path} has no 'digests' attribute")
+    return MarkersAttributes(sets=sets, parameters=parameters, digests=digests)
+
+
+#: The tables of ``/markers``, each with its columns.
+_MARKER_TABLES = {
+    MARKER_TABLE: MARKER_TABLE_COLUMNS,
+    MARKER_HITS: MARKER_HIT_COLUMNS,
+    MARKER_CONTIGS: MARKER_CONTIG_COLUMNS,
+}
+
+
+def _check_markers_structure(group: h5py.Group, n_contigs: int) -> None:
+    """The O(n_columns) checks of a ``/markers`` group (see :func:`validate`).
+
+    A group whose tables of the contigs are not the map's size no longer
+    matches the map (its digest says so, see :func:`unmatched_groups`): it is
+    not refused, and their size not checked.
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is not what
+            :func:`markers_attributes` checks; the group holds anything but
+            its tables (``table``, ``hits`` and ``contigs``) and
+            ``indexes/contig_offset``; a table is not a group, lacks a column,
+            holds one of no table of the format, or columns of unequal
+            lengths; or, in a group of the map's size,
+            ``indexes/contig_offset`` does not bracket the hits.
+    """
+    path = f"/{MARKERS_GROUP}"
+    markers_attributes(group)
+    for name in group:
+        if name not in (*_MARKER_TABLES, "indexes"):
+            raise MetaCoolerFormatError(
+                f"{path}/{name} is none of the members of {path}: "
+                f"{', '.join(_MARKER_TABLES)} and indexes"
+            )
+    lengths = {}
+    for name, columns in _MARKER_TABLES.items():
+        table = group.get(name)
+        if not isinstance(table, h5py.Group):
+            raise MetaCoolerFormatError(f"Missing group: {path}/{name}")
+        for column in columns:
+            if column not in table:
+                raise MetaCoolerFormatError(
+                    f"Missing column in {path}/{name}: {column}"
+                )
+        extra = [column for column in table if column not in columns]
+        if extra:
+            raise MetaCoolerFormatError(
+                f"{path}/{name} holds columns that are none of its own "
+                f"({', '.join(columns)}): {', '.join(extra)}"
+            )
+        lengths[name] = _table_length(table, f"{MARKERS_GROUP}/{name}")
+    indexes = group.get("indexes")
+    if not isinstance(indexes, h5py.Group) or "contig_offset" not in indexes:
+        raise MetaCoolerFormatError(f"Missing dataset: {path}/indexes/contig_offset")
+    extra = [name for name in indexes if name != "contig_offset"]
+    if extra:
+        raise MetaCoolerFormatError(
+            f"{path}/indexes holds {', '.join(extra)}: only contig_offset"
+        )
+    offsets = indexes["contig_offset"]
+    if lengths[MARKER_CONTIGS] != n_contigs or len(offsets) != n_contigs + 1:
+        # Of other contigs than the map's: not shown, not refused.
+        return
+    _check_offset_ends(
+        offsets,
+        f"{MARKERS_GROUP}/indexes/contig_offset",
+        n_contigs + 1,
+        lengths[MARKER_HITS],
+    )
+
+
+def _check_markers(group: h5py.Group, n_contigs: int) -> None:
+    """The full check of a ``/markers`` group (see docs/format.md#markers),
+    once its structure is (:func:`_check_markers_structure`).
+
+    Raises:
+        MetaCoolerFormatError: If a column is not of its type; the markers
+            are not sorted by set, a set has no marker, or a set names a
+            marker twice; a weight is not finite and greater than 0; a hit is
+            of no contig or no marker, its count negative, or the hits are not
+            sorted by ``(contig_id, marker_id)``, each pair once;
+            ``indexes/contig_offset`` does not delimit the hits of each
+            contig; or a ``n_genes`` or ``called_in`` is below ``-1``.
+    """
+    path = f"/{MARKERS_GROUP}"
+    attributes = markers_attributes(group)
+    n_sets = len(attributes.sets)
+    table = group[MARKER_TABLE]
+    where = f"{path}/{MARKER_TABLE}"
+    owner = _integers(table, "set", where)
+    if owner.size and (owner.min() < 0 or owner.max() >= n_sets):
+        raise MetaCoolerFormatError(
+            f"{where}/set values out of range [0, {n_sets}): each is an entry of "
+            f"{path} attrs['sets']"
+        )
+    if np.any(np.diff(owner) < 0):
+        raise MetaCoolerFormatError(
+            f"{where} is not sorted by set: a set's markers are consecutive"
+        )
+    empty = np.bincount(owner, minlength=n_sets) == 0
+    if empty.any():
+        raise MetaCoolerFormatError(
+            f"The marker set {attributes.sets[_first_row(empty)]['name']!r} of "
+            f"{path} has no marker in {where}"
+        )
+    if not _is_text_dtype(table["name"].dtype):
+        raise MetaCoolerFormatError(f"{where}/name must hold text")
+    names = _stored_names(table["name"])
+    if np.any(names == ""):
+        raise MetaCoolerFormatError(f"{where}/name holds an empty name")
+    if pd.DataFrame({"set": owner, "name": names}).duplicated().any():
+        raise MetaCoolerFormatError(f"{where} names a marker twice in a set")
+    if table["weight"].dtype.kind != "f":
+        raise MetaCoolerFormatError(f"{where}/weight must hold floats")
+    weights = np.asarray(table["weight"][()], dtype=np.float64)
+    if not np.all(np.isfinite(weights) & (weights > 0)):
+        raise MetaCoolerFormatError(f"{where}/weight must be finite and greater than 0")
+
+    hits = group[MARKER_HITS]
+    where = f"{path}/{MARKER_HITS}"
+    contig = _integers(hits, "contig_id", where)
+    marker = _integers(hits, "marker_id", where)
+    count = _integers(hits, "count", where)
+    if contig.size and (contig.min() < 0 or contig.max() >= n_contigs):
+        raise MetaCoolerFormatError(
+            f"{where}/contig_id values out of range [0, {n_contigs}): each is a "
+            "row of /contigs"
+        )
+    if marker.size and (marker.min() < 0 or marker.max() >= len(owner)):
+        raise MetaCoolerFormatError(
+            f"{where}/marker_id values out of range [0, {len(owner)}): each is a "
+            f"row of {path}/{MARKER_TABLE}"
+        )
+    if np.any(count < 0):
+        raise MetaCoolerFormatError(f"{where}/count must be 0 or more")
+    key = contig * max(len(owner), 1) + marker
+    if np.any(np.diff(key) <= 0):
+        raise MetaCoolerFormatError(
+            f"{where} is not sorted by (contig_id, marker_id), or repeats a pair"
+        )
+    offsets = np.asarray(group["indexes"]["contig_offset"][()], dtype=np.int64)
+    expected = np.zeros(n_contigs + 1, dtype=np.int64)
+    expected[1:] = np.cumsum(np.bincount(contig, minlength=n_contigs))
+    if not np.array_equal(offsets, expected):
+        raise MetaCoolerFormatError(
+            f"{path}/indexes/contig_offset does not delimit the hits of each contig"
+        )
+
+    contigs = group[MARKER_CONTIGS]
+    where = f"{path}/{MARKER_CONTIGS}"
+    for column in MARKER_CONTIG_COLUMNS:
+        if np.any(_integers(contigs, column, where) < -1):
+            raise MetaCoolerFormatError(
+                f"{where}/{column} must be -1 (unknown) or more"
+            )
+
+
 #: What the ids of ``/clusters`` and ``/dendrograms`` are rows of, whose
 #: digests (:func:`link_end_digest`) the groups record since metacooler 0.7.
 CLUSTER_DIGESTS = (LINK_END_CONTIGS,)
 DENDROGRAM_DIGESTS = (LINK_END_CONTIGS, LINK_END_GENOMES)
 #: The groups that record the digests of what their ids are rows of, other
-#: than the link sets, and which: ``/scaffolds`` always, ``/clusters`` and
-#: ``/dendrograms`` when a writer that knows them wrote them.
+#: than the link sets, and which: ``/scaffolds`` and ``/markers`` always,
+#: ``/clusters`` and ``/dendrograms`` when a writer that knows them wrote them.
 DIGESTED_GROUPS = {
     CLUSTERS_GROUP: CLUSTER_DIGESTS,
     DENDROGRAMS_GROUP: DENDROGRAM_DIGESTS,
     SCAFFOLDS_GROUP: SCAFFOLD_DIGESTS,
+    MARKERS_GROUP: MARKER_DIGESTS,
 }
 
 
@@ -1787,8 +2032,8 @@ def unmatched_groups(
     grp: h5py.Group, cache: dict[str, str] | None = None
 ) -> dict[str, list[str]]:
     """What a map holds that no longer matches its units: each link set, and
-    ``/clusters``, ``/dendrograms`` and ``/scaffolds``, whose digests are not
-    the map's (see docs/format.md#digests).
+    ``/clusters``, ``/dendrograms``, ``/scaffolds`` and ``/markers``, whose
+    digests are not the map's (see docs/format.md#digests).
 
     A writer that knows nothing of a group -- metacooler 0.6 or earlier,
     another tool -- may keep it as it was while it renames, moves or reorders
@@ -2226,6 +2471,12 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
                 raise MetaCoolerFormatError("/scaffolds is not a group")
             _check_scaffolds_structure(scaffolds)
 
+        markers = f.get(MARKERS_GROUP)
+        if markers is not None:
+            if not isinstance(markers, h5py.Group):
+                raise MetaCoolerFormatError("/markers is not a group")
+            _check_markers_structure(markers, n_contigs)
+
         if not full:
             return
 
@@ -2428,6 +2679,8 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
             _check_links(links, f, unmatched)
         if scaffolds is not None and SCAFFOLDS_GROUP not in unmatched:
             _check_scaffolds(scaffolds, f)
+        if markers is not None and MARKERS_GROUP not in unmatched:
+            _check_markers(markers, n_contigs)
 
         # --- pixel ordering, range, and upper-triangle ---
         # Global bin1_id ordering is proven by the monotonicity of bin1_offset
@@ -2944,8 +3197,8 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
                 CheckResult(
                     f"group ids{suffix}",
                     False,
-                    "the link sets, /clusters, /dendrograms and /scaffolds could "
-                    f"not be checked against the map's units: {exc}",
+                    "the link sets, /clusters, /dendrograms, /scaffolds and "
+                    f"/markers could not be checked against the map's units: {exc}",
                 )
             )
         else:
@@ -2958,8 +3211,8 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
                     "Readers do not show them; write them again "
                     "(docs/format.md#digests)."
                     if unmatched
-                    else "no link set, /clusters, /dendrograms or /scaffolds "
-                    "names units that changed since it was written",
+                    else "no link set, /clusters, /dendrograms, /scaffolds or "
+                    "/markers names units that changed since it was written",
                 )
             )
 

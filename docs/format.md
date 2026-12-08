@@ -44,6 +44,7 @@ file.metacool  (HDF5)
 ├── /dendrograms ← optional: hierarchical clusterings of the genomes and of each genome's contigs
 ├── /links      ← optional: sets of links between genomes, contigs and clusters
 ├── /scaffolds  ← optional: the scaffolds of the genomes, as pieces of their contigs
+├── /markers    ← optional: the marker genes found on the contigs
 └── /chroms     → soft link to /contigs               ← cooler compat
 ```
 
@@ -646,10 +647,131 @@ shown ([Digests](#digests)), and the writers that carry or renumber them drop
 them; their `reassign`, when it re-groups the contigs, drops the group, naming
 it.
 
+### `/markers` group { #markers }
+
+Optional. The marker genes found on the map's contigs: genes found once in
+nearly every genome of a clade, whose copies in a group of contigs say how
+much of a genome it holds (its completeness) and how much of more than one
+(its redundancy). [metaTOR](https://github.com/koszullab/metaTOR)'s `markers`
+stores those it finds as miComplete finds those of a bin, in its sets of 105
+bacterial and 131 archaeal markers. A tool stores them with
+`metacooler.write_markers` and removes them with `metacooler.drop_markers`
+(`metacooler.io.markers`); `metacooler markers add` stores those that tables
+list. They are read back with `MetaCooler.markers`, the contigs named, and
+printed by `metacooler dump -t markers`.
+
+The markers are stored by contig, so that those of a group of contigs are
+those of its contigs, summed: the quality of any group — a genome, a cluster
+of a round, a group of one's own — is computed when it is read, never stored,
+and so never out of date (see [Statistics](#statistics)).
+
+```
+/markers
+├── @sets                    ← JSON list: the marker sets, in order
+├── @parameters              ← JSON object: how the markers were found
+├── @digests                 ← JSON object: what the contig ids were rows of
+├── table/                   ← one row per marker of a set, set by set
+├── hits/                    ← one row per marker found on a contig, by contig
+├── contigs/                 ← one row per contig of the map
+└── indexes/
+    └── contig_offset        ← the hits of each contig
+```
+
+**`@sets`**, a JSON list of one or more objects, one per marker set, in the
+order a tie keeps them: `name`, the set's name (non-empty, each once), and
+`formula`, how its markers make a quality — `micomplete`, the only one, as
+miComplete computes it (see [Statistics](#statistics)). For instance
+`[{"name": "Bact105", "formula": "micomplete"}, {"name": "Arch131",
+"formula": "micomplete"}]`.
+
+**`@parameters`**, a JSON object: how the markers were found. By convention,
+`tool`, the command that finds them, which a writer that drops them names in
+its warning, and `version`.
+
+**`@digests`**, a JSON object: the digest of `contigs` when the markers were
+written, as a link set records it (see [`/links`](#links)). Markers whose
+contigs a writer that does not know them renamed or moved are not shown,
+rather than named wrong ([Digests](#digests)).
+
+**`table/`**, one row per marker of each set, the sets in their order, each
+one's markers consecutive, in its order:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `set` | `int32` | Its set: an entry of `@sets`. Non-decreasing; every set has a marker. |
+| `name` | `S` | The marker's name (an HMM's, such as `TIGR00001`): non-empty, once in its set. |
+| `weight` | `float64` | Its weight in the weighted completeness and redundancy: finite, greater than 0. |
+
+**`hits/`**, one row per marker found on a contig, sorted by contig, then
+marker, each pair once:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `contig_id` | `int32` | The contig: a row of `/contigs`. |
+| `marker_id` | `int32` | The marker: a row of `table/`. |
+| `count` | `int32` | The copies kept, `1` or more; `0` for a marker seen whose every hit the tool dropped (miComplete drops a hit whose bias is too high for its score, or whose best domain is much less significant than the whole protein), which weighs in the weighted completeness alone. |
+
+**`contigs/`**, one row per contig of the map, in its order: how its genes
+were called, which says whether a group's quality is the one the tool found:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `n_genes` | `int32` | The genes called on the contig, `-1` unknown. |
+| `called_in` | `int32` | The batch its genes were called in: a number shared by the contigs whose genes were called together, as one genome (a gene caller trains on the genome it is given); `-1` for a contig called alone, or unknown. |
+
+**`indexes/contig_offset`**, `int64`, `n_contigs + 1` entries: the hits of
+contig `i` are rows `contig_offset[i]` to `contig_offset[i + 1]` of `hits/`.
+
+The tables hold their columns alone, and the group nothing else. The markers
+are of the contigs, whatever genome they are in: every writer that keeps the
+contigs keeps them — `reassign`, which changes the genomes, as they are, or
+renumbered when it re-groups the contigs; `binnify` by contig and `zoomify`;
+`merge`, the first input's, with a warning about an input whose markers
+differ — and a writer that makes other contigs drops them, with a warning
+(`binnify --level genome`). `annotate`, `normalize`, `qc`, `dendrogram`,
+`write_clusters`, `write_links`, `write_scaffolds` and the `.mmetacool`
+entries keep them as stored. `create` and `collect` write maps without
+markers, and `extract`, `aggregate` and `flatten` write plain cooler files.
+metacooler 0.6.0 and earlier, which know nothing of this group, keep it as
+stored: markers whose contigs such an edit renamed or moved are not shown
+([Digests](#digests)).
+
+### Statistics { #statistics }
+
+metacooler computes the statistics of a group of contigs from its contigs as
+they are, each time it is read, and never stores them: `MetaCooler.genome_stats()`,
+`cluster_stats(round)` and `group_stats(groups)` give them, one row per
+genome, cluster or group, and `metacooler dump -t genomes` and `-t clusters`
+end with them (a stored column of the same name is shown instead). The
+arithmetic is `metacooler.stats`'.
+
+| Column | Description |
+|--------|-------------|
+| `n50`, `l50` | The length of the contig at which the group's contigs, the longest first, reach half of its length, and how many contigs that takes. |
+| `n90`, `l90` | The same, at 90 %. |
+
+With markers (`/markers`, shown), in each marker set, with `P` the markers
+present in the group (a count of one or more, its contigs' summed) and `N`
+the markers of the set, as miComplete computes them, each rounded to 4
+decimals as Python's `round` does:
+
+| Column | Description |
+|--------|-------------|
+| `marker_set` | The set kept: the one of the highest weighted completeness, the first of `@sets` on a tie. The numbers below are its. |
+| `present_markers` | `P`. |
+| `completeness` | `P / N`. |
+| `redundancy` | The sum of the counts of the present markers, over `P`. |
+| `weighted_completeness` | `WC`, the sum of the weights of the markers seen (present, or of a count of 0), summed in the set's order; `0.0001` if it rounds to 0. |
+| `weighted_redundancy` | (the sum of the weights of the markers of more than one copy + `WC`) / `WC`, `WC` not rounded. |
+| `n_genes` | The genes called on the group's contigs, `-1` when one's is unknown. |
+| `markers_exact` | Whether the group's contigs were called together, as one genome, with no other contig (one `called_in`, which no other contig shares): its quality is then the one the tool found, whose gene caller trained on exactly those contigs. |
+
+A group without a present marker has 0 for the four numbers.
+
 ### Digests { #digests }
 
-The link sets, `/clusters`, `/dendrograms` and `/scaffolds` name the map's
-genomes, contigs and clusters by their rows. Each records, in its `@digests`
+The link sets, `/clusters`, `/dendrograms`, `/scaffolds` and `/markers` name
+the map's genomes, contigs and clusters by their rows. Each records, in its `@digests`
 attribute, the digest of what its ids were rows of when it was written —
 `genomes`, `contigs` or `clusters/<round>`, as
 `metacooler.schema.link_end_digest` computes it (see [`/links`](#links)):
@@ -660,6 +782,7 @@ attribute, the digest of what its ids were rows of when it was written —
 | `/clusters` | `contigs` |
 | `/dendrograms` | `contigs`, `genomes` |
 | `/scaffolds` | `contigs`, `genomes` |
+| `/markers` | `contigs` |
 
 A writer that knows nothing of a group — metacooler 0.6.0 or earlier, another
 tool — may keep it as it was while it renames, moves or reorders those units:
@@ -667,7 +790,8 @@ its ids then name other units. Such a group **no longer matches the map**, and
 it is not refused, but not shown either: blank rather than wrong.
 
 - The readers do as if the map did not hold it — `MetaCooler.link_sets`,
-  `clusters`, `cluster_rounds`, `dendrograms`, `scaffolds` and `dump` — and
+  `clusters`, `cluster_rounds`, `dendrograms`, `scaffolds`, `markers` and
+  `dump` — and
   say so once, in a warning; `MetaCooler.links(name)` raises a `KeyError`
   that says why. `MetaCooler.unmatched_groups` lists them, with what changed.
   A link set of a round of `/clusters` is not shown when `/clusters` is not.
@@ -681,7 +805,7 @@ it is not refused, but not shown either: blank rather than wrong.
 
 Write such a group again with the tool that wrote it, or remove it
 (`metacooler.drop_links`, `drop_clusters`, `drop_dendrograms`,
-`drop_scaffolds`). A `/clusters` or `/dendrograms` group written by
+`drop_scaffolds`, `drop_markers`). A `/clusters` or `/dendrograms` group written by
 metacooler 0.6.0 or earlier records no digest, and is read as it is.
 
 ### Storage filters

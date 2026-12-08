@@ -32,6 +32,7 @@ from metacooler.schema import (
     ascii_violations,
     format_ascii_violations,
 )
+from metacooler.stats import LENGTH_COLUMNS, MARKER_COLUMNS
 
 if TYPE_CHECKING:
     from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
@@ -1662,10 +1663,21 @@ def clusters_filter_frame(clusters: pd.DataFrame) -> pd.DataFrame:
 
 
 #: The columns ``dump`` computes from the map, besides the keys: a dump read
-#: back keeps none of them, since they are the map's to compute.
+#: back keeps none of them, since they are the map's to compute -- the
+#: statistics of the genomes too (:meth:`MetaCooler.genome_stats`), which
+#: would go stale stored.
 _DUMP_COMPUTED = {
     "contigs": frozenset({"length"}),
-    "genomes": frozenset({"length", "n_contigs", "n_bins", "fingerprint"}),
+    "genomes": frozenset(
+        {
+            "length",
+            "n_contigs",
+            "n_bins",
+            "fingerprint",
+            *LENGTH_COLUMNS,
+            *MARKER_COLUMNS,
+        }
+    ),
 }
 
 

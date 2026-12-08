@@ -812,9 +812,9 @@ def _write_rebinned_metacool(
     # group the source's contigs, are dropped. The dendrograms go with the
     # rounds, and need the source's contacts between contigs, which a
     # re-binning by contig keeps but a balancing weight's are not: no weight
-    # is carried. So do the link sets and the scaffolds. The labels of
-    # /genomes (metacooler.io.columns) name the same genomes: they are marked
-    # again.
+    # is carried. So do the link sets and the scaffolds. The marker genes are
+    # of the contigs alone: carried with them. The labels of /genomes
+    # (metacooler.io.columns) name the same genomes: they are marked again.
     if source_uri:
         from metacooler.io.clusters import copy_clusters
         from metacooler.io.columns import label_columns, mark_labels
@@ -824,12 +824,13 @@ def _write_rebinned_metacool(
             warn_dendrograms_not_carried,
         )
         from metacooler.io.links import carry_links, warn_links_not_carried
+        from metacooler.io.markers import carry_markers, warn_markers_not_carried
         from metacooler.io.scaffolds import (
             carry_scaffolds,
             warn_scaffolds_not_carried,
         )
         from metacooler.io.weights import weight_columns
-        from metacooler.schema import LINKS_GROUP, SCAFFOLDS_GROUP
+        from metacooler.schema import LINKS_GROUP, MARKERS_GROUP, SCAFFOLDS_GROUP
         from metacooler.uri import parse_uri
 
         source_path, source_group = parse_uri(str(source_uri))
@@ -871,6 +872,12 @@ def _write_rebinned_metacool(
                 carry_scaffolds(source, f, weights=weight_columns(source["bins"]))
             elif SCAFFOLDS_GROUP in source:
                 warn_scaffolds_not_carried(
+                    source_uri, output, "binned by genome, it has none of its contigs"
+                )
+            if level == "contig":
+                carry_markers(source, f)
+            elif MARKERS_GROUP in source:
+                warn_markers_not_carried(
                     source_uri, output, "binned by genome, it has none of its contigs"
                 )
 

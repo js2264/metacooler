@@ -1,8 +1,8 @@
 """Groups that no longer match a map's units (see ``docs/format.md#digests``).
 
-The link sets, ``/clusters``, ``/dendrograms`` and ``/scaffolds`` name the
-map's genomes, contigs and clusters by their rows, and record the digests of
-what those were when they were written
+The link sets, ``/clusters``, ``/dendrograms``, ``/scaffolds`` and
+``/markers`` name the map's genomes, contigs and clusters by their rows, and
+record the digests of what those were when they were written
 (:func:`metacooler.schema.unmatched_groups`). A writer that knows nothing of
 such a group -- metacooler 0.6 or earlier, another tool -- may keep it as it
 was while it renames, moves or reorders those units: its ids then name other

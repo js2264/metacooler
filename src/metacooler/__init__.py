@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from metacooler.io.fasta import write_fasta
     from metacooler.io.flatten import flatten
     from metacooler.io.links import drop_links, write_links
+    from metacooler.io.markers import Markers, drop_markers, write_markers
     from metacooler.io.merge import merge
     from metacooler.io.mmetacool import (
         add_entry,
@@ -115,6 +116,10 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     "export_scaffolds",
     "read_agp",
     "Scaffolds",
+    # the marker genes found on the contigs (stored in /markers)
+    "write_markers",
+    "drop_markers",
+    "Markers",
     "extract",
     "write_fasta",
     "flatten",
@@ -246,6 +251,18 @@ def __getattr__(name: str) -> object:
         from metacooler.io.scaffolds import Scaffolds as _Scaffolds
 
         return _Scaffolds
+    if name == "write_markers":
+        from metacooler.io.markers import write_markers as _write_markers
+
+        return _write_markers
+    if name == "drop_markers":
+        from metacooler.io.markers import drop_markers as _drop_markers
+
+        return _drop_markers
+    if name == "Markers":
+        from metacooler.io.markers import Markers as _Markers
+
+        return _Markers
     if name == "annotate":
         from metacooler.io.annotate import annotate as _annotate
 

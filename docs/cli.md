@@ -565,7 +565,7 @@ metacooler collect *.cool \
 
 ## Edit an existing map { #edit }
 
-Six commands change a map that already exists, each a different part of it,
+Seven commands change a map that already exists, each a different part of it,
 and none re-bins a single contact.
 
 | Command | What it changes | Cost |
@@ -575,18 +575,21 @@ and none re-bins a single contact.
 | [`normalize`](#normalize) | A weight column of `/bins` — ICE (by default genome by genome), NormCC or HiCzin — and never a pixel. Any other tool's normalization is stored the same way, from Python. | One pass over the pixels (tens for `ice`), plus a copy of the file and its full validation. |
 | [`dendrogram`](#dendrogram) | The `/dendrograms` group: hierarchical clusterings of the genomes and of each genome's contigs, from their contacts. | One pass over the pixels, plus a copy of the file. |
 | [`scaffolds`](#scaffolds) | The `/scaffolds` group: the scaffolds of the genomes, as pieces of their contigs, from an AGP file. | A copy of the file. |
+| [`markers`](#markers) | The `/markers` group: the marker genes found on the contigs, from which metacooler computes the quality of any group of them. | A copy of the file. |
 | [`metadata`](#metadata) | The free-form `metadata` attribute: sample, enzyme, sequencing run, … | A copy of the file. |
 
 `reassign` and `annotate` write either an edited copy (`-o`) or the map itself
-(`--inplace`); `normalize`, `dendrogram`, `scaffolds add|drop`, `metadata` and
-`qc --store` always edit the map itself, as `cooler balance` does.
+(`--inplace`); `normalize`, `dendrogram`, `scaffolds add|drop`,
+`markers add|drop`, `metadata` and `qc --store` always edit the map itself, as
+`cooler balance` does.
 
 An edit of the map itself — `reassign --inplace`, `annotate --inplace`,
-`normalize`, `dendrogram`, `scaffolds add|drop`, `metadata add|remove|load`,
-`qc --store`, the collection commands `cp`, `mv` and `rm` and, from Python,
-`store_weights`, `write_clusters`, `drop_clusters`, `write_dendrograms`,
-`drop_dendrograms`, `write_links`, `drop_links`, `write_scaffolds`,
-`drop_scaffolds` and the entry functions — never writes the map: under the map's
+`normalize`, `dendrogram`, `scaffolds add|drop`, `markers add|drop`,
+`metadata add|remove|load`, `qc --store`, the collection commands `cp`, `mv`
+and `rm` and, from Python, `store_weights`, `write_clusters`, `drop_clusters`,
+`write_dendrograms`, `drop_dendrograms`, `write_links`, `drop_links`,
+`write_scaffolds`, `drop_scaffolds`, `write_markers`, `drop_markers` and the
+entry functions — never writes the map: under the map's
 lock, taken before it reads the map, it writes a **staged copy** in a private
 directory beside it, validates it in full, and renames it over the map. So the
 map is whole whatever stops the edit — an error, Ctrl-C, a failed validation.
@@ -664,7 +667,7 @@ with metacooler.staged_edit("sample.metacool") as staged:
 - Every writer — `annotate(inplace=True)`, `reassign(inplace=True)`,
   `store_weights`, `write_clusters`, `drop_clusters`, `write_dendrograms`,
   `drop_dendrograms`, `write_links`, `drop_links`, `write_scaffolds`,
-  `drop_scaffolds`, `contact_qc(store=True)`,
+  `drop_scaffolds`, `write_markers`, `drop_markers`, `contact_qc(store=True)`,
   the `normalize_*` functions, the entry functions — given the staged map by
   the session's thread writes it directly: no copy, no validation, no lock of
   its own. Another thread is refused it, and so is any other process, a
@@ -1365,6 +1368,64 @@ a column, a weight or the contacts they were found from; `binnify` by contig
 and `zoomify` keep them, unless they were balanced (no weight is carried);
 `binnify --level genome` drops them. See [the format](format.md#scaffolds).
 
+### `markers` { #markers }
+
+Store or remove the marker genes found on the map's contigs, kept in its
+[`/markers` group](format.md#markers): the markers of each marker set, the
+markers found on each contig, and how the genes of each contig were called.
+metacooler computes from them the quality of every genome, every cluster and
+any group of contigs, each time it is read: their
+[statistics](format.md#statistics). **API:** `metacooler.write_markers` and
+`metacooler.drop_markers` (`metacooler.io.markers`); the markers are read
+back with `MetaCooler.markers`, a `metacooler.Markers`, and printed by
+[`dump -t markers`](#dump); the statistics are `MetaCooler.genome_stats()`,
+`cluster_stats()` and `group_stats()`, and [`dump -t genomes` and
+`-t clusters`](#dump) print them.
+
+```console
+metacooler markers add  METACOOL_PATH --sets FILE --hits FILE [--genes FILE] [OPTIONS]
+metacooler markers drop METACOOL_PATH [OPTIONS]
+```
+
+A tool stores the markers it finds from Python, with
+`metacooler.write_markers(MAP, SETS, HITS, genes=...)`, as metaTOR's `markers`
+stores those it finds as miComplete does. `markers add` stores those that
+three tab-separated tables list, each with a header line naming its columns:
+
+- `--sets`: every marker of each set — `set`, `marker` and, optional,
+  `weight` (1 without) — the sets in the order a tie keeps them;
+- `--hits`: the markers found on the contigs — `contig`, `set`, `marker` and,
+  optional, `count`, the copies found (1 without; 0 for a marker seen whose
+  every hit was dropped);
+- `--genes`, optional: how the genes of the contigs were called — `contig`
+  and, optional, `n_genes` and `called_in`, a number shared by the contigs
+  whose genes were called together, as one genome.
+
+Either replaces the map's markers, if any. `markers drop` removes them, even
+those that no longer match the map (whose contigs an earlier metacooler
+renamed or moved).
+
+```bash
+metacooler markers add gut_T0.metacool --sets sets.tsv --hits hits.tsv \
+    --genes genes.tsv --tool hmmsearch
+metacooler dump gut_T0.metacool -t genomes -H
+metacooler markers drop gut_T0.metacool
+```
+
+| Option | Subcommands | Description |
+|--------|-------------|-------------|
+| `--sets FILE` | `add` | The markers of each set; *required*. |
+| `--hits FILE` | `add` | The markers found on the contigs; *required*. |
+| `--genes FILE` | `add` | How the genes of the contigs were called. Unknown (`-1`) without. |
+| `--tool TEXT` | `add` | The tool that found the markers, which the warning of an edit that drops them names. |
+| `-v, --verbose` / `-q, --quiet` | all | Debug logging / warnings and errors only. |
+
+The markers are of the contigs, whatever genome they are in: every writer that
+keeps the contigs keeps them — [`reassign`](#reassign) as they are, or
+renumbered when it re-groups the contigs, `binnify` by contig, `zoomify` and
+`merge` — and `binnify --level genome`, which makes other contigs, drops them,
+with a warning. See [the format](format.md#markers).
+
 ### `metadata` { #metadata }
 
 Read and edit the free-form `metadata` attribute. Subcommands:
@@ -1790,7 +1851,7 @@ metacooler dump METACOOL_PATH -t TABLE [OPTIONS]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `-t, --table` | `pixels` | `bins`, `chroms`, `contigs`, `genomes`, `pixels`, `indexes`, `clusters`, `members`, `links`, `scaffolds`, `pieces`, or `all`. |
+| `-t, --table` | `pixels` | `bins`, `chroms`, `contigs`, `genomes`, `pixels`, `indexes`, `clusters`, `members`, `links`, `scaffolds`, `pieces`, `markers`, or `all`. |
 | `--genomes` | — | Filter rows to the named genome(s). |
 | `--contigs` | — | Filter rows to the named contig(s). |
 | `--filter` | — | Filter rows by property, e.g. `--filter "contigs.length >= 10kb"`. Repeatable; narrows `--genomes`/`--contigs`. See [Filtering with `--filter`](#filter). |
@@ -1830,16 +1891,26 @@ scaffold (`scaffold`, `genome`, `length` — its pieces and its gaps —,
 each scaffold (`scaffold`, `contig`, `start` and `end` on the contig, from 0,
 the end excluded, `orientation` — `1`, `-1` reverse-complemented, `0`
 unknown —, and `gap`, the `N` before the piece); a contig selection keeps the
-scaffolds that hold a piece of a selected contig, or those pieces. A
+scaffolds that hold a piece of a selected contig, or those pieces. `-t markers`
+dumps the [marker genes](format.md#markers) found on the contigs of a map that
+has them, one row per marker found on a contig (`contig`, `set`, `marker`,
+`count`); a contig selection keeps those of a selected contig. `-t genomes` and
+`-t clusters` end with the [statistics](format.md#statistics) metacooler
+computes of each genome or cluster from its contigs as they are: `n50`, `l50`,
+`n90`, `l90` and, for a map with markers, `marker_set`, `present_markers`,
+`completeness`, `redundancy`, `weighted_completeness`, `weighted_redundancy`,
+`n_genes` and `markers_exact` — a stored column of the same name is printed
+instead, and a dump read back as a table of the genomes drops them, as it
+drops `length`. A
 `/contigs` or `/genomes` column called `contig` or `genome` that a map written
 before those names were reserved still holds is printed as `user_contig` /
 `user_genome`, filtered under that name too, and dropped or replaced by it with
 [`annotate`](#annotate) (where it is then stored under it). `-t all` writes `<prefix>.genomes.tsv`,
 `.contigs.tsv`, `.bins.tsv`, `.pixels.tsv`, and `.indexes.tsv`, and
 `.clusters.tsv` and `.members.tsv` for a map with clustering rounds,
-`.links.tsv` for a map with link sets, and `.scaffolds.tsv` and
-`.pieces.tsv` for a map with scaffolds; `chroms` is omitted because it
-duplicates `contigs`.
+`.links.tsv` for a map with link sets, `.scaffolds.tsv` and
+`.pieces.tsv` for a map with scaffolds, and `.markers.tsv` for a map with
+markers; `chroms` is omitted because it duplicates `contigs`.
 
 !!! note "Incompatible combinations are now errors"
     Options that do not apply to the chosen table used to be accepted and
@@ -1848,7 +1919,7 @@ duplicates `contigs`.
 
     | Combination | Why it fails |
     |-------------|--------------|
-    | `--weight` / `--balance` / `--join` with `-t bins/chroms/contigs/genomes/indexes/clusters/members/links/scaffolds/pieces` | Only the pixels table has a value column to weigh or coordinates to join. |
+    | `--weight` / `--balance` / `--join` with `-t bins/chroms/contigs/genomes/indexes/clusters/members/links/scaffolds/pieces/markers` | Only the pixels table has a value column to weigh or coordinates to join. |
     | `--genomes` / `--contigs` / `--filter` with `-t indexes` | The indexes table has no genome or contig dimension. |
     | `-o/--output` with `-t all` | `all` writes one file per table — use `--prefix`. |
     | `--prefix` with any table other than `all` | Single-table dumps go to `-o/--output`. |
@@ -2401,7 +2472,7 @@ metacooler check gut_T0.metacool
 # ✓ dtypes: 16 core columns are stored in usable types
 # ✓ cooler-compat: cooler.Cooler() opens it: 44 chroms (= contigs), 661 bins, 36249 pixels
 # ✓ genome rows: every /genomes row describes the contigs its genome holds
-# ✓ group ids: no link set, /clusters, /dendrograms or /scaffolds names units that changed since it was written
+# ✓ group ids: no link set, /clusters, /dendrograms, /scaffolds or /markers names units that changed since it was written
 # gut_T0.metacool: OK (7 checks passed)
 
 metacooler check --deep gut_T0.metacool        # + a full pixel scan

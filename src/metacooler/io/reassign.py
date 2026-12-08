@@ -99,6 +99,7 @@ from metacooler.io.dendrograms import (
     warn_dropped_dendrograms,
 )
 from metacooler.io.links import carry_links
+from metacooler.io.markers import carry_markers
 from metacooler.io.scaffolds import carry_scaffolds
 from metacooler.io.staging import (
     copy_fresh,
@@ -138,6 +139,7 @@ from metacooler.schema import (
     LABEL_ATTR,
     LAYOUT_CHOICES,
     LINKS_GROUP,
+    MARKERS_GROUP,
     SCAFFOLDS_GROUP,
     ContigOrderStrategy,
     Layout,
@@ -943,6 +945,7 @@ _REGROUP_ROOT_MEMBERS = frozenset(
         DENDROGRAMS_GROUP,
         LINKS_GROUP,
         SCAFFOLDS_GROUP,
+        MARKERS_GROUP,
     }
 )
 _REGROUP_ROOT_ATTRS = frozenset(
@@ -1030,6 +1033,7 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
         dropped += _dendrograms_not_carried(grp)
         dropped += _links_not_carried(grp)
         dropped += _scaffolds_not_carried(grp)
+        dropped += _markers_not_carried(grp)
     return dropped
 
 
@@ -1075,6 +1079,16 @@ def _scaffolds_not_carried(grp: h5py.Group) -> list[str]:
     from metacooler.io.scaffolds import _read_group, _write_group
 
     return _not_rebuilt(grp, SCAFFOLDS_GROUP, _read_group, _write_group)
+
+
+def _markers_not_carried(grp: h5py.Group) -> list[str]:
+    """What a re-grouping would not carry of the map's ``/markers``, which it
+    rebuilds from their attributes and tables
+    (:func:`metacooler.io.markers.carry_markers`), as
+    :func:`_clusters_not_carried` says of the clusters."""
+    from metacooler.io.markers import _read_group, _write_group
+
+    return _not_rebuilt(grp, MARKERS_GROUP, _read_group, _write_group)
 
 
 def _not_rebuilt(grp: h5py.Group, name: str, read, write) -> list[str]:
@@ -1207,7 +1221,8 @@ def _rewrite_regrouped(
     # the clustering rounds name contigs by row: renumber them with the rows.
     # So do the dendrograms, genomes and contigs, when no contig moved: they
     # depend on the assignment. So do the link sets, but those that depend on
-    # the assignment when a contig moved.
+    # the assignment when a contig moved; the scaffolds of the genomes that
+    # keep their contigs; and the marker genes, which are of the contigs alone.
     new_row = pd.Index(contig_order).get_indexer(mc.contigs["name"].astype(str))
     genome_map = pd.Index(genomes["name"].astype(str)).get_indexer(
         mc.genomes["name"].astype(str)
@@ -1229,6 +1244,7 @@ def _rewrite_regrouped(
             weights=stale,
         )
         carry_scaffolds(src, dst, contig_map=new_row, weights=stale)
+        carry_markers(src, dst, contig_map=new_row)
 
 
 def _carried_contig_qc(block: object, old_contigs: pd.DataFrame) -> pd.DataFrame | None:
