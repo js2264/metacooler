@@ -52,6 +52,13 @@ if TYPE_CHECKING:
     from metacooler.io.network import network
     from metacooler.io.reassign import reassign
     from metacooler.io.report import read_report, write_report
+    from metacooler.io.scaffolds import (
+        Scaffolds,
+        drop_scaffolds,
+        export_scaffolds,
+        read_agp,
+        write_scaffolds,
+    )
     from metacooler.io.staging import (
         MapChangedError,
         MapLockedError,
@@ -101,6 +108,12 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     # links between units of a map (sets stored in /links)
     "write_links",
     "drop_links",
+    # the scaffolds of the genomes (stored in /scaffolds)
+    "write_scaffolds",
+    "drop_scaffolds",
+    "export_scaffolds",
+    "read_agp",
+    "Scaffolds",
     "extract",
     "write_fasta",
     "flatten",
@@ -211,6 +224,26 @@ def __getattr__(name: str) -> object:
         from metacooler.io.links import drop_links as _drop_links
 
         return _drop_links
+    if name == "write_scaffolds":
+        from metacooler.io.scaffolds import write_scaffolds as _write_scaffolds
+
+        return _write_scaffolds
+    if name == "drop_scaffolds":
+        from metacooler.io.scaffolds import drop_scaffolds as _drop_scaffolds
+
+        return _drop_scaffolds
+    if name == "export_scaffolds":
+        from metacooler.io.scaffolds import export_scaffolds as _export_scaffolds
+
+        return _export_scaffolds
+    if name == "read_agp":
+        from metacooler.io.scaffolds import read_agp as _read_agp
+
+        return _read_agp
+    if name == "Scaffolds":
+        from metacooler.io.scaffolds import Scaffolds as _Scaffolds
+
+        return _Scaffolds
     if name == "annotate":
         from metacooler.io.annotate import annotate as _annotate
 

@@ -42,7 +42,7 @@ logger = logging.getLogger("metacooler")
 DEPENDS_ATTR = "depends_on"
 
 #: Attribute of a derived column naming the tool that computes it again, for
-#: the warning when an edit drops it: ``metator scaffold``, say.
+#: the warning when an edit drops it: ``checkm lineage_wf``, say.
 TOOL_ATTR = "tool"
 
 #: The attributes of a derived column, which the writers carry with it.
@@ -230,7 +230,7 @@ def check_tool(tool: object) -> str | None:
     if not isinstance(tool, str) or not tool.strip():
         raise ValueError(
             "tool must be a non-empty text naming what computes the columns "
-            f"again, such as 'metator scaffold'; got {tool!r}."
+            f"again, such as 'checkm lineage_wf'; got {tool!r}."
         )
     return tool
 
@@ -452,8 +452,8 @@ def drop_stale_derived(
 ) -> dict[str, list[str]]:
     """Delete, in a map edited in place, all that the edit makes stale, and
     say so: the derived columns (:func:`drop_stale_columns`), then the
-    weights, the dendrograms and the link sets computed from what the edit
-    changed or from a column dropped
+    weights, the dendrograms, the link sets and the scaffolds computed from
+    what the edit changed or from a column dropped
     (:func:`metacooler.io.weights.drop_stale_weights`).
 
     Args:

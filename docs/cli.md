@@ -565,7 +565,7 @@ metacooler collect *.cool \
 
 ## Edit an existing map { #edit }
 
-Five commands change a map that already exists, each a different part of it,
+Six commands change a map that already exists, each a different part of it,
 and none re-bins a single contact.
 
 | Command | What it changes | Cost |
@@ -574,17 +574,19 @@ and none re-bins a single contact.
 | [`annotate`](#annotate) | The metadata columns of `/genomes` and `/contigs` — completeness, taxonomy, coverage, … — and the columns a tool computes from the map, declared [derived](format.md#derived-columns); never the assignment or the columns metacooler computes from it. | Seconds, plus a copy of the file in place. |
 | [`normalize`](#normalize) | A weight column of `/bins` — ICE (by default genome by genome), NormCC or HiCzin — and never a pixel. Any other tool's normalization is stored the same way, from Python. | One pass over the pixels (tens for `ice`), plus a copy of the file and its full validation. |
 | [`dendrogram`](#dendrogram) | The `/dendrograms` group: hierarchical clusterings of the genomes and of each genome's contigs, from their contacts. | One pass over the pixels, plus a copy of the file. |
+| [`scaffolds`](#scaffolds) | The `/scaffolds` group: the scaffolds of the genomes, as pieces of their contigs, from an AGP file. | A copy of the file. |
 | [`metadata`](#metadata) | The free-form `metadata` attribute: sample, enzyme, sequencing run, … | A copy of the file. |
 
 `reassign` and `annotate` write either an edited copy (`-o`) or the map itself
-(`--inplace`); `normalize`, `dendrogram`, `metadata` and `qc --store` always
-edit the map itself, as `cooler balance` does.
+(`--inplace`); `normalize`, `dendrogram`, `scaffolds add|drop`, `metadata` and
+`qc --store` always edit the map itself, as `cooler balance` does.
 
 An edit of the map itself — `reassign --inplace`, `annotate --inplace`,
-`normalize`, `dendrogram`, `metadata add|remove|load`, `qc --store`, the
-collection commands `cp`, `mv` and `rm` and, from Python, `store_weights`,
-`write_clusters`, `drop_clusters`, `write_dendrograms`, `drop_dendrograms`,
-`write_links`, `drop_links` and the entry functions — never writes the map: under the map's
+`normalize`, `dendrogram`, `scaffolds add|drop`, `metadata add|remove|load`,
+`qc --store`, the collection commands `cp`, `mv` and `rm` and, from Python,
+`store_weights`, `write_clusters`, `drop_clusters`, `write_dendrograms`,
+`drop_dendrograms`, `write_links`, `drop_links`, `write_scaffolds`,
+`drop_scaffolds` and the entry functions — never writes the map: under the map's
 lock, taken before it reads the map, it writes a **staged copy** in a private
 directory beside it, validates it in full, and renames it over the map. So the
 map is whole whatever stops the edit — an error, Ctrl-C, a failed validation.
@@ -663,7 +665,8 @@ with metacooler.staged_edit("sample.metacool") as staged:
 
 - Every writer — `annotate(inplace=True)`, `reassign(inplace=True)`,
   `store_weights`, `write_clusters`, `drop_clusters`, `write_dendrograms`,
-  `drop_dendrograms`, `write_links`, `drop_links`, `contact_qc(store=True)`,
+  `drop_dendrograms`, `write_links`, `drop_links`, `write_scaffolds`,
+  `drop_scaffolds`, `contact_qc(store=True)`,
   the `normalize_*` functions, the entry functions — given the staged map by
   the session's thread writes it directly: no copy, no validation, no lock of
   its own. Another thread is refused it, and so is any other process, a
@@ -952,7 +955,7 @@ metacooler annotate METACOOL_PATH [--genomes T] [--contigs T] [OPTIONS] (-o OUT 
 | `--missing` | `keep` | For a replaced column, what the rows the table does not list get. `keep`: their current value, so a short table is a patch. `na`: an empty value, so the table is authoritative. |
 | `--unmatched` | `warn` | What to do with the rows of a table that name no genome or contig of the map. `warn`: ignore them with a warning. `ignore`: ignore them silently (logged at debug level). `error`: refuse the tables before anything is written. A table that matches nothing at all is refused whatever this says. |
 | `--depends-on` | — | Declare the columns the tables give **derived**: computed from these (comma-separated or repeated), so that an edit that changes one drops them rather than leave values that no longer hold — `pixels` (the contacts), `genome_id` (the contig-to-genome assignment), or another column of the map, as `contigs.<name>` / `genomes.<name>`: neither one the tables give nor one metacooler computes. See [Derived columns](#annotate-derived). |
-| `--tool` | — | With `--depends-on`: the tool that computes the columns again, which the warning of an edit that drops them names — e.g. `"metator scaffold"`. |
+| `--tool` | — | With `--depends-on`: the tool that computes the columns again, which the warning of an edit that drops them names — e.g. `"checkm lineage_wf"`. |
 | `-o, --output` | — | Write an annotated copy here. Required unless `--inplace`. |
 | `--inplace` | off | Edit `METACOOL_PATH` itself. |
 | `-f, --force` | off | Overwrite the output if it already exists (only once the new file validates). An input is never overwritten. |
@@ -1031,9 +1034,9 @@ drops; the edits that only move rows (`binnify`, `zoomify`, a `reassign` that
 moves no contig) keep them.
 
 ```bash
-# Scaffolds found from the contacts within each MAG
-metacooler annotate gut_T0.metacool --inplace --contigs scaffolds.tsv \
-    --depends-on genome_id,pixels --tool "metator scaffold"
+# The completeness of each MAG, estimated from its contigs
+metacooler annotate gut_T0.metacool --inplace --genomes checkm.tsv \
+    --genomes-format "Bin Id" --depends-on genome_id --tool "checkm lineage_wf"
 
 # A column computed from another one: dropped when gc is replaced
 metacooler annotate gut_T0.metacool --inplace --contigs gc_norm.tsv \
@@ -1310,6 +1313,70 @@ with), and an edit that changes it drops them, with a warning. A `reassign`
 that moves no contig keeps them, renumbered; `binnify` and `zoomify` keep
 them unless they were balanced (no weight is carried); `merge` and
 `binnify --level genome` drop them. See [the format](format.md#dendrograms).
+
+### `scaffolds` { #scaffolds }
+
+Store, remove or export the scaffolds of the map's genomes, kept in its
+[`/scaffolds` group](format.md#scaffolds): each scaffold orders and orients
+pieces of the contigs of one genome, with the gaps between them, as an AGP
+file lays them out. **API:** `metacooler.write_scaffolds`,
+`metacooler.drop_scaffolds`, `metacooler.export_scaffolds` and
+`metacooler.read_agp` (`metacooler.io.scaffolds`); the scaffolds are read back
+with `MetaCooler.scaffolds`, a `metacooler.Scaffolds`, and printed by
+[`dump -t scaffolds` and `-t pieces`](#dump).
+
+```console
+metacooler scaffolds add    METACOOL_PATH --agp FILE [OPTIONS]
+metacooler scaffolds drop   METACOOL_PATH [OPTIONS]
+metacooler scaffolds export METACOOL_PATH [--agp FILE] [--fasta ASSEMBLY -o FILE] [OPTIONS]
+```
+
+A scaffolder stores the scaffolds it finds from Python, with
+`metacooler.write_scaffolds(MAP, PIECES, circular=..., genomes=...)`, as
+metaTOR's `scaffold` stores those it finds from the contacts within each MAG.
+`scaffolds add` stores those of an AGP file (2.1, 2.0 or 1.1): each object a
+scaffold, each sequence component a piece of a contig of the map — of one
+genome per scaffold, and a contig may be cut into pieces of several —, each
+gap line the gap before the next piece. Either replaces the map's scaffolds,
+if any. `scaffolds drop` removes them, even those that no longer match the
+map (whose genomes or contigs an earlier metacooler moved), which keep it from
+validating. `scaffolds export` writes them as AGP 2.1 — a gap of type
+`scaffold`, linked, its evidence `proximity_ligation` for scaffolds found from
+the contacts —, or writes their sequences as FASTA from the assembly the map
+was made from, or both.
+
+```bash
+metacooler scaffolds add gut_T0.metacool --agp mag_12.agp \
+    --circular mag_12_s1 --depends-on pixels --tool yahs
+metacooler scaffolds export gut_T0.metacool --agp gut_T0.agp
+metacooler scaffolds export gut_T0.metacool --fasta assembly.fa.gz \
+    -o mag_12.scaffolds.fa --genomes MAG_12
+metacooler scaffolds drop gut_T0.metacool
+```
+
+| Option | Subcommands | Description |
+|--------|-------------|-------------|
+| `--agp FILE` | `add` | The AGP file of the scaffolds; *required*. |
+| `--circular NAME` | `add` | The scaffolds that close on themselves (comma-separated or repeated), which AGP does not say. |
+| `--depends-on ENTRY` | `add` | What else than the contigs of their genomes the scaffolds were found from (comma-separated or repeated), so that an edit that changes it drops them: `pixels` (the contacts), `bins.<name>` (a weight the contacts were balanced with) or `contigs.<name>` (a column of the map). |
+| `--tool TEXT` | `add` | The tool that found the scaffolds, which the warning of an edit that drops them names. |
+| `--agp FILE` | `export` | Write the scaffolds to this AGP 2.1 file. |
+| `--fasta ASSEMBLY` | `export` | The assembly the map was made from — FASTA, plain or gzip-compressed, or a pipe (`<(zcat ...)`) — to write the scaffolds' sequences from, to `-o`. Every contig of a scaffold must be in it, with the map's length. |
+| `-o, --output FILE` | `export` | With `--fasta`: the FASTA file to write, one record per scaffold, its pieces reverse-complemented where they are, its gaps as `N`, wrapped at 80 columns, `[topology=circular]` after the name of a circular one. |
+| `--genomes NAME` | `export` | Write the scaffolds of these genomes alone (comma-separated or repeated). Default: every scaffold. |
+| `--temp-dir DIR` | `export` | Directory for the plain copy of a gzip-compressed or piped assembly (default: the system temporary directory). |
+| `-f, --force` | `export` | Overwrite the AGP and FASTA files. |
+| `-v, --verbose` / `-q, --quiet` | all | Debug logging / warnings and errors only. |
+
+The scaffolds are derived data, of each genome alone: they record what they
+were found from (`depends_on`: the assignment, always, and `--depends-on`),
+and an edit that changes it drops them, with a warning naming `--tool`.
+[`reassign`](#reassign) keeps the scaffolds of each genome that keeps its
+contigs — renamed, renumbered — and drops those of a genome that loses or
+gains one; `annotate`, `normalize` and `merge` drop them all when they change
+a column, a weight or the contacts they were found from; `binnify` by contig
+and `zoomify` keep them, unless they were balanced (no weight is carried);
+`binnify --level genome` drops them. See [the format](format.md#scaffolds).
 
 ### `metadata` { #metadata }
 
@@ -1736,7 +1803,7 @@ metacooler dump METACOOL_PATH -t TABLE [OPTIONS]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `-t, --table` | `pixels` | `bins`, `chroms`, `contigs`, `genomes`, `pixels`, `indexes`, `clusters`, `members`, `links`, or `all`. |
+| `-t, --table` | `pixels` | `bins`, `chroms`, `contigs`, `genomes`, `pixels`, `indexes`, `clusters`, `members`, `links`, `scaffolds`, `pieces`, or `all`. |
 | `--genomes` | — | Filter rows to the named genome(s). |
 | `--contigs` | — | Filter rows to the named contig(s). |
 | `--filter` | — | Filter rows by property, e.g. `--filter "contigs.length >= 10kb"`. Repeatable; narrows `--genomes`/`--contigs`. See [Filtering with `--filter`](#filter). |
@@ -1769,14 +1836,22 @@ link: `set`, the name of its set, `source` and `target`, the names of the two
 units it joins (genomes, contigs or clusters, as the set's ends say), then the
 set's own columns, empty in the rows of a set that lacks one; a contig
 selection keeps the links with an end that holds a selected contig (a genome
-or a cluster it is in, or the contig itself). A
+or a cluster it is in, or the contig itself). `-t scaffolds` and `-t pieces`
+dump the [scaffolds](format.md#scaffolds) of a map that has them: one row per
+scaffold (`scaffold`, `genome`, `length` — its pieces and its gaps —,
+`n_pieces`, `circular`), and one row per piece of a contig, in order along
+each scaffold (`scaffold`, `contig`, `start` and `end` on the contig, from 0,
+the end excluded, `orientation` — `1`, `-1` reverse-complemented, `0`
+unknown —, and `gap`, the `N` before the piece); a contig selection keeps the
+scaffolds that hold a piece of a selected contig, or those pieces. A
 `/contigs` or `/genomes` column called `contig` or `genome` that a map written
 before those names were reserved still holds is printed as `user_contig` /
 `user_genome`, filtered under that name too, and dropped or replaced by it with
 [`annotate`](#annotate) (where it is then stored under it). `-t all` writes `<prefix>.genomes.tsv`,
 `.contigs.tsv`, `.bins.tsv`, `.pixels.tsv`, and `.indexes.tsv`, and
-`.clusters.tsv` and `.members.tsv` for a map with clustering rounds, and
-`.links.tsv` for a map with link sets; `chroms` is omitted because it
+`.clusters.tsv` and `.members.tsv` for a map with clustering rounds,
+`.links.tsv` for a map with link sets, and `.scaffolds.tsv` and
+`.pieces.tsv` for a map with scaffolds; `chroms` is omitted because it
 duplicates `contigs`.
 
 !!! note "Incompatible combinations are now errors"
@@ -1786,7 +1861,7 @@ duplicates `contigs`.
 
     | Combination | Why it fails |
     |-------------|--------------|
-    | `--weight` / `--balance` / `--join` with `-t bins/chroms/contigs/genomes/indexes/clusters/members/links` | Only the pixels table has a value column to weigh or coordinates to join. |
+    | `--weight` / `--balance` / `--join` with `-t bins/chroms/contigs/genomes/indexes/clusters/members/links/scaffolds/pieces` | Only the pixels table has a value column to weigh or coordinates to join. |
     | `--genomes` / `--contigs` / `--filter` with `-t indexes` | The indexes table has no genome or contig dimension. |
     | `-o/--output` with `-t all` | `all` writes one file per table — use `--prefix`. |
     | `--prefix` with any table other than `all` | Single-table dumps go to `-o/--output`. |

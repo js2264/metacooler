@@ -136,7 +136,7 @@ if TYPE_CHECKING:
     metavar="TEXT",
     help=(
         "The tool that computes the declared columns again, such as "
-        "'metator scaffold': the warning names it when an edit drops them. "
+        "'checkm lineage_wf': the warning names it when an edit drops them. "
         "Only with [cyan]--depends-on[/cyan]."
     ),
 )

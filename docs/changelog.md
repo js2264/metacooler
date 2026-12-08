@@ -39,7 +39,7 @@ may break the interface, a patch release never does.
   (`annotate(depends_on=..., tool=...)`) declares the columns its tables give
   derived: computed from the contacts (`pixels`), from the contig-to-genome
   assignment (`genome_id`), or from another column (`contigs.<name>`,
-  `genomes.<name>`) — the scaffolds metaTOR finds within each MAG, say.
+  `genomes.<name>`) — the completeness CheckM estimates for each MAG, say.
   `reassign` drops those computed from the assignment once a contig changes
   genome (and, with a `--genomes` table or a `--round`, the derived columns
   of `/genomes`), `merge` those computed from the contacts, and `annotate`
@@ -50,6 +50,34 @@ may break the interface, a patch release never does.
   `MetaCooler.derived_columns` reads the declarations back, and
   `metacooler check` checks them. A column without one is metadata, as
   before. See [the format](format.md#derived-columns).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Scaffolds: the scaffolds of a map's genomes, stored in the map.** A tool
+  that scaffolds the genomes of a map — metaTOR's `scaffold`, which orders
+  and orients the contigs of each MAG from their contacts — stores them with
+  `metacooler.write_scaffolds(MAP, PIECES, circular=..., genomes=...)`, in a
+  new optional group, `/scaffolds`: the scaffolds of each genome, circular
+  or not, the pieces of its contigs each joins, in order and oriented, with
+  the gaps between them, as an AGP file lays them out, and the tool's own
+  table of the genomes (a status, a reason a genome was skipped). `metacooler
+  scaffolds add MAP --agp FILE` stores those of an AGP file
+  (`metacooler.read_agp`), `metacooler scaffolds export` writes them as AGP,
+  or as FASTA from the assembly (`metacooler.export_scaffolds`), and
+  `metacooler scaffolds drop` (`metacooler.drop_scaffolds`) removes them.
+  `MetaCooler.scaffolds` reads them back, with each scaffold's length, each
+  contig's rank along the scaffolds of its genome — the order to draw its
+  contigs in — and each genome's number of scaffolds, their length, N50,
+  largest and circular ones; `metacooler dump -t scaffolds` and `-t pieces`
+  print them (and `-t all` writes `<prefix>.scaffolds.tsv` and
+  `<prefix>.pieces.tsv`). The group records what the scaffolds were found
+  from, and every command that edits a map keeps it true: `reassign` keeps
+  the scaffolds of each genome that keeps its contigs, renumbered, and drops,
+  with a warning naming the tool that found them, those of a genome that
+  loses or gains a contig; `annotate`, `normalize`, `store_weights` and
+  `merge` drop them only when they change what they were found from;
+  `binnify --level contig` and `zoomify` carry them. Scaffolds whose genomes
+  or contigs an earlier metacooler moved fail `metacooler check` instead of
+  naming other contigs. A map without the group is read and written as
+  before. See [the format](format.md#scaffolds).
   ([#46](https://github.com/js2264/metacooler/pull/46))
 
 ## [0.6.0] - 2026-12-06

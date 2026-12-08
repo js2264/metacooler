@@ -18,6 +18,7 @@ are re-exported at the top level, so `metacooler.from_pairs(...)` and
 | `dump_table` | `metacooler.io.dump` |
 | `write_dendrograms`, `drop_dendrograms` | `metacooler.io.dendrograms` |
 | `write_links`, `drop_links` | `metacooler.io.links` |
+| `write_scaffolds`, `drop_scaffolds`, `export_scaffolds`, `read_agp` | `metacooler.io.scaffolds` |
 | `create_mmetacool`, `add_entry`, `remove_entry`, `copy_entry`, `copy_entry_cross_file`, `move_entry`, `list_entries` | `metacooler.io.mmetacool` |
 | `is_metacooler`, `is_mmetacooler`, `validate`, `validate_mmetacooler` | `metacooler.schema` |
 | `parse_uri` | `metacooler.uri` |
@@ -33,8 +34,8 @@ Note that `network` and `dump_table` name their output parameter `out`, not
 `annotate(inplace=True)`, `reassign(inplace=True)`, `store_weights`,
 `write_clusters`, `drop_clusters`, `contact_qc(store=True)`, the
 `normalize_*` functions, `write_dendrograms`, `drop_dendrograms`,
-`compute_dendrograms` (unless `store=False`), `write_links`, `drop_links` and
-the entry functions edit a
+`compute_dendrograms` (unless `store=False`), `write_links`, `drop_links`,
+`write_scaffolds`, `drop_scaffolds` and the entry functions edit a
 file through a staged
 copy, under its lock taken before their first read, and replace it once the
 copy validates (see [In-place writes](../format.md#in-place-writes)). A caller
@@ -249,10 +250,57 @@ metacooler.write_links(
 metacooler.MetaCooler("sample.metacool").links("mge_hosts")
 ```
 
+::: metacooler.io.scaffolds
+    options:
+      toc_label: "Scaffolds"
+      heading: "Scaffolds"
+      members:
+        - write_scaffolds
+        - drop_scaffolds
+        - export_scaffolds
+        - read_agp
+        - Scaffolds
+
+`write_scaffolds`, `drop_scaffolds`, `export_scaffolds`, `read_agp` and
+`Scaffolds` are re-exported at the top level: the way a tool stores the
+scaffolds it finds of a map's genomes — the pieces of their contigs, in order
+and oriented, with the gaps between them —, read back with
+`MetaCooler.scaffolds` (see [the format](../format.md#scaffolds)):
+
+```python
+import pandas as pd
+
+import metacooler
+
+pieces = pd.DataFrame(
+    {
+        "scaffold": ["MAG_3_s1", "MAG_3_s1", "MAG_3_s2"],
+        "contig": ["c12", "c40", "c7"],  # contigs of MAG_3
+        "orientation": [1, -1, 1],  # c40 reverse-complemented
+        "gap": [0, 100, 0],  # 100 N between c12 and c40
+    }
+)
+metacooler.write_scaffolds(
+    "sample.metacool",
+    pieces,
+    circular=["MAG_3_s2"],
+    depends_on="pixels",
+    parameters={"tool": "my-tool scaffold", "version": "1.0"},
+)
+scaffolds = metacooler.MetaCooler("sample.metacool").scaffolds
+scaffolds.genomes  # genome, n_scaffolds, length, n50, largest, n_circular
+scaffolds.contigs  # contig, genome, scaffold, rank, orientation
+metacooler.export_scaffolds("sample.metacool", agp="sample.agp")
+```
+
+A piece is a whole contig unless `start` and `end` (from 0, the end excluded)
+cut it; `metacooler.read_agp(path)` reads the pieces of an AGP file in this
+form.
+
 ## Derived columns { #derived-columns }
 
 A tool that stores in `/genomes` or `/contigs` what it computes from the map
-itself — the scaffolds of each MAG, found from the contacts between its
+itself — the completeness of each MAG, which CheckM estimates from its
 contigs — declares those columns derived when it writes them with `annotate`:
 what they were computed from, and the tool that computes them again. An edit
 that changes one of those drops them, with a warning naming the tool, rather
@@ -264,13 +312,13 @@ import metacooler
 
 metacooler.annotate(
     "sample.metacool",
-    contigs_table="scaffolds.tsv",
+    genomes_table="checkm.tsv",
     inplace=True,
-    depends_on=["genome_id", "pixels"],
-    tool="my-tool scaffold",
+    depends_on=["genome_id"],
+    tool="checkm lineage_wf",
 )
 metacooler.MetaCooler("sample.metacool").derived_columns
-# {'contigs/scaffold': {'table': 'contigs', 'column': 'scaffold',
-#                       'depends_on': ['genome_id', 'pixels'],
-#                       'tool': 'my-tool scaffold'}}
+# {'genomes/completeness': {'table': 'genomes', 'column': 'completeness',
+#                           'depends_on': ['genome_id'],
+#                           'tool': 'checkm lineage_wf'}}
 ```

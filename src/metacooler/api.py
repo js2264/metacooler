@@ -28,6 +28,7 @@ from metacooler.schema import (
     LINK_TABLE_COLUMNS,
     LINKS_GROUP,
     NO_GENOME,
+    SCAFFOLDS_GROUP,
     MetaCoolerFormatError,
     _decode_table_group,
     _decode_text,
@@ -47,6 +48,7 @@ if TYPE_CHECKING:
     from typing import Literal
 
     from metacooler.dendrogram import Dendrogram
+    from metacooler.io.scaffolds import Scaffolds
 
 T = TypeVar("T")
 
@@ -1101,6 +1103,48 @@ class MetaCooler:
             }
         )
         return pd.concat([out, table.drop(columns=list(LINK_TABLE_COLUMNS))], axis=1)
+
+    # ------------------------------------------------------------------
+    # Scaffolds (see docs/format.md#scaffolds)
+    # ------------------------------------------------------------------
+
+    @property
+    def scaffolds(self) -> Scaffolds | None:
+        """The scaffolds of the map's genomes, or ``None`` without them.
+
+        A tool that scaffolds the genomes (metaTOR's ``scaffold``) stores them
+        with :func:`metacooler.write_scaffolds`; ``metacooler scaffolds add``
+        stores those of an AGP file. A :class:`~metacooler.Scaffolds`: the
+        scaffolds (``sequences``), the pieces of contigs they are made of, in
+        order (``pieces``), the place of each contig in them (``contigs``, its
+        ``rank`` the order to draw a genome's contigs in), a summary of each
+        genome with the tool's own columns (``genomes``), and what they were
+        found from (``depends_on``) and how (``parameters``). Read once and
+        kept, and checked on every read as :attr:`genomes` is.
+
+        Raises:
+            MetaCoolerFormatError: If the genomes or the contigs changed since
+                the scaffolds were written (their digests are not the map's):
+                a writer that knows nothing of scaffolds kept them as they
+                were, while it moved them. ``metacooler.drop_scaffolds``
+                removes them.
+        """
+        kept = self._scaffolds
+        return None if kept is None else copy.deepcopy(kept)
+
+    @_cached
+    def _scaffolds(self) -> Scaffolds | None:
+        from metacooler.io.scaffolds import read_scaffolds
+
+        with self.open() as grp:
+            if SCAFFOLDS_GROUP not in grp:
+                return None
+            return read_scaffolds(
+                grp,
+                self.uri,
+                genome_names=self.genomes["name"].to_numpy(dtype=object),
+                contig_names=self._contig_name_strings,
+            )
 
     def _link_end_names(self, end: str) -> np.ndarray:
         """The names of the units an end of a link set numbers, by id, as

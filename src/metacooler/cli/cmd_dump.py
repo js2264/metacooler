@@ -47,6 +47,8 @@ def _given(ctx, name: str) -> bool:
             "clusters",
             "members",
             "links",
+            "scaffolds",
+            "pieces",
             "all",
         ]
     ),
@@ -55,8 +57,10 @@ def _given(ctx, name: str) -> bool:
     help=(
         "Which table to dump ('chroms', 'bins', 'contigs', 'genomes', 'pixels', "
         "'indexes'), or the clustering rounds: 'clusters', one row per cluster, "
-        "and 'members', one row per contig of a cluster; or 'links', one row "
-        "per link of a link set. Use 'all' to dump every table."
+        "and 'members', one row per contig of a cluster; 'links', one row "
+        "per link of a link set; or the scaffolds of the genomes: 'scaffolds', "
+        "one row per scaffold, and 'pieces', one row per piece of a contig in "
+        "one. Use 'all' to dump every table."
     ),
 )
 @click.option(
@@ -232,6 +236,8 @@ def dump(
                 "clusters",
                 "members",
                 "links",
+                "scaffolds",
+                "pieces",
                 "all",
             ],
             table,

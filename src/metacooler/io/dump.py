@@ -25,6 +25,7 @@ from metacooler.schema import (
     LINK_END_CONTIGS,
     LINK_END_GENOMES,
     LINK_TABLE_COLUMNS,
+    SCAFFOLDS_GROUP,
     link_end_round,
 )
 
@@ -144,6 +145,31 @@ def _links_view(mc: MetaCooler, contig_ids: set[int] | None) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
+def _scaffolds_view(
+    mc: MetaCooler, table: str, contig_ids: set[int] | None
+) -> pd.DataFrame:
+    """The scaffolds of the map, one row per scaffold (*table* ``scaffolds``)
+    or per piece (``pieces``): for a selection of contigs, the scaffolds that
+    hold one, or the pieces of one. Empty, with its header, without
+    scaffolds."""
+    from metacooler.io.scaffolds import PIECE_COLUMNS, SCAFFOLD_DUMP_COLUMNS
+
+    scaffolds = mc.scaffolds
+    if scaffolds is None:
+        columns = SCAFFOLD_DUMP_COLUMNS if table == "scaffolds" else PIECE_COLUMNS
+        return pd.DataFrame(columns=list(columns))
+    pieces = scaffolds.pieces
+    sequences = scaffolds.sequences.rename(columns={"name": "scaffold"})
+    if contig_ids is not None:
+        selected = mc._contig_names(np.array(sorted(contig_ids), dtype=np.int64))
+        held = pieces["contig"].isin(set(selected)).to_numpy(dtype=bool)
+        if table == "pieces":
+            return pieces[held].reset_index(drop=True)
+        kept = sequences["scaffold"].isin(set(pieces["scaffold"][held]))
+        return sequences[kept.to_numpy(dtype=bool)].reset_index(drop=True)
+    return pieces if table == "pieces" else sequences
+
+
 def _nullable(df: pd.DataFrame) -> pd.DataFrame:
     """*df*, its integer and boolean columns as pandas' nullable types, which
     hold a missing value as one (NumPy's make it a float, or an object)."""
@@ -170,6 +196,8 @@ def dump_table(
         "clusters",
         "members",
         "links",
+        "scaffolds",
+        "pieces",
         "all",
     ],
     genomes: list[str] | None = None,
@@ -196,6 +224,12 @@ def dump_table(
             units it joins, then the set's own columns; a genome, contig or
             filter selection keeps the links with an end that holds a
             selected contig (its genome, the contig, or a cluster).
+            ``"scaffolds"`` dumps the scaffolds of the genomes
+            (``/scaffolds``), one row per scaffold: ``scaffold``, ``genome``,
+            ``length``, ``n_pieces`` and ``circular``; ``"pieces"`` one row
+            per piece of a contig, scaffold by scaffold, in order along each
+            (see :attr:`metacooler.Scaffolds.pieces`). A selection keeps the
+            scaffolds that hold a selected contig, and the pieces of one.
         genomes: Multiple genome filter.
         contigs: Multiple contig filter.
         filters: ``--filter`` expressions (see :mod:`metacooler.filters`), e.g.
@@ -251,6 +285,9 @@ def dump_table(
             tables += ("clusters", "members")
         if mc.link_sets:
             tables += ("links",)
+        with mc.open() as grp:
+            if SCAFFOLDS_GROUP in grp:
+                tables += ("scaffolds", "pieces")
         # Guard every destination up front so a clash on the last table does
         # not leave the first four already overwritten.
         for tbl in tables:
@@ -330,6 +367,8 @@ def dump_table(
                 df = df.rename(columns=CLUSTER_DUMP_KEYS)
     elif table == "links":
         df = _links_view(mc, selected_contig_ids)
+    elif table in ("scaffolds", "pieces"):
+        df = _scaffolds_view(mc, table, selected_contig_ids)
     elif table == "pixels":
         weights = read_weights(mc, balance) if balance is not None else None
         # Pre-compute filter parameters that are independent of chunk

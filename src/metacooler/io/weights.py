@@ -292,10 +292,13 @@ def drop_stale_weights(
 ) -> list[str]:
     """Delete the weight columns an edit invalidates, and say so.
 
-    The map's dendrograms and link sets go too when they depend on what the
-    edit changes, or on a weight it drops
+    The map's dendrograms, link sets and scaffolds go too when they depend on
+    what the edit changes, or on a weight it drops
     (:func:`metacooler.io.dendrograms.drop_stale_dendrograms`,
-    :func:`metacooler.io.links.drop_stale_links`).
+    :func:`metacooler.io.links.drop_stale_links`,
+    :func:`metacooler.io.scaffolds.drop_stale_scaffolds`): but the scaffolds
+    of a genome whose contigs an edit of the assignment leaves alone, which
+    the writer carries (:func:`metacooler.io.scaffolds.carry_scaffolds`).
 
     Args:
         bins: The ``/bins`` group of the map being edited, open for writing.
@@ -308,6 +311,7 @@ def drop_stale_weights(
     """
     from metacooler.io.dendrograms import drop_stale_dendrograms
     from metacooler.io.links import drop_stale_links
+    from metacooler.io.scaffolds import drop_stale_scaffolds
 
     stale = stale_weights(bins, assignment=assignment, contig_columns=contig_columns)
     for name in stale:
@@ -325,6 +329,7 @@ def drop_stale_weights(
         contig_columns=contig_columns,
         weights=stale,
     )
+    drop_stale_scaffolds(bins.parent, contig_columns=contig_columns, weights=stale)
     return stale
 
 
@@ -514,13 +519,15 @@ def _store_column(
         raise
     if name in bins:
         # Dendrograms balanced with the weight replaced no longer are, nor
-        # links found from it.
+        # links or scaffolds found from it.
         from metacooler.io.dendrograms import drop_stale_dendrograms
         from metacooler.io.links import drop_stale_links
+        from metacooler.io.scaffolds import drop_stale_scaffolds
 
         del bins[name]
         drop_stale_dendrograms(grp, weights=[name])
         drop_stale_links(grp, weights=[name])
+        drop_stale_scaffolds(grp, weights=[name])
     bins.move(scratch, name)
     if commands:
         metadata = read_metadata(grp)

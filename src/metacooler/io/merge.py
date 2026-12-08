@@ -28,6 +28,7 @@ from metacooler.io._utils import (
 from metacooler.io.clusters import clusters_digest, copy_clusters
 from metacooler.io.columns import drop_stale_columns
 from metacooler.io.links import carry_links, contact_free_sets, links_digest
+from metacooler.io.scaffolds import carry_scaffolds, scaffolds_digest
 from metacooler.io.staging import (
     MapChangedError,
     check_inputs_unchanged,
@@ -782,6 +783,7 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         dendrograms_first = DENDROGRAMS_GROUP in f0
         weights_first = weight_columns(f0["bins"])
         links_first = links_digest(f0, contact_free_sets(f0, weights_first))
+        scaffolds_first = scaffolds_digest(f0, weights_first)
         # ``contig-ordering`` may be absent or explicitly null; normalise both
         # sides of the comparison so a missing attribute does not later become
         # ``f.attrs[...] = None``, which h5py rejects with a raw TypeError.
@@ -849,6 +851,14 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
             if links_digest(f, contact_free_sets(f, weights)) != links_first:
                 logger.warning(
                     "%s has other link sets than %s that were not found from its "
+                    "contacts (or none): the merged map keeps those of %s.",
+                    inp,
+                    first,
+                    first,
+                )
+            if scaffolds_digest(f, weights) != scaffolds_first:
+                logger.warning(
+                    "%s has other scaffolds than %s that were not found from its "
                     "contacts (or none): the merged map keeps those of %s.",
                     inp,
                     first,
@@ -937,6 +947,14 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         # Its link sets too, but those found from its contacts, or a weight,
         # or a column dropped.
         carry_links(
+            fsrc,
+            fdst,
+            pixels=True,
+            contig_columns=dropped["contigs"],
+            weights=weight_columns(fsrc["bins"]),
+        )
+        # And its scaffolds, on the same terms.
+        carry_scaffolds(
             fsrc,
             fdst,
             pixels=True,

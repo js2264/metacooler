@@ -43,6 +43,7 @@ file.metacool  (HDF5)
 ├── /clusters   ← optional: the clustering rounds that led to /genomes
 ├── /dendrograms ← optional: hierarchical clusterings of the genomes and of each genome's contigs
 ├── /links      ← optional: sets of links between genomes, contigs and clusters
+├── /scaffolds  ← optional: the scaffolds of the genomes, as pieces of their contigs
 └── /chroms     → soft link to /contigs               ← cooler compat
 ```
 
@@ -91,16 +92,17 @@ and stored in the `contig-ordering` attribute.
 Most extra columns of `/genomes` and `/contigs` are metadata that a user
 brings — a completeness, a taxonomy, a coverage — which no edit of the map
 makes wrong. A tool may also store there what it computes from the map
-itself: [metaTOR](https://github.com/koszullab/metaTOR)'s `scaffold` stores
-the scaffold of each contig and the scaffolds of each MAG, which it finds from
-the contacts between the MAG's contigs. Such a column holds only as long as
-what it was computed from, and its HDF5 attributes say what that is: it is
-**derived**.
+itself: the completeness and the contamination CheckM finds of each MAG hold
+of the contigs it was given, and no longer once a contig changes genome. Such
+a column holds only as long as what it was computed from, and its HDF5
+attributes say what that is: it is **derived**. (What a tool finds of a
+genome's contigs one by one -- their order and orientation along its
+scaffolds -- has a group of its own, [`/scaffolds`](#scaffolds).)
 
 | Attribute | Description |
 |-----------|-------------|
 | `depends_on` | What the column was computed from, a non-empty list of text: `pixels`, the contacts; `genome_id`, the contig-to-genome assignment; `contigs/<column>` or `genomes/<column>`, another extra column of the two tables. |
-| `tool` | Optional: the tool that computes the column again, such as `metator scaffold`, which a writer that drops the column names in its warning. |
+| `tool` | Optional: the tool that computes the column again, such as `checkm lineage_wf`, which a writer that drops the column names in its warning. |
 
 A column without `depends_on` is metadata. A tool declares the columns it
 writes derived with `metacooler.annotate(..., depends_on=..., tool=...)`
@@ -115,8 +117,8 @@ A derived column is derived data, as a weight is: a writer that changes what
 it was computed from drops it, with a warning naming its tool, and a writer
 that only moves the rows carries it, its attributes with it. A column is
 dropped whole, never value by value, and what was computed from it goes with
-it: a derived column that names it, and a weight, a link set or a dendrogram
-computed from a `/contigs` column dropped.
+it: a derived column that names it, and a weight, a link set, a dendrogram
+or the scaffolds computed from a `/contigs` column dropped.
 
 | Writer | Drops the derived columns computed from |
 |--------|-----------------------------------------|
@@ -128,9 +130,10 @@ Every other writer of a map keeps them as they are: a `reassign` that moves no
 contig (renumbering the rows, as it renumbers the genomes), `binnify` by
 contig and every level of `zoomify` (a re-binning keeps every contact between
 two contigs), `binnify --level genome` those of `/genomes` (its contigs are the
-genomes), `normalize`, `dendrogram`, `qc --store`, `metadata`, the `.mmetacool`
-entries (`stack`, `cp`, `mv`) and, from Python, `store_weights`,
-`write_clusters` and `write_links`. `create` and `collect` declare none, and
+genomes), `normalize`, `dendrogram`, `qc --store`, `metadata`, `scaffolds`,
+the `.mmetacool` entries (`stack`, `cp`, `mv`) and, from Python,
+`store_weights`, `write_clusters` and `write_links`. `create` and `collect`
+declare none, and
 `extract`, `aggregate` and `flatten` write plain cooler files. metacooler
 0.6.0 and earlier know nothing of these attributes: their edits keep a derived
 column whether or not it still holds, and some lose its attributes, leaving it
@@ -501,6 +504,112 @@ that keeps the map's other groups, whether or not it still holds: a set
 whose units such an edit moved fails `validate()` (its digests), and
 `MetaCooler.links` refuses it, naming `drop_links`; their `reassign`, when it
 re-groups the contigs, drops the group, naming it.
+
+### `/scaffolds` group { #scaffolds }
+
+Optional. The scaffolds of the map's genomes: each orders and orients pieces
+of the contigs of one genome, with the gaps between them, as an
+[AGP](https://www.ncbi.nlm.nih.gov/genbank/genome_agp_specification/) file
+lays out the objects of an assembly.
+[metaTOR](https://github.com/koszullab/metaTOR)'s `scaffold` stores those it
+finds from the contacts between the contigs of each MAG, cutting a contig
+where it was misjoined and closing a circular genome. A tool stores them with
+`metacooler.write_scaffolds` and removes them with
+`metacooler.drop_scaffolds` (`metacooler.io.scaffolds`); `metacooler scaffolds
+add --agp FILE` stores those of an AGP file (`metacooler.read_agp`). They are
+read back with `MetaCooler.scaffolds`, the genomes and contigs named, printed by
+`metacooler dump -t scaffolds` and `-t pieces`, and written as AGP, or as
+FASTA from the assembly, by `metacooler scaffolds export`
+(`metacooler.export_scaffolds`).
+
+```
+/scaffolds
+├── @depends_on              ← list of text: what the scaffolds were found from
+├── @parameters              ← JSON object: how they were found
+├── @digests                 ← JSON object: what the ids were rows of
+├── sequences/               ← one row per scaffold, by genome
+├── pieces/                  ← one row per piece of a contig, scaffold by scaffold, in order along each
+└── genomes/                 ← optional: the tool's own table, one row per genome it reports on
+```
+
+**`@depends_on`**, what the scaffolds were found from, as a weight's
+`depends_on` says it: `genome_id`, always — a scaffold joins contigs of its
+genome —, then `pixels`, `bins/<weight>` (the weight the contacts were
+balanced with) or `contigs/<column>` (a `/contigs` column read).
+
+**`@parameters`**, a JSON object: how the scaffolds were found. By
+convention, `tool`, the command that finds them, which a writer that drops
+them names in its warning, and `version`.
+
+**`@digests`**, a JSON object: what the ids were rows of when the scaffolds
+were written, the digests of `contigs` and of `genomes` that a link set
+records (see [`/links`](#links)). `validate()` computes them again: scaffolds
+whose genomes or contigs a writer that does not know them moved fail it,
+rather than naming other contigs, and `metacooler.drop_scaffolds` removes
+them.
+
+**`sequences/`**, one row per scaffold, sorted by genome:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `name` | `S` | The scaffold's name: unique, ASCII, without whitespace, as an AGP or FASTA file names it. |
+| `genome_id` | `int32` | Its genome: a row of `/genomes`. Non-decreasing. |
+| `circular` | `bool` | Whether the scaffold closes on itself (AGP does not say). |
+
+**`pieces/`**, one row per piece of a contig, sorted by scaffold, then along
+the scaffold; every scaffold has one piece or more:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `scaffold_id` | `int32` | Its scaffold: a row of `sequences/`. Non-decreasing. |
+| `contig_id` | `int32` | Its contig: a row of `/contigs`, of the scaffold's genome. |
+| `start`, `end` | `int64` | The piece on the contig, from 0, the end excluded: `0 <= start < end <=` the contig's length. |
+| `orientation` | `int8` | `1`, as the assembly holds it; `-1`, reverse-complemented; `0`, unknown. |
+| `gap` | `int64` | The number of `N` before the piece, `0` or more; `0` for the first piece of a scaffold. |
+
+No two pieces of a contig overlap. A contig may be cut into pieces of several
+scaffolds, and a contig of a genome need not be in any.
+
+**`genomes/`**, optional: what the tool reports of each genome, scaffolded or
+not (a status, a reason it was skipped), one row per genome, sorted:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `genome_id` | `int32` | A row of `/genomes`, each once. Increasing. |
+| *extra columns* | any | The tool's own columns. Stored as numbers, booleans or fixed bytes. |
+
+`sequences/` and `pieces/` hold their columns alone, and the group nothing
+but its three tables. `MetaCooler.scaffolds` computes the rest: each
+scaffold's length (its pieces and its gaps) and number of pieces, each
+contig's place along the scaffolds of its genome (its `rank`, the order to
+draw a genome's contigs in), and each genome's number of scaffolds, their
+length, N50, largest and circular ones, before the tool's columns.
+
+The scaffolds are derived data, of each genome alone: those of a genome hold
+as long as it has the same contigs. `reassign` keeps the scaffolds of each
+genome whose contigs are, in the map it writes, every contig of one genome —
+renamed or moved to another row, renumbered when it re-groups the contigs —
+with its row of `genomes/`, and drops, with a warning naming them and the
+tool, those of a genome that loses or gains a contig; it drops the group once
+nothing of it is left (and one of no scaffold, whose tool found none, once
+any genome changes its contigs). Every writer drops them all when it changes
+what else they `depends_on`: `annotate` a `/contigs` column they read,
+`store_weights` and `normalize` a weight they were balanced with that they
+replace, `reassign` such a weight it drops with the assignment, and `merge`,
+which sums other contacts, those found from the contacts — it keeps the first
+input's others, and warns about an input whose others differ. `binnify` by
+contig and `zoomify` keep them (a re-binning keeps every contact between two
+contigs) unless they were balanced, since no weight is carried;
+`binnify --level genome`, which makes other contigs, drops them, with a
+warning. `qc`, `dendrogram`, `write_clusters`, `write_links` and the
+`.mmetacool` entries keep them as stored. `create` and `collect` write maps
+without scaffolds, and `extract`, `aggregate` and `flatten` write plain cooler
+files. metacooler 0.6.0 and earlier, which know nothing of this group, keep it
+as stored through every edit that keeps the map's other groups, whether or not
+it still holds: scaffolds whose genomes or contigs such an edit moved fail
+`validate()` (their digests), and `MetaCooler.scaffolds` refuses them, naming
+`drop_scaffolds`; their `reassign`, when it re-groups the contigs, drops the
+group, naming it.
 
 ### Storage filters
 

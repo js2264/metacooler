@@ -1336,7 +1336,9 @@ def _check_link_set(
             )
 
 
-def _check_links(links: h5py.Group, grp: h5py.Group) -> None:
+def _check_links(
+    links: h5py.Group, grp: h5py.Group, digests: dict[str, str] | None = None
+) -> None:
     """The full check of a ``/links`` group (see docs/format.md#links): of
     every set (:func:`_check_link_set`), the digests of the map's units
     computed once.
@@ -1344,11 +1346,345 @@ def _check_links(links: h5py.Group, grp: h5py.Group) -> None:
     Args:
         links: The ``/links`` group, structurally checked already.
         grp: The map's group.
+        digests: The digests computed already (:func:`link_end_digest`), by
+            end, filled with those computed here.
     """
     sizes: dict[str, int] = {}
-    digests: dict[str, str] = {}
+    digests = {} if digests is None else digests
     for name in links:
         _check_link_set(links[name], name, grp, sizes, digests)
+
+
+#: The optional group of a map's scaffolds (see docs/format.md#scaffolds):
+#: the scaffolds of its genomes, each pieces of the contigs of one genome, in
+#: order along it, with the gaps between them.
+SCAFFOLDS_GROUP = "scaffolds"
+#: Its tables: one row per scaffold, one per piece of a contig, and, optional,
+#: one per genome the tool reports on; and the columns of each.
+SCAFFOLD_SEQUENCES = "sequences"
+SCAFFOLD_PIECES = "pieces"
+SCAFFOLD_GENOMES = "genomes"
+SCAFFOLD_SEQUENCE_COLUMNS = ("name", "genome_id", "circular")
+SCAFFOLD_PIECE_COLUMNS = (
+    "scaffold_id",
+    "contig_id",
+    "start",
+    "end",
+    "orientation",
+    "gap",
+)
+SCAFFOLD_GENOME_KEY = "genome_id"
+#: What the ids of the group are rows of, whose digests it records
+#: (:func:`link_end_digest`).
+SCAFFOLD_DIGESTS = (LINK_END_CONTIGS, LINK_END_GENOMES)
+#: The orientation of a piece: as the assembly holds it, reverse-complemented,
+#: or unknown.
+SCAFFOLD_ORIENTATIONS = (1, -1, 0)
+
+
+class ScaffoldsAttributes(NamedTuple):
+    """The attributes of ``/scaffolds``, checked (see
+    :func:`scaffolds_attributes`)."""
+
+    #: What the scaffolds were found from, as a weight's ``depends_on`` says
+    #: it: ``genome_id`` always.
+    depends_on: list[str]
+    #: How they were found: a JSON object.
+    parameters: dict
+    #: The digest of ``contigs`` and of ``genomes`` when the scaffolds were
+    #: written (:func:`link_end_digest`).
+    digests: dict[str, str]
+
+
+def scaffolds_attributes(group: h5py.Group) -> ScaffoldsAttributes:
+    """The attributes of a ``/scaffolds`` group, checked.
+
+    Args:
+        group: The group.
+
+    Returns:
+        What the scaffolds depend on, their parameters and their digests.
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is missing or is not what
+            docs/format.md#scaffolds says: a ``depends_on`` list of non-empty
+            text that names ``genome_id``; JSON ``parameters``; and JSON
+            ``digests``, a non-empty text for ``contigs`` and for ``genomes``
+            and nothing else.
+    """
+    path = f"/{SCAFFOLDS_GROUP}"
+    depends = _text_list_attr(group, "depends_on", path)
+    if not all(isinstance(value, str) and value for value in depends):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['depends_on'] must be a list of non-empty text"
+        )
+    if "genome_id" not in depends:
+        raise MetaCoolerFormatError(
+            f"{path} attrs['depends_on'] must name genome_id: a scaffold joins "
+            f"contigs of one genome; got {depends!r}"
+        )
+    parameters = _json_object_attr(group, "parameters", path)
+    digests = _json_object_attr(group, "digests", path)
+    if set(digests) != set(SCAFFOLD_DIGESTS) or not all(
+        isinstance(value, str) and value for value in digests.values()
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['digests'] must hold a non-empty text for contigs and "
+            f"for genomes, and nothing else, got the keys {sorted(digests)}"
+        )
+    return ScaffoldsAttributes(
+        depends_on=depends,
+        parameters=parameters,
+        digests={str(key): str(value) for key, value in digests.items()},
+    )
+
+
+def _scaffold_tables(group: h5py.Group) -> dict[str, tuple[str, ...]]:
+    """The tables a ``/scaffolds`` group holds, each with the columns it must
+    have: ``genomes`` only when the group has it."""
+    tables = {
+        SCAFFOLD_SEQUENCES: SCAFFOLD_SEQUENCE_COLUMNS,
+        SCAFFOLD_PIECES: SCAFFOLD_PIECE_COLUMNS,
+    }
+    if SCAFFOLD_GENOMES in group:
+        tables[SCAFFOLD_GENOMES] = (SCAFFOLD_GENOME_KEY,)
+    return tables
+
+
+def _check_scaffolds_structure(group: h5py.Group) -> None:
+    """The O(n_columns) checks of a ``/scaffolds`` group (see :func:`validate`).
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is not what
+            :func:`scaffolds_attributes` checks; the group holds anything but
+            its tables, ``sequences`` and ``pieces`` and, optional,
+            ``genomes``; a table is not a group, lacks a column, or holds
+            columns of unequal lengths; or ``sequences`` or ``pieces`` holds a
+            column of its own.
+    """
+    path = f"/{SCAFFOLDS_GROUP}"
+    scaffolds_attributes(group)
+    tables = _scaffold_tables(group)
+    for name in group:
+        if name not in tables:
+            raise MetaCoolerFormatError(
+                f"{path}/{name} is none of the tables of {path}: "
+                f"{SCAFFOLD_SEQUENCES}, {SCAFFOLD_PIECES} and {SCAFFOLD_GENOMES}"
+            )
+    for name, columns in tables.items():
+        table = group.get(name)
+        if not isinstance(table, h5py.Group):
+            raise MetaCoolerFormatError(f"Missing group: {path}/{name}")
+        for column in columns:
+            if column not in table:
+                raise MetaCoolerFormatError(
+                    f"Missing column in {path}/{name}: {column}"
+                )
+        if name != SCAFFOLD_GENOMES:
+            extra = [column for column in table if column not in columns]
+            if extra:
+                raise MetaCoolerFormatError(
+                    f"{path}/{name} holds columns that are none of its own "
+                    f"({', '.join(columns)}): {', '.join(extra)}"
+                )
+        _table_length(table, f"{SCAFFOLDS_GROUP}/{name}")
+
+
+def _integers(table: h5py.Group, column: str, path: str) -> np.ndarray:
+    """A column of integers of a table of ``/scaffolds``, as ``int64``.
+
+    Raises:
+        MetaCoolerFormatError: If it does not hold integers.
+    """
+    node = table[column]
+    if node.dtype.kind not in "iu":
+        raise MetaCoolerFormatError(
+            f"{path}/{column} must hold integers, not {node.dtype}"
+        )
+    return np.asarray(node[()]).astype(np.int64)
+
+
+def _first_row(mask: np.ndarray) -> int:
+    """The first row *mask* marks."""
+    return int(np.argmax(mask))
+
+
+def _check_scaffold_names(table: h5py.Group, path: str) -> None:
+    """The names of the scaffolds, checked: text, non-empty ASCII without
+    whitespace or control characters, each once.
+
+    Raises:
+        MetaCoolerFormatError: If a name is not.
+    """
+    node = table["name"]
+    if not _is_text_dtype(node.dtype):
+        raise MetaCoolerFormatError(f"{path}/name must hold text, not {node.dtype}")
+    raw = np.asarray(node[()])
+    foreign = non_ascii_values(raw)
+    if foreign:
+        raise MetaCoolerFormatError(
+            f"{path}/name must hold ASCII names, got {foreign[0]!r}"
+        )
+    if _has_duplicates(raw):
+        raise MetaCoolerFormatError(f"{path}/name: the scaffolds' names are not unique")
+    names = np.asarray(_decode_text(raw)).astype(str)
+    bad = _blank_or_spaced(names)
+    if bad.any():
+        raise MetaCoolerFormatError(
+            f"{path}/name must hold non-empty names without whitespace, got "
+            f"{str(names[_first_row(bad)])!r}"
+        )
+
+
+def _blank_or_spaced(names: np.ndarray) -> np.ndarray:
+    """Which of *names* (text, ASCII) are empty, or hold whitespace or another
+    control character: one pass over their code points."""
+    if not names.size:
+        return np.zeros(0, dtype=bool)
+    names = np.asarray(names, dtype=str)  # NumPy makes it 1 wide at least
+    width = names.dtype.itemsize // 4
+    codes = np.ascontiguousarray(names).view(np.uint32).reshape(len(names), width)
+    control = ((codes > 0) & (codes <= 0x20)) | (codes == 0x7F)
+    return control.any(axis=1) | (codes[:, 0] == 0)
+
+
+def _check_scaffolds(
+    group: h5py.Group, grp: h5py.Group, digests: dict[str, str] | None = None
+) -> None:
+    """The full check of a ``/scaffolds`` group (see docs/format.md#scaffolds).
+
+    Args:
+        group: The group, structurally checked already.
+        grp: The map's group, whose genomes and contigs the scaffolds name.
+        digests: The digests computed already (:func:`link_end_digest`), by
+            end, filled with those computed here.
+
+    Raises:
+        MetaCoolerFormatError: If a column is not of its type; a name is
+            repeated, empty, not ASCII or holds whitespace; a genome or a
+            contig is not a row of its table; the scaffolds are not sorted by
+            genome; a scaffold has no piece, or the pieces are not sorted by
+            scaffold; an orientation is none of ``1``, ``-1`` and ``0``; a
+            piece lies outside its contig, is of a contig of another genome
+            than its scaffold's, or overlaps another piece of its contig; a
+            gap is negative, or the first of a scaffold is not ``0``; the
+            genomes of ``genomes`` are not sorted, each once; or a digest is
+            not the map's: the genomes or the contigs changed since the
+            scaffolds were written, by a writer that does not know them.
+    """
+    path = f"/{SCAFFOLDS_GROUP}"
+    attributes = scaffolds_attributes(group)
+    n_genomes = len(grp["genomes"]["name"])
+    contig_genome = np.asarray(grp["contigs"]["genome_id"][()]).astype(np.int64)
+    contig_length = np.asarray(grp["contigs"]["length"][()]).astype(np.int64)
+
+    sequences = group[SCAFFOLD_SEQUENCES]
+    where = f"{path}/{SCAFFOLD_SEQUENCES}"
+    _check_scaffold_names(sequences, where)
+    genome = _integers(sequences, "genome_id", where)
+    if genome.size and (genome.min() < 0 or genome.max() >= n_genomes):
+        raise MetaCoolerFormatError(
+            f"{where}/genome_id values out of range [0, {n_genomes}): each is a "
+            "row of /genomes"
+        )
+    if np.any(np.diff(genome) < 0):
+        raise MetaCoolerFormatError(f"{where} is not sorted by genome_id")
+    if sequences["circular"].dtype.kind != "b":
+        raise MetaCoolerFormatError(
+            f"{where}/circular must hold booleans, not {sequences['circular'].dtype}"
+        )
+
+    pieces = group[SCAFFOLD_PIECES]
+    where = f"{path}/{SCAFFOLD_PIECES}"
+    scaffold = _integers(pieces, "scaffold_id", where)
+    if scaffold.size and (scaffold.min() < 0 or scaffold.max() >= len(genome)):
+        raise MetaCoolerFormatError(
+            f"{where}/scaffold_id values out of range [0, {len(genome)}): each is "
+            f"a row of {path}/{SCAFFOLD_SEQUENCES}"
+        )
+    if np.any(np.diff(scaffold) < 0):
+        raise MetaCoolerFormatError(f"{where} is not sorted by scaffold_id")
+    empty = np.bincount(scaffold, minlength=len(genome)) == 0
+    if empty.any():
+        raise MetaCoolerFormatError(
+            f"{path}/{SCAFFOLD_SEQUENCES} row {_first_row(empty)} is a scaffold of "
+            "no piece: every scaffold has one or more"
+        )
+    contig = _integers(pieces, "contig_id", where)
+    if contig.size and (contig.min() < 0 or contig.max() >= len(contig_length)):
+        raise MetaCoolerFormatError(
+            f"{where}/contig_id values out of range [0, {len(contig_length)}): each "
+            "is a row of /contigs"
+        )
+    start = _integers(pieces, "start", where)
+    end = _integers(pieces, "end", where)
+    outside = (start < 0) | (end <= start) | (end > contig_length[contig])
+    if outside.any():
+        row = _first_row(outside)
+        raise MetaCoolerFormatError(
+            f"{where} row {row} lies outside its contig: [{int(start[row])}, "
+            f"{int(end[row])}) of a contig of {int(contig_length[contig[row]])} bp "
+            "(0 <= start < end <= its length)"
+        )
+    orientation = _integers(pieces, "orientation", where)
+    unknown = ~np.isin(orientation, SCAFFOLD_ORIENTATIONS)
+    if unknown.any():
+        raise MetaCoolerFormatError(
+            f"{where}/orientation must be 1, -1 or 0 (unknown), got "
+            f"{int(orientation[_first_row(unknown)])}"
+        )
+    gap = _integers(pieces, "gap", where)
+    if np.any(gap < 0):
+        raise MetaCoolerFormatError(f"{where}/gap must be 0 or more")
+    first = np.r_[True, scaffold[1:] != scaffold[:-1]][: scaffold.size]
+    if np.any(gap[first] != 0):
+        raise MetaCoolerFormatError(
+            f"{where}/gap must be 0 for the first piece of each scaffold, which "
+            "follows no other"
+        )
+    other = contig_genome[contig] != genome[scaffold]
+    if other.any():
+        row = _first_row(other)
+        raise MetaCoolerFormatError(
+            f"{where} row {row} is a piece of a contig of another genome than its "
+            "scaffold's: a scaffold joins contigs of one genome"
+        )
+    order = np.lexsort((start, contig))
+    overlaps = (contig[order][1:] == contig[order][:-1]) & (
+        start[order][1:] < end[order][:-1]
+    )
+    if overlaps.any():
+        row = int(order[1:][_first_row(overlaps)])
+        raise MetaCoolerFormatError(
+            f"{where} row {row} overlaps another piece of its contig: a base of a "
+            "contig is in one piece at most"
+        )
+
+    if SCAFFOLD_GENOMES in group:
+        where = f"{path}/{SCAFFOLD_GENOMES}"
+        rows = _integers(group[SCAFFOLD_GENOMES], SCAFFOLD_GENOME_KEY, where)
+        if rows.size and (rows.min() < 0 or rows.max() >= n_genomes):
+            raise MetaCoolerFormatError(
+                f"{where}/genome_id values out of range [0, {n_genomes}): each is "
+                "a row of /genomes"
+            )
+        if np.any(np.diff(rows) <= 0):
+            raise MetaCoolerFormatError(
+                f"{where} is not sorted by genome_id, or repeats a genome"
+            )
+
+    digests = {} if digests is None else digests
+    for end_name in SCAFFOLD_DIGESTS:
+        if end_name not in digests:
+            digests[end_name] = link_end_digest(grp, end_name)
+        if attributes.digests[end_name] != digests[end_name]:
+            raise MetaCoolerFormatError(
+                f"{path} no longer matches the map: the {end_name} changed since "
+                "the scaffolds were written, so their ids no longer name what "
+                "they named (a writer that does not know scaffolds kept them as "
+                "they were). Remove them with metacooler.drop_scaffolds(MAP), and "
+                "find them again"
+            )
 
 
 def _has_duplicates(values: np.ndarray) -> bool:
@@ -1732,6 +2068,12 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
                 else [r["name"] for r in cluster_rounds(clusters)],
             )
 
+        scaffolds = f.get(SCAFFOLDS_GROUP)
+        if scaffolds is not None:
+            if not isinstance(scaffolds, h5py.Group):
+                raise MetaCoolerFormatError("/scaffolds is not a group")
+            _check_scaffolds_structure(scaffolds)
+
         if not full:
             return
 
@@ -1930,9 +2272,13 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
         if dendrograms is not None:
             _check_dendrograms(dendrograms, genome_ids, n_genomes)
 
-        # --- the link sets, when the map has them ---
+        # --- the link sets and the scaffolds, when the map has them, which
+        # record the digests of the same units: computed once ---
+        digests: dict[str, str] = {}
         if links is not None:
-            _check_links(links, f)
+            _check_links(links, f, digests)
+        if scaffolds is not None:
+            _check_scaffolds(scaffolds, f, digests)
 
         # --- pixel ordering, range, and upper-triangle ---
         # Global bin1_id ordering is proven by the monotonicity of bin1_offset

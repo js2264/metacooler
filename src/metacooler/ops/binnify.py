@@ -812,10 +812,10 @@ def _write_rebinned_metacool(
     # group the source's contigs, are dropped. The dendrograms go with the
     # rounds, and need the source's contacts between contigs, which a
     # re-binning by contig keeps but a balancing weight's are not: no weight
-    # is carried. So do the link sets. The derived columns of the tables
-    # (metacooler.io.columns) hold of the same contigs and genomes, from the
-    # same contacts: they are declared again, those of /contigs when its rows
-    # are the source's.
+    # is carried. So do the link sets and the scaffolds. The derived columns
+    # of the tables (metacooler.io.columns) hold of the same contigs and
+    # genomes, from the same contacts: they are declared again, those of
+    # /contigs when its rows are the source's.
     if source_uri:
         from metacooler.io.clusters import copy_clusters
         from metacooler.io.columns import derived_columns, restore_derived_columns
@@ -825,8 +825,12 @@ def _write_rebinned_metacool(
             warn_dendrograms_not_carried,
         )
         from metacooler.io.links import carry_links, warn_links_not_carried
+        from metacooler.io.scaffolds import (
+            carry_scaffolds,
+            warn_scaffolds_not_carried,
+        )
         from metacooler.io.weights import weight_columns
-        from metacooler.schema import LINKS_GROUP
+        from metacooler.schema import LINKS_GROUP, SCAFFOLDS_GROUP
         from metacooler.uri import parse_uri
 
         source_path, source_group = parse_uri(str(source_uri))
@@ -870,6 +874,12 @@ def _write_rebinned_metacool(
                     output,
                     list(source[LINKS_GROUP]),
                     "binned by genome, it has none of its contigs",
+                )
+            if level == "contig":
+                carry_scaffolds(source, f, weights=weight_columns(source["bins"]))
+            elif SCAFFOLDS_GROUP in source:
+                warn_scaffolds_not_carried(
+                    source_uri, output, "binned by genome, it has none of its contigs"
                 )
 
     validate(output)

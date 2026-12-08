@@ -102,6 +102,7 @@ from metacooler.io.dendrograms import (
     warn_dropped_dendrograms,
 )
 from metacooler.io.links import carry_links
+from metacooler.io.scaffolds import carry_scaffolds
 from metacooler.io.staging import (
     copy_fresh,
     locked_when_inplace,
@@ -138,6 +139,7 @@ from metacooler.schema import (
     GENOME_GROUPED_ORDERINGS,
     LAYOUT_CHOICES,
     LINKS_GROUP,
+    SCAFFOLDS_GROUP,
     ContigOrderStrategy,
     Layout,
     validate,
@@ -905,13 +907,14 @@ def _write_relabelled(
             )
 
         # The genomes' rows before the relabelling, which the dendrograms
-        # name them by.
+        # name them by, and the scaffolds' genomes.
         old_genomes = pd.Index(
             [
                 name.decode() if isinstance(name, bytes) else str(name)
                 for name in grp["genomes"]["name"][:]
             ]
         )
+        old_genome_ids = np.asarray(grp["contigs"]["genome_id"][()])
         if _SCRATCH in grp:
             del grp[_SCRATCH]
         try:
@@ -962,6 +965,11 @@ def _write_relabelled(
             genome_map = pd.Index(genomes["name"].astype(str)).get_indexer(old_genomes)
             carry_dendrograms(grp, grp, genome_map=genome_map)
             carry_links(grp, grp, genome_map=genome_map)
+        # The scaffolds of each genome that keeps its contigs, whatever the
+        # others do.
+        carry_scaffolds(
+            grp, grp, assignment=(old_genomes.to_numpy(dtype=object), old_genome_ids)
+        )
         del grp[_SCRATCH]
 
 
@@ -979,6 +987,7 @@ _REGROUP_ROOT_MEMBERS = frozenset(
         CLUSTERS_GROUP,
         DENDROGRAMS_GROUP,
         LINKS_GROUP,
+        SCAFFOLDS_GROUP,
     }
 )
 _REGROUP_ROOT_ATTRS = frozenset(
@@ -1066,6 +1075,7 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
         dropped += _clusters_not_carried(grp)
         dropped += _dendrograms_not_carried(grp)
         dropped += _links_not_carried(grp)
+        dropped += _scaffolds_not_carried(grp)
     return dropped
 
 
@@ -1101,6 +1111,16 @@ def _links_not_carried(grp: h5py.Group) -> list[str]:
     from metacooler.io.links import _read_group, _write_group
 
     return _not_rebuilt(grp, LINKS_GROUP, _read_group, _write_group)
+
+
+def _scaffolds_not_carried(grp: h5py.Group) -> list[str]:
+    """What a re-grouping would not carry of the map's ``/scaffolds``, which
+    it rebuilds from their attributes and tables
+    (:func:`metacooler.io.scaffolds.carry_scaffolds`), as
+    :func:`_clusters_not_carried` says of the clusters."""
+    from metacooler.io.scaffolds import _read_group, _write_group
+
+    return _not_rebuilt(grp, SCAFFOLDS_GROUP, _read_group, _write_group)
 
 
 def _not_rebuilt(grp: h5py.Group, name: str, read, write) -> list[str]:
@@ -1263,6 +1283,9 @@ def _rewrite_regrouped(
             assignment=assignment_changed,
             contig_columns=dropped_contigs,
             weights=stale,
+        )
+        carry_scaffolds(
+            src, dst, contig_map=new_row, contig_columns=dropped_contigs, weights=stale
         )
 
 

@@ -260,7 +260,7 @@ def annotate(
             default) declares nothing: a column written is metadata, and one
             given the values it holds keeps what it was declared.
         tool: The tool that computes the declared columns again, such as
-            ``metator scaffold``, which the warning names when an edit drops
+            ``checkm lineage_wf``, which the warning names when an edit drops
             them. Only with *depends_on*.
 
     Raises:
