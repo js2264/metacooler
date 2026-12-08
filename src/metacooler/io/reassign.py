@@ -8,9 +8,11 @@ without re-binning a single pair.
 Two things make that less trivial than "overwrite ``/contigs/genome_id``":
 
 - ``/genomes`` is *derived*.  Its rows, their order (which defines the
-  ``genome_id`` integers), and its ``length``/``n_contigs``/``n_bins`` columns
-  all follow from the assignment, so the whole table has to be rebuilt and every
-  genome renumbered.
+  ``genome_id`` integers), and its ``length``/``n_contigs``/``n_bins`` and
+  ``fingerprint`` columns all follow from the assignment, so the whole table
+  has to be rebuilt and every genome renumbered.  What tools and users added
+  follows by genome name: a genome whose contigs change gets its results
+  emptied and keeps its labels (see :mod:`metacooler.io.columns`).
 - Under a genome-grouped ``contig-ordering`` the contigs are *physically* laid
   out in ascending ``genome_id`` order, which is what makes ``genome_offset``
   delimit a genome's contig block and a genome's bins a contiguous range.  Move
@@ -71,16 +73,12 @@ from metacooler.io._utils import (
 from metacooler.io.clusters import copy_clusters
 from metacooler.io.colspec import CONTIGS_FORMAT_DEFAULT, GENOMES_FORMAT_DEFAULT
 from metacooler.io.columns import (
-    COLUMN_ATTRS,
-    DerivedColumn,
-    by_table,
-    changed_words,
-    derived_columns,
-    is_own_column,
-    restore_derived_columns,
-    stale_columns,
-    warn_columns_not_carried,
-    warn_dropped_columns,
+    blank_rows,
+    is_own_genome_column,
+    mark_labels,
+    named,
+    result_columns,
+    with_fingerprints,
 )
 from metacooler.io.create import (
     _build_contig_order,
@@ -98,7 +96,6 @@ from metacooler.io.create import (
 from metacooler.io.dendrograms import (
     DEPENDS_ON_ASSIGNMENT,
     carry_dendrograms,
-    stale_dendrograms,
     warn_dropped_dendrograms,
 )
 from metacooler.io.links import carry_links
@@ -137,11 +134,13 @@ from metacooler.schema import (
     DEFAULT_CHUNKSIZE,
     DENDROGRAMS_GROUP,
     GENOME_GROUPED_ORDERINGS,
+    LABEL_ATTR,
     LAYOUT_CHOICES,
     LINKS_GROUP,
     SCAFFOLDS_GROUP,
     ContigOrderStrategy,
     Layout,
+    ordered_columns,
     validate,
 )
 
@@ -556,68 +555,23 @@ def _kept_ordering(
     return source_ordering or CUSTOM_ORDERING
 
 
-def _derived_carried(
-    mc: MetaCooler,
-    old_genomes: pd.DataFrame,
-    *,
-    assignment_changed: bool,
-    genomes_from: str | None,
-) -> tuple[list[DerivedColumn], dict[str, list[str]]]:
-    """The derived columns of the source that a reassignment carries, and
-    those it drops (see :mod:`metacooler.io.columns`), saying why.
-
-    A column computed from the assignment goes when a contig moves. When the
-    genomes take their metadata from a table or a round (*genomes_from*), the
-    source's ``/genomes`` columns are not carried as they are: its derived
-    ones go, and so does a column computed from one of its columns. A column
-    computed from a column that goes goes too.
-
-    Args:
-        mc: The open source map.
-        old_genomes: Its ``/genomes`` table.
-        assignment_changed: Some contig changes genome.
-        genomes_from: What gives the new genomes their metadata, in words, or
-            ``None`` when the source's is carried.
-
-    Returns:
-        The derived columns carried, and the names of those dropped, by table.
-    """
-    with mc.open() as grp:
-        declared = derived_columns(grp)
-    if not declared:
-        return [], {"genomes": [], "contigs": []}
-    replaced = (
-        [c for c in old_genomes.columns if not is_own_column("genomes", c)]
-        if genomes_from is not None
-        else []
-    )
-    stale = stale_columns(
-        declared, assignment=assignment_changed, genome_columns=replaced
-    )
-    warn_dropped_columns(stale, {key: declared[key].tool for key in stale})
-    replaced_derived = [
-        column
-        for key, column in declared.items()
-        if column.table == "genomes" and column.name in replaced and key not in stale
-    ]
-    if replaced_derived:
-        warn_columns_not_carried(
-            replaced_derived, f"the genomes take their metadata from {genomes_from}"
-        )
-    gone = {*stale, *(column.key for column in replaced_derived)}
-    carried = [column for key, column in declared.items() if key not in gone]
-    return carried, by_table(key for key in declared if key in gone)
-
-
 def _carry_genome_metadata(
-    old_genomes: pd.DataFrame, keep: set[str], restated: set[str]
+    old_genomes: pd.DataFrame,
+    keep: set[str],
+    restated: set[str],
+    labels: Sequence[str] = (),
 ) -> pd.DataFrame | None:
     """Extract the user metadata columns of ``/genomes`` for re-merging.
 
-    Only the columns metacooler does not derive are carried: ``length``,
-    ``n_contigs`` and ``n_bins`` are recomputed from the new assignment, and the
-    ``qc_*`` columns are per-genome contact tallies that the reassignment
-    invalidates outright.
+    Only the columns metacooler does not keep itself are carried: ``length``,
+    ``n_contigs``, ``n_bins`` and the fingerprint are recomputed from the new
+    assignment, and the ``qc_*`` columns are per-genome contact tallies that
+    the reassignment invalidates outright.
+
+    The results of a genome whose contigs change (see
+    docs/format.md#results-and-labels) are carried empty: computed from its
+    old contigs, they no longer describe it. Its labels are carried as they
+    are.
 
     The frame is restricted to genomes that still exist, so
     ``_report_genome_table_divergence`` only reports what is genuinely new
@@ -627,38 +581,41 @@ def _carry_genome_metadata(
     Args:
         old_genomes: The source file's ``/genomes`` table.
         keep: Genome names present in the new assignment.
-        restated: Genome names that gained or lost a contig.  Their carried
-            values were computed over a different set of contigs, so they are
-            named in a warning; a genome nobody touched keeps metadata that is
-            still exactly true, and is not worth a line of output.
+        restated: Genome names that gained or lost a contig: their results are
+            emptied, with a warning.
+        labels: The labels of the source's ``/genomes``.
 
     Returns:
         A frame keyed by ``genome_id`` (the genome name) plus the carried
         columns, or ``None`` when the source carried no user metadata.
     """
-    derived = {"name", "length", "n_contigs", "n_bins"}
-    extra = [c for c in strip_qc_columns(old_genomes).columns if c not in derived]
+    extra = [
+        c for c in old_genomes.columns if c != "name" and not is_own_genome_column(c)
+    ]
     if not extra:
         return None
     frame = old_genomes.loc[
         old_genomes["name"].astype(str).isin(keep), ["name", *extra]
-    ]
+    ].reset_index(drop=True)
     logger.info(
         "Carrying %d metadata column(s) over from the source /genomes table: %s.",
         len(extra),
         ", ".join(map(str, extra)),
     )
-    stale = sorted(restated & set(frame["name"].astype(str)))
-    if stale:
+    results = result_columns(extra, labels)
+    stale = frame["name"].astype(str).isin(restated).to_numpy()
+    if results and stale.any():
         logger.warning(
-            "%d genome(s) keep those columns although their contig set changed: "
-            "%s. A value derived from a genome's contigs (completeness, "
-            "contamination, …) no longer describes the genome it is attached "
-            "to. Pass a --genomes table to replace them.",
-            len(stale),
-            _names(stale),
+            "Emptied the result(s) %s of %d genome(s) whose contigs changed: %s. "
+            "Computed from their old contigs, they no longer describe them; "
+            "compute them again (a column that names the genome rather than "
+            "describes its contigs is a label: 'annotate --label' keeps it).",
+            ", ".join(map(str, results)),
+            int(stale.sum()),
+            named(sorted(frame["name"].astype(str)[stale])),
         )
-    return frame.rename(columns={"name": "genome_id"}).reset_index(drop=True)
+        frame = blank_rows(frame, results, stale)
+    return frame.rename(columns={"name": "genome_id"})
 
 
 def _carry_contig_metadata(
@@ -842,8 +799,7 @@ def _write_relabelled(
     metadata: dict | None,
     *,
     assignment_changed: bool = True,
-    derived: Sequence[DerivedColumn] = (),
-    dropped_contigs: Sequence[str] = (),
+    labels: Sequence[str] = (),
 ) -> None:
     """Rewrite the genome-dependent parts of a map, in place, leaving bins alone.
 
@@ -879,12 +835,9 @@ def _write_relabelled(
         assignment_changed: Some contig changed genome, so the normalization
             weights computed per genome (or fitted on the pairs of contigs of
             one genome) no longer hold and are dropped.
-        derived: The derived columns of the source that the tables carry
-            (see :mod:`metacooler.io.columns`), declared again in
-            ``/genomes``, which is written anew.
-        dropped_contigs: The derived ``/contigs`` columns of the source that
-            the reassignment drops: the weights, dendrograms and link sets
-            computed from one go with them.
+        labels: The labels of the source's ``/genomes`` (see
+            docs/format.md#results-and-labels), marked again in ``/genomes``,
+            which is written anew.
 
     Raises:
         ValueError: If *contigs* does not describe the same contigs, in the same
@@ -892,6 +845,9 @@ def _write_relabelled(
             only ``genome_id`` equivalent to rewriting the table.
     """
     check_ascii_names(genomes, contigs)
+    # The fingerprint of each genome's contigs, and metacooler's columns first.
+    genomes = with_fingerprints(genomes, contigs["name"], contigs["genome_id"])
+    contigs = contigs[ordered_columns("contigs", contigs.columns)]
     with h5py.File(path, "r+") as f:
         key = group_path.strip("/")
         grp = f[key] if key else f
@@ -948,19 +904,14 @@ def _write_relabelled(
         grp.attrs["contig-ordering"] = ordering
         if metadata is not None:
             write_metadata(grp, metadata)
-        # /genomes is written anew; the /contigs columns are the stored ones.
-        restore_derived_columns(grp, derived)
-        if assignment_changed or dropped_contigs:
+        # /genomes is written anew: its labels are marked again.
+        mark_labels(grp["genomes"], labels)
+        if assignment_changed:
             # The dendrograms and the link sets too, which depend on the
-            # assignment (or on a column dropped); the sets that do not keep
-            # their rows: the contigs and the clusters are where they were.
-            drop_stale_weights(
-                grp["bins"],
-                assignment=assignment_changed,
-                contig_columns=dropped_contigs,
-                why=changed_words(assignment_changed, dropped_contigs),
-            )
-        if not assignment_changed:
+            # assignment; the sets that do not keep their rows: the contigs
+            # and the clusters are where they were.
+            drop_stale_weights(grp["bins"], assignment=True, why=_ASSIGNMENT)
+        else:
             # Every genome keeps its contigs, maybe not its row.
             genome_map = pd.Index(genomes["name"].astype(str)).get_indexer(old_genomes)
             carry_dendrograms(grp, grp, genome_map=genome_map)
@@ -1027,8 +978,8 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
     from their rounds, table and members) and the ``metadata``.  Anything else
     the map holds -- another group or dataset at its root, a root attribute,
     another pixel column or index, an attribute of a table or of one of its
-    columns (but a weight's), anything else in ``/clusters`` -- is not
-    written.
+    columns (but a weight's, and the ``label`` of a ``/genomes`` column),
+    anything else in ``/clusters`` -- is not written.
     """
     from metacooler.io.weights import weight_columns
 
@@ -1049,7 +1000,6 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
             f"/indexes/{key}" for key in grp["indexes"] if key not in _REGROUP_INDEXES
         ]
         weights = set(weight_columns(grp["bins"]))
-        derived = derived_columns(grp)
         for table in ("genomes", "contigs", "bins", "pixels", "indexes"):
             node = grp[table]
             if node.attrs:
@@ -1062,11 +1012,11 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
                     table == "bins" and key in weights
                 ):
                     continue
-                # A derived column's own attributes are carried with it.
+                # A label of /genomes is marked again (mark_labels).
                 lost = sorted(
                     name
                     for name in column.attrs
-                    if not (f"{table}/{key}" in derived and name in COLUMN_ATTRS)
+                    if not (table == "genomes" and name == LABEL_ATTR)
                 )
                 if lost:
                     dropped.append(
@@ -1173,8 +1123,7 @@ def _rewrite_regrouped(
     chunksize: int,
     *,
     assignment_changed: bool = True,
-    derived: Sequence[DerivedColumn] = (),
-    dropped_contigs: Sequence[str] = (),
+    labels: Sequence[str] = (),
 ) -> None:
     """Write a new file with the contigs re-ordered and the pixels remapped.
 
@@ -1196,22 +1145,17 @@ def _rewrite_regrouped(
         assignment_changed: Some contig changed genome: the normalization
             weights that depend on the assignment are not carried over.  The
             others are, with their attributes, which cooler does not write.
-        derived: The derived columns of the source that the tables carry
-            (see :mod:`metacooler.io.columns`), declared again in the new
-            tables.
-        dropped_contigs: The derived ``/contigs`` columns of the source that
-            the reassignment drops: the weights, dendrograms and link sets
-            computed from one are not carried either.
+        labels: The labels of the source's ``/genomes`` (see
+            docs/format.md#results-and-labels), marked again in the new
+            table.
     """
     with mc.open() as grp:
         source_bins = grp["bins"]
-        stale = stale_weights(
-            source_bins, assignment=assignment_changed, contig_columns=dropped_contigs
-        )
+        stale = stale_weights(source_bins, assignment=assignment_changed)
         carried_attrs = weight_attrs(
             source_bins, [c for c in weight_columns(source_bins) if c not in stale]
         )
-    warn_dropped_weights(stale, changed_words(assignment_changed, dropped_contigs))
+    warn_dropped_weights(stale, _ASSIGNMENT)
     bins_remapped, old_to_new_bin = _remap_bins(
         mc.bins().drop(columns=stale), contig_order, keep_extra_columns=True
     )
@@ -1266,27 +1210,21 @@ def _rewrite_regrouped(
     )
     with mc.open() as src, h5py.File(target, "r+") as dst:
         restore_weight_attrs(dst["bins"], carried_attrs)
-        restore_derived_columns(dst, derived)
+        mark_labels(dst["genomes"], labels)
         copy_clusters(src, dst, new_row, contigs["length"].to_numpy(np.int64))
-        balanced = stale_dendrograms(src, contig_columns=dropped_contigs, weights=stale)
-        if assignment_changed and DENDROGRAMS_GROUP in src:
-            warn_dropped_dendrograms([DEPENDS_ON_ASSIGNMENT])
-        elif balanced:
-            warn_dropped_dendrograms(balanced)
-        elif not assignment_changed:
+        if not assignment_changed:
             carry_dendrograms(src, dst, genome_map=genome_map, contig_map=new_row)
+        elif DENDROGRAMS_GROUP in src:
+            warn_dropped_dendrograms([DEPENDS_ON_ASSIGNMENT])
         carry_links(
             src,
             dst,
             genome_map=None if assignment_changed else genome_map,
             contig_map=new_row,
             assignment=assignment_changed,
-            contig_columns=dropped_contigs,
             weights=stale,
         )
-        carry_scaffolds(
-            src, dst, contig_map=new_row, contig_columns=dropped_contigs, weights=stale
-        )
+        carry_scaffolds(src, dst, contig_map=new_row, weights=stale)
 
 
 def _carried_contig_qc(block: object, old_contigs: pd.DataFrame) -> pd.DataFrame | None:
@@ -1739,28 +1677,17 @@ def reassign(
             )
 
     moved = bool(report.moved)
-    derived, gone = _derived_carried(
-        mc,
-        old_genomes,
-        assignment_changed=moved,
-        genomes_from=(
-            "the genomes table"
-            if genomes_table is not None
-            else f"the clusters of round {round!r}"
-            if round is not None
-            else None
-        ),
-    )
-    # The columns dropped are not carried, nor checked for restated genomes.
-    carried_genomes = old_genomes.drop(columns=gone["genomes"])
     restated = {before[c] for c in report.moved} | {assignment[c] for c in report.moved}
+    # The source's labels, which the genomes it carries the metadata of keep
+    # (a genomes table gives the genomes their metadata instead).
+    labels = mc.labels if genomes_table is None else []
     if genomes_table is not None:
         genome_metadata = _load_extra_genomes_table(genomes_table, genomes_table_format)
     elif round_genomes is not None:
         # The round's clusters bring their columns; the genomes a round leaves
         # in place (missing='keep') keep theirs, as any reassignment carries them.
         carried = (
-            _carry_genome_metadata(carried_genomes, set(kept), restated)
+            _carry_genome_metadata(old_genomes, set(kept), restated, labels)
             if kept
             else None
         )
@@ -1771,7 +1698,7 @@ def reassign(
         )
     else:
         genome_metadata = _carry_genome_metadata(
-            carried_genomes, set(assignment.values()), restated
+            old_genomes, set(assignment.values()), restated, labels
         )
     genomes = _build_genomes_table(
         contig_order=contig_order,
@@ -1787,9 +1714,7 @@ def reassign(
         contig_lengths=contig_lengths,
         contig_genome_map=assignment,
         genomes=genomes,
-        contig_df=_carry_contig_metadata(
-            old_contigs.drop(columns=gone["contigs"]), assignment
-        ),
+        contig_df=_carry_contig_metadata(old_contigs, assignment),
     )
     genomes = strip_qc_columns(genomes)
     contigs = strip_contig_qc_columns(contigs)
@@ -1848,14 +1773,11 @@ def reassign(
         # metacooler.io.staging): a copy of it, relabelled, or a new map with
         # the contigs re-grouped.
         # A relabelling changes the assignment, and the /contigs columns that
-        # count by it, or that it drops; a re-grouping, anything.
+        # count by it; a re-grouping, anything.
         touches = (
             None
             if reorder
-            else [
-                "genome_id",
-                *(f"contigs/{c}" for c in (*QC_CONTIG_COLUMNS, *gone["contigs"])),
-            ]
+            else ["genome_id", *(f"contigs/{c}" for c in QC_CONTIG_COLUMNS)]
         )
         with staged_inplace(
             mc.uri, copy=not reorder, planned=mc, touches=touches
@@ -1880,8 +1802,7 @@ def reassign(
                     output_metadata,
                     chunksize,
                     assignment_changed=moved,
-                    derived=derived,
-                    dropped_contigs=gone["contigs"],
+                    labels=labels,
                 )
             else:
                 _relabel_in_place(
@@ -1892,8 +1813,7 @@ def reassign(
                     ordering,
                     output_metadata,
                     assignment_changed=moved,
-                    derived=derived,
-                    dropped_contigs=gone["contigs"],
+                    labels=labels,
                 )
         target_uri = mc.uri
     else:
@@ -1918,8 +1838,7 @@ def reassign(
                     output_metadata,
                     chunksize,
                     assignment_changed=moved,
-                    derived=derived,
-                    dropped_contigs=gone["contigs"],
+                    labels=labels,
                 )
             else:
                 # The new metadata goes into the copy as it is made: written
@@ -1934,8 +1853,7 @@ def reassign(
                     ordering,
                     None,
                     assignment_changed=moved,
-                    derived=derived,
-                    dropped_contigs=gone["contigs"],
+                    labels=labels,
                 )
             validate(staged)
         target_uri = str(target)
@@ -2003,8 +1921,7 @@ def _relabel_in_place(
     metadata: dict,
     *,
     assignment_changed: bool = True,
-    derived: Sequence[DerivedColumn] = (),
-    dropped_contigs: Sequence[str] = (),
+    labels: Sequence[str] = (),
 ) -> None:
     """Apply a relabelling to a staged copy of the source file.
 
@@ -2020,9 +1937,7 @@ def _relabel_in_place(
         metadata: Value for the ``metadata`` attribute.
         assignment_changed: Some contig changed genome (see
             :func:`_write_relabelled`).
-        derived: The derived columns the tables carry (see
-            :func:`_write_relabelled`).
-        dropped_contigs: The derived ``/contigs`` columns dropped (see
+        labels: The labels of the source's ``/genomes`` (see
             :func:`_write_relabelled`).
     """
     logger.info("Rewriting the genome assignment of %s in place", mc.uri)
@@ -2035,6 +1950,5 @@ def _relabel_in_place(
         ordering,
         metadata,
         assignment_changed=assignment_changed,
-        derived=derived,
-        dropped_contigs=dropped_contigs,
+        labels=labels,
     )

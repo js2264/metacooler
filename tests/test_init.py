@@ -103,6 +103,7 @@ class TestInit:
             "write_report",
             "read_report",
             # format
+            "genome_fingerprints",
             "is_metacooler",
             "is_mmetacooler",
             "validate",

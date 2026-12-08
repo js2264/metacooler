@@ -26,7 +26,7 @@ from metacooler.io._utils import (
     write_metadata,
 )
 from metacooler.io.clusters import clusters_digest, copy_clusters
-from metacooler.io.columns import drop_stale_columns
+from metacooler.io.columns import refresh_genomes
 from metacooler.io.links import carry_links, contact_free_sets, links_digest
 from metacooler.io.scaffolds import carry_scaffolds, scaffolds_digest
 from metacooler.io.staging import (
@@ -937,30 +937,17 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         if "genome_offset" in fdst["indexes"]:
             del fdst["indexes"]["genome_offset"]
         fdst["indexes"].copy(fsrc["indexes"]["genome_offset"], "genome_offset")
-
-        # Its derived columns, but those computed from its contacts, which the
-        # merged map sums (and those computed from one of those).
-        dropped = drop_stale_columns(fdst, pixels=True)
+        # /genomes as a reader reads it: a row written for other contigs than
+        # its genome holds (by a tool other than metacooler) has its results
+        # emptied and its fingerprint written again.
+        refresh_genomes(fdst)
 
         # The clustering rounds, as metadata: the first input's.
         copy_clusters(fsrc, fdst)
-        # Its link sets too, but those found from its contacts, or a weight,
-        # or a column dropped.
-        carry_links(
-            fsrc,
-            fdst,
-            pixels=True,
-            contig_columns=dropped["contigs"],
-            weights=weight_columns(fsrc["bins"]),
-        )
+        # Its link sets too, but those found from its contacts, or a weight.
+        carry_links(fsrc, fdst, pixels=True, weights=weight_columns(fsrc["bins"]))
         # And its scaffolds, on the same terms.
-        carry_scaffolds(
-            fsrc,
-            fdst,
-            pixels=True,
-            contig_columns=dropped["contigs"],
-            weights=weight_columns(fsrc["bins"]),
-        )
+        carry_scaffolds(fsrc, fdst, pixels=True, weights=weight_columns(fsrc["bins"]))
 
         # Strip cooler's enum dtype from bins/chrom — cooler.merge_coolers()
         # always writes bins/chrom as an HDF5 enum type, which is inconsistent

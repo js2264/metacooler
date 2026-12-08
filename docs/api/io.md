@@ -297,28 +297,40 @@ A piece is a whole contig unless `start` and `end` (from 0, the end excluded)
 cut it; `metacooler.read_agp(path)` reads the pieces of an AGP file in this
 form.
 
-## Derived columns { #derived-columns }
+## Results and labels { #results-and-labels }
 
-A tool that stores in `/genomes` or `/contigs` what it computes from the map
-itself — the completeness of each MAG, which CheckM estimates from its
-contigs — declares those columns derived when it writes them with `annotate`:
-what they were computed from, and the tool that computes them again. An edit
-that changes one of those drops them, with a warning naming the tool, rather
-than leave values that no longer hold (see
-[the format](../format.md#derived-columns)):
+A column a tool or a user adds to `/genomes` is a **result**, computed from the
+genome's contigs — the completeness CheckM2 estimates of a MAG — unless it is a
+**label**, what you call the genome — a sample, a colour, a note. `annotate`
+marks labels; `reassign` empties the results of a genome whose contigs it
+changes and keeps its labels; and a reader of a map whose `/genomes` row was
+written for other contigs than its genome holds now — its fingerprint says so —
+does not show that row's results (see
+[the format](../format.md#results-and-labels)):
 
 ```python
 import metacooler
 
 metacooler.annotate(
     "sample.metacool",
-    genomes_table="checkm.tsv",
+    genomes_table="checkm2.tsv",  # completeness, contamination: results
     inplace=True,
-    depends_on=["genome_id"],
-    tool="checkm lineage_wf",
 )
-metacooler.MetaCooler("sample.metacool").derived_columns
-# {'genomes/completeness': {'table': 'genomes', 'column': 'completeness',
-#                           'depends_on': ['genome_id'],
-#                           'tool': 'checkm lineage_wf'}}
+metacooler.annotate(
+    "sample.metacool", genomes_table="samples.tsv", labels=["sample"], inplace=True
+)
+mc = metacooler.MetaCooler("sample.metacool")
+mc.labels  # ['sample']
+mc.stale_genomes  # [] unless another tool changed the contigs of a genome
+metacooler.genome_fingerprints(
+    mc.contigs["name"], mc.contigs["genome_id"], len(mc.genomes)
+)  # what /genomes/fingerprint holds, one uint64 per genome
 ```
+
+::: metacooler.fingerprints
+    options:
+      toc_label: "Fingerprints"
+      heading: "Fingerprints"
+      members:
+        - genome_fingerprints
+        - contig_hashes

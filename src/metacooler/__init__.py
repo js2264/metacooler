@@ -29,6 +29,7 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from metacooler.api import MetaCooler
     from metacooler.dendrogram import Dendrogram
+    from metacooler.fingerprints import genome_fingerprints
     from metacooler.io.annotate import annotate
     from metacooler.io.clusters import drop_clusters, write_clusters
     from metacooler.io.collect import collect
@@ -142,6 +143,7 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     "write_report",
     "read_report",
     # format
+    "genome_fingerprints",
     "is_metacooler",
     "is_mmetacooler",
     "validate",
@@ -332,6 +334,12 @@ def __getattr__(name: str) -> object:
         from metacooler.ops.ps import plot_ps as _plot_ps
 
         return _plot_ps
+    if name == "genome_fingerprints":
+        from metacooler.fingerprints import (
+            genome_fingerprints as _genome_fingerprints,
+        )
+
+        return _genome_fingerprints
     if name == "validate":
         from metacooler.schema import validate as _validate
 

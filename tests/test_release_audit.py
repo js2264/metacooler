@@ -633,10 +633,14 @@ class TestAggregate:
         """A >2^31 bp genome got a negative chrom length; fetch() then failed."""
         f = tmp_path / "big.metacool"
         shutil.copy(tiny_metacooler, f)
+        # A genome's length is counted from its contigs: make MAG_1's two
+        # 1.35 Gbp each.
         with h5py.File(f, "a") as h:
-            lengths = h["genomes"]["length"][:]
-            lengths[0] = 2_700_000_000
-            h["genomes"]["length"][...] = lengths
+            names = [n.decode() for n in h["contigs"]["name"][()]]
+            lengths = h["contigs"]["length"][:]
+            for contig in ("contig_A", "contig_B"):
+                lengths[names.index(contig)] = 1_350_000_000
+            h["contigs"]["length"][...] = lengths
         mc = MetaCooler(f, validate=False)
         with pytest.raises(ValueError, match="exceed the 2,147,483,647 bp"):
             _write_aggregated_cool(mc, tmp_path / "g.cool", level="genome")

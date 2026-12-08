@@ -1371,18 +1371,23 @@ def test_the_genomes_a_round_leaves_in_place_keep_their_metadata(
     columns, as any reassignment carries them; the round's clusters bring
     theirs."""
     table = tmp_path / "genomes.tsv"
-    table.write_text("genome_name\tcompl\nMAG_A\t90\nMAG_B\t80\n")
-    annotate(clustered, genomes_table=table, inplace=True)
+    table.write_text("genome_name\tcompl\tsample\nMAG_A\t90\tgut\nMAG_B\t80\tgut\n")
+    annotate(clustered, genomes_table=table, labels=["sample"], inplace=True)
     out = tmp_path / "out.metacool"
     with caplog.at_level(logging.WARNING, logger="metacooler"):
         reassign(clustered, output=out, round="recursive", missing="keep")
     genomes = MetaCooler(out).genomes.set_index("name")
-    assert genomes.loc["MAG_B", "compl"] == 80
     assert genomes.loc["O1_1", "completeness"] == 60.0
     assert np.isnan(genomes.loc["MAG_B", "completeness"])
     assert "keep the contigs that round 'recursive' does not hold" in caplog.text
-    # MAG_B lost c3 to O1_2: its carried value is named as computed elsewhere.
-    assert "contig set changed: MAG_B" in caplog.text
+    # MAG_B lost c3 to O1_2: its result, computed from its old contigs, is
+    # emptied; its label is kept.
+    assert np.isnan(genomes.loc["MAG_B", "compl"])
+    assert genomes.loc["MAG_B", "sample"] == "gut"
+    assert (
+        "Emptied the result(s) compl of 1 genome(s) whose contigs changed: 'MAG_B'"
+        in (caplog.text)
+    )
 
 
 def test_a_round_takes_no_table_format(clustered: Path):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -85,6 +85,56 @@ CONTIGS_DTYPE = {
     "length": "i4",
     "genome_id": "i4",
 }
+
+#: The reserved ``/genomes`` column holding the fingerprint of each genome's
+#: contigs (see :mod:`metacooler.fingerprints` and
+#: docs/format.md#fingerprints).
+GENOME_FINGERPRINT = "fingerprint"
+
+#: The ``/genomes`` attribute of a column that is a *label* of its genomes,
+#: which no change of their contigs makes wrong; every other column a tool or
+#: a user adds is a *result*, computed from the genome's contigs (see
+#: docs/format.md#results-and-labels).
+LABEL_ATTR = "label"
+
+
+def reserved_columns(table: str) -> tuple[str, ...]:
+    """The columns metacooler keeps of a table, in the order every table of a
+    map lists them, before any other: ``/genomes``' sizes, fingerprint and QC
+    columns, ``/contigs``' name, length, genome and QC columns.
+
+    Args:
+        table: ``"genomes"`` or ``"contigs"``.
+    """
+    from metacooler.qc import QC_CONTIG_COLUMNS, QC_GENOME_COLUMNS
+
+    if table == "genomes":
+        return (
+            "name",
+            "length",
+            "n_contigs",
+            "n_bins",
+            GENOME_FINGERPRINT,
+            *QC_GENOME_COLUMNS,
+        )
+    if table == "contigs":
+        return ("name", "length", "genome_id", *QC_CONTIG_COLUMNS)
+    raise ValueError(f"table must be 'genomes' or 'contigs', got {table!r}.")
+
+
+def ordered_columns(table: str, columns: Iterable[object]) -> list[str]:
+    """*columns* of a table in the order a map lists them: metacooler's own
+    first, in the order of :func:`reserved_columns`, then the others as given.
+
+    Args:
+        table: ``"genomes"`` or ``"contigs"``.
+        columns: The table's columns (a data frame's ``columns`` will do).
+    """
+    held = [str(column) for column in columns]
+    reserved = [column for column in reserved_columns(table) if column in held]
+    first = set(reserved)
+    return [*reserved, *(column for column in held if column not in first)]
+
 
 # On-disk dtype *kinds* the core columns must have, as ``numpy.dtype.kind``
 # characters.  Deliberately a kind and not an exact dtype: a legitimately
@@ -974,39 +1024,42 @@ def _text_list_attr(group: h5py.Group, key: str, path: str) -> list:
     ]
 
 
-def _check_derived_columns(group: h5py.Group, table: str) -> None:
-    """The attributes of the derived columns of a table (see
-    docs/format.md#derived-columns): a ``depends_on`` is a list of non-empty
-    text, a ``tool`` a non-empty text.
+def _check_genome_columns(group: h5py.Group) -> None:
+    """The columns of ``/genomes`` that say what they are (see
+    docs/format.md#results-and-labels and docs/format.md#fingerprints): a
+    ``label`` attribute is a boolean, and the ``fingerprint`` column holds
+    unsigned 64-bit integers.
 
     Args:
-        group: ``/genomes`` or ``/contigs``.
-        table: Its name, for the message.
+        group: ``/genomes``.
 
     Raises:
-        MetaCoolerFormatError: If a column's ``depends_on`` or ``tool`` is not
-            what it must be.
+        MetaCoolerFormatError: If a column's ``label`` is not a boolean, or
+            ``fingerprint`` is not ``uint64``.
     """
     for name, column in group.items():
-        path = f"/{table}/{name}"
-        if "depends_on" in column.attrs:
-            depends = _text_list_attr(column, "depends_on", path)
-            if not depends or not all(
-                isinstance(value, str) and value for value in depends
-            ):
-                raise MetaCoolerFormatError(
-                    f"{path} attrs['depends_on'] must be a list of non-empty text"
-                )
-        if "tool" in column.attrs:
-            tool = column.attrs["tool"]
-            if isinstance(tool, bytes):
-                tool = tool.decode("utf-8", "replace")
-            elif isinstance(tool, np.generic):
-                tool = tool.item()
-            if not isinstance(tool, str) or not tool:
-                raise MetaCoolerFormatError(
-                    f"{path} attrs['tool'] must be a non-empty text, got {tool!r}"
-                )
+        if LABEL_ATTR not in column.attrs:
+            continue
+        value = np.asarray(column.attrs[LABEL_ATTR])
+        if (
+            value.size != 1
+            or value.dtype.kind not in "biu"
+            or value.item()
+            not in (
+                0,
+                1,
+            )
+        ):
+            raise MetaCoolerFormatError(
+                f"/genomes/{name} attrs[{LABEL_ATTR!r}] must be a boolean, got "
+                f"{column.attrs[LABEL_ATTR]!r}"
+            )
+    if GENOME_FINGERPRINT in group:
+        dtype = group[GENOME_FINGERPRINT].dtype
+        if dtype != np.uint64:
+            raise MetaCoolerFormatError(
+                f"/genomes/{GENOME_FINGERPRINT} must hold uint64 values, got {dtype}"
+            )
 
 
 def link_set_attributes(group: h5py.Group) -> LinkSetAttributes:
@@ -1975,9 +2028,8 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
         # --- per-group column lengths must agree, then cross-check counts ---
         n_genomes = _table_length(g, "genomes")
         n_contigs = _table_length(c, "contigs")
-        # --- what the derived columns were computed from ---
-        _check_derived_columns(g, "genomes")
-        _check_derived_columns(c, "contigs")
+        # --- the labels and the fingerprints of /genomes ---
+        _check_genome_columns(g)
         n_bins = _table_length(b, "bins")
         n_pixels = _table_length(p, "pixels")
         if n_pixels == 0:
@@ -2764,6 +2816,30 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
                 )
             )
 
+        try:
+            stale = _stale_genome_rows(path, target_group)
+        except (OSError, KeyError, ValueError, MetaCoolerFormatError) as exc:
+            results.append(
+                CheckResult(
+                    f"genome rows{suffix}",
+                    False,
+                    f"/genomes could not be checked against /contigs: {exc}",
+                )
+            )
+        else:
+            results.append(
+                CheckResult(
+                    f"genome rows{suffix}",
+                    not stale,
+                    f"{len(stale)} genome(s) hold other contigs than their "
+                    f"/genomes row was written for: {_quoted(stale)}. Readers do "
+                    "not show their results and QC columns; compute them "
+                    "again (docs/format.md#fingerprints)."
+                    if stale
+                    else "every /genomes row describes the contigs its genome holds",
+                )
+            )
+
         if deep:
             try:
                 problems = _deep_pixel_problems(path, target_group)
@@ -2781,6 +2857,33 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
             )
 
     return results
+
+
+def _stale_genome_rows(path: Path, group_path: str) -> list[str]:
+    """The genomes of a map whose ``/genomes`` row was written for other
+    contigs than they hold now (see
+    :func:`metacooler.io.columns.check_genomes`), by name."""
+    from metacooler.io.columns import check_genomes, label_columns
+
+    with h5py.File(path, "r") as f:
+        key = group_path.strip("/")
+        grp = f[key] if key else f
+        checked = check_genomes(
+            _decode_table_group(grp["genomes"]),
+            contig_names=grp["contigs"]["name"][()],
+            genome_ids=grp["contigs"]["genome_id"][()],
+            contig_lengths=grp["contigs"]["length"][()],
+            contig_bins=np.diff(grp["indexes"]["chrom_offset"][()]),
+            labels=label_columns(grp["genomes"]),
+        )
+    names = checked.table["name"].to_numpy(dtype=object)
+    return [str(name) for name in names[checked.stale]]
+
+
+def _quoted(names: Sequence[str], most: int = 5) -> str:
+    """The first *most* of *names*, quoted, and how many more there are."""
+    shown = ", ".join(repr(name) for name in names[:most])
+    return shown + (f" (+{len(names) - most} more)" if len(names) > most else "")
 
 
 def read_table(uri: str | Path, group: str) -> pd.DataFrame:

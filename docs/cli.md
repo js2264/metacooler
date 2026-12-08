@@ -571,7 +571,7 @@ and none re-bins a single contact.
 | Command | What it changes | Cost |
 |---------|-----------------|------|
 | [`reassign`](#reassign) | Which genome each contig belongs to — moving contigs, merging or splitting MAGs, renaming a genome, unbinning contigs — and everything that follows from it: the `/genomes` rows and their ids, the per-genome QC counts, and possibly the contig layout. | Seconds when the contigs keep their places (plus a copy of the file, in place or not); a rewrite of every pixel when restoring a genome-grouped layout means moving them ([why](#reassign-layout)). |
-| [`annotate`](#annotate) | The metadata columns of `/genomes` and `/contigs` — completeness, taxonomy, coverage, … — and the columns a tool computes from the map, declared [derived](format.md#derived-columns); never the assignment or the columns metacooler computes from it. | Seconds, plus a copy of the file in place. |
+| [`annotate`](#annotate) | The extra columns of `/genomes` and `/contigs` — completeness, taxonomy, depth, sample, … — and which columns of `/genomes` are [labels](format.md#results-and-labels); never the assignment or the columns metacooler computes from it. | Seconds, plus a copy of the file in place. |
 | [`normalize`](#normalize) | A weight column of `/bins` — ICE (by default genome by genome), NormCC or HiCzin — and never a pixel. Any other tool's normalization is stored the same way, from Python. | One pass over the pixels (tens for `ice`), plus a copy of the file and its full validation. |
 | [`dendrogram`](#dendrogram) | The `/dendrograms` group: hierarchical clusterings of the genomes and of each genome's contigs, from their contacts. | One pass over the pixels, plus a copy of the file. |
 | [`scaffolds`](#scaffolds) | The `/scaffolds` group: the scaffolds of the genomes, as pieces of their contigs, from an AGP file. | A copy of the file. |
@@ -635,14 +635,12 @@ command that reads a map while it is replaced, or a `MetaCooler`
 opened before, stops with an error rather than mixing two versions of the map:
 open it again. See [In-place writes](format.md#in-place-writes).
 
-`reassign` and `annotate` meet in one place: after a reassignment, the metadata
-of the genomes whose contigs changed still describes their old contigs, and
-`reassign` names them. Refresh those values with `annotate --replace`, from a
-QC run on the new bins. A column that a tool computed from the assignment, and
-declared so with `annotate --depends-on genome_id` — the scaffolds of each
-MAG — is not left stale: `reassign` drops it once a contig changes genome,
-with a warning naming the tool to run again (see
-[Derived columns](format.md#derived-columns)).
+`reassign` and `annotate` meet in one place: a reassignment empties the
+results of the genomes whose contigs it changes — a completeness, a
+classification, computed from their old contigs — and names them, and keeps
+their labels (see [Results and labels](format.md#results-and-labels)).
+Compute those results again on the new genomes and store them with
+`annotate --replace`.
 
 One option of another command also edits a map: [`qc --store`](#qc) writes the
 contact-quality block and the `qc_*` columns back into the map it measured.
@@ -784,9 +782,7 @@ What is rewritten, and what is not:
   `length`, `n_contigs` and `n_bins` are recomputed. So is
   `indexes/genome_offset`.
 - `/contigs` keeps its rows and every extra column; only `genome_id` changes
-  (and its two QC columns, with the QC block — below). A column declared
-  [derived](format.md#derived-columns) from the assignment is dropped once a
-  contig changes genome (below).
+  (and its two QC columns, with the QC block — below).
 - `/bins` and `/pixels` are untouched unless the layout has to be restored
   (below).
 
@@ -884,21 +880,15 @@ moving a pixel.
   so a run stopped meanwhile — `--inplace` included — leaves the source's
   block as it was. With `--no-qc` the block is dropped and
   [`qc --store`](#qc) can add one back later.
-- **Per-genome metadata columns.** Columns from the source `/genomes` table are
-  carried over for the genomes that survive, and a genome whose contig set
-  changed keeps values (completeness, contamination, …) that were computed for
-  a different set of contigs. Pass `--genomes` with a fresh table to replace
-  them. `/contigs` metadata columns are always still true — contigs are not
+- **Per-genome columns.** The extra columns of the source `/genomes` are
+  carried over for the genomes that survive. A genome whose contigs changed
+  has its [results](format.md#results-and-labels) (completeness,
+  contamination, …, computed from its old contigs) emptied, with a warning
+  that names it, and keeps its labels (`annotate --label`); a genome renamed
+  or renumbered keeps its contigs, and every value. Pass `--genomes` with a
+  fresh table to give the genomes all their columns instead: nothing is then
+  carried. `/contigs` columns are always still true — contigs are not
   modified.
-- **Columns computed from the assignment.** A column of either table that a
-  tool declared [derived](format.md#derived-columns) from `genome_id` — the
-  scaffolds metaTOR finds within each MAG — is dropped once a contig changes
-  genome or a genome is renamed, with a warning naming the tool that computes
-  it again, and so is what was computed from it: another derived column, a
-  weight, a link set. A `--genomes` table or a `--round`, which give the
-  genomes their metadata, drop every derived column of `/genomes`, and what
-  was computed from a column of `/genomes`. A reassignment that moves no
-  contig keeps them.
 - **`merge` compatibility.** [`merge`](#merge) requires identical contigs,
   genomes and ordering, so a reassigned file no longer merges with un-reassigned
   replicates. Reassign every replicate with the same table, or merge first and
@@ -931,9 +921,10 @@ metacooler reassign reps.mmetacool::entries/rep1 --contigs fixes.tsv -o rep1_v2.
 
 ### `annotate` { #annotate }
 
-Add, replace or drop the **metadata columns** of `/genomes` and `/contigs` in a
+Add, replace or drop the **extra columns** of `/genomes` and `/contigs` in a
 map that already exists — completeness and taxonomy from CheckM2 or GTDB-Tk,
-coverage from a depth table, anything that arrives after the map was built.
+depth from a depth table, the sample of each genome, anything that arrives
+after the map was built — and say which columns of `/genomes` are labels.
 Rows are matched by name; the genome assignment, the bins and the pixels are
 never touched: with `-o`, the cost is a copy of the map; with `--inplace`, a
 staged copy that replaces it (see [Edit an existing map](#edit)). **API:**
@@ -954,8 +945,7 @@ metacooler annotate METACOOL_PATH [--genomes T] [--contigs T] [OPTIONS] (-o OUT 
 | `--replace` | off | Allow changing the values of a column the map already has. |
 | `--missing` | `keep` | For a replaced column, what the rows the table does not list get. `keep`: their current value, so a short table is a patch. `na`: an empty value, so the table is authoritative. |
 | `--unmatched` | `warn` | What to do with the rows of a table that name no genome or contig of the map. `warn`: ignore them with a warning. `ignore`: ignore them silently (logged at debug level). `error`: refuse the tables before anything is written. A table that matches nothing at all is refused whatever this says. |
-| `--depends-on` | — | Declare the columns the tables give **derived**: computed from these (comma-separated or repeated), so that an edit that changes one drops them rather than leave values that no longer hold — `pixels` (the contacts), `genome_id` (the contig-to-genome assignment), or another column of the map, as `contigs.<name>` / `genomes.<name>`: neither one the tables give nor one metacooler computes. See [Derived columns](#annotate-derived). |
-| `--tool` | — | With `--depends-on`: the tool that computes the columns again, which the warning of an edit that drops them names — e.g. `"checkm lineage_wf"`. |
+| `--label` | — | Make these `/genomes` columns labels (comma-separated or repeated, as `<name>` or `genomes.<name>`): what you call the genomes — a sample, a note — which [`reassign`](#reassign) keeps when a genome's contigs change. A column the tables give, or one the map holds. Every other column is a result, which it empties then. See [Results and labels](#annotate-labels). |
 | `-o, --output` | — | Write an annotated copy here. Required unless `--inplace`. |
 | `--inplace` | off | Edit `METACOOL_PATH` itself. |
 | `-f, --force` | off | Overwrite the output if it already exists (only once the new file validates). An input is never overwritten. |
@@ -1019,39 +1009,36 @@ How rows and columns are matched:
   value there is refused before anything is written; `/genomes` metadata may
   hold any text.
 
-#### Derived columns { #annotate-derived }
+#### Results and labels { #annotate-labels }
 
-A column that a tool computes from the map itself — the scaffold of each
-contig, which metaTOR finds from the contacts within its MAG — holds only as
-long as what it was computed from. `--depends-on` says what that is, and the
-columns the tables give are stored **derived** (see
-[the format](format.md#derived-columns)): an edit that changes one of those
-drops them, with a warning naming `--tool`, rather than leave values that no
-longer hold. [`reassign`](#reassign) drops those computed from `genome_id`
-once a contig changes genome, [`merge`](#merge) those computed from the
-`pixels`, and `annotate` those computed from a column it adds, replaces or
-drops; the edits that only move rows (`binnify`, `zoomify`, a `reassign` that
-moves no contig) keep them.
+A column of `/genomes` is a **result**, computed from the genome's contigs —
+a completeness, a classification — unless it is a **label**, which names the
+genome — the sample it comes from, a note (see
+[the format](format.md#results-and-labels)). When a genome's contigs change,
+[`reassign`](#reassign) empties its results, which describe its old contigs,
+and keeps its labels. `--label` makes columns labels: one the run adds, or one
+the map holds already, with no table at all.
 
 ```bash
-# The completeness of each MAG, estimated from its contigs
-metacooler annotate gut_T0.metacool --inplace --genomes checkm.tsv \
-    --genomes-format "Bin Id" --depends-on genome_id --tool "checkm lineage_wf"
+# CheckM2's results, and the sample each MAG comes from
+metacooler annotate gut_T0.metacool --inplace \
+    --genomes mags.tsv --genomes-format Name --label sample
 
-# A column computed from another one: dropped when gc is replaced
-metacooler annotate gut_T0.metacool --inplace --contigs gc_norm.tsv \
-    --depends-on contigs.gc --tool my_script.py
+# A column the map holds is a label from now on
+metacooler annotate gut_T0.metacool --inplace --label curator_note
 ```
 
-An entry names what the column was computed from among what an edit may
-change: neither a column the same run gives nor one metacooler computes
-(`length`, `n_contigs`, the QC columns, …: name `pixels` or `genome_id`
-instead), and a name the map does not hold is refused, before anything is
-written. The columns written are what the run declares: a column given
-without `--depends-on` is metadata, unless it keeps its values, and with them
-what it was declared; `--depends-on` with values already held declares them
-again (logged as `redeclared`). The run's history records `depends_on` and
-`tool`. `MetaCooler.derived_columns` reads the declarations back.
+A label stays one until it is dropped, whatever values a later run gives it.
+metacooler's own columns (`name`, `length`, `n_contigs`, `n_bins`,
+`fingerprint`, the QC columns) are neither, and a `/contigs` column cannot be
+one: what was measured of a contig holds whatever genome it is in. The run's
+history records the labels it made, and `MetaCooler.labels` reads them back.
+
+The values the run gives describe the contigs each genome holds now. If a tool
+other than metacooler moved contigs since `/genomes` was written (its
+[fingerprints](format.md#fingerprints) say so), `annotate` writes `/genomes`
+as a reader reads it: the other results of those genomes empty, with a
+warning, and their fingerprints those of their contigs.
 
 Where it writes:
 
@@ -1227,10 +1214,10 @@ parameters, `spurious_cutoff` and `spurious_rule` (`<` or `<=`), for
     [Normalization weights](format.md#weights)). An edit that changes one drops
     the weight rather than leave a stale normalization: [`reassign`](#reassign)
     drops those that depend on `genome_id` — `ice --scope genome`, `hiczin` —
-    when a contig moves, [`annotate`](#annotate) those that depend on a
-    column it changed (a coverage, a site count), and every edit those that
-    depend on a [derived column](format.md#derived-columns) it drops. `binnify`, `merge`, `collect`, `extract`, `flatten` and the coarser
-    levels of `zoomify` keep no weight; the base level of `zoomify`, `cp` and
+    when a contig moves, and [`annotate`](#annotate) those that depend on a
+    column it changed (a coverage, a site count). `binnify`, `merge`,
+    `collect`, `extract`, `flatten` and the coarser levels of `zoomify` keep
+    no weight; the base level of `zoomify`, `cp` and
     `stack` copy them unchanged.
 
 ```bash
@@ -1437,9 +1424,7 @@ are. Metadata columns (completeness, coverage, …, whether from creation or
 [`annotate`](#annotate)) and the QC columns may differ: the merged map keeps
 the first input's metadata, and each difference in a metadata column is
 reported as a warning naming the input and the columns. The QC columns are
-summed ([below](#merge-qc)). A column that a tool declared
-[derived](format.md#derived-columns) from the contacts (`pixels`) is dropped,
-with a warning naming the tool: the summed contacts are other contacts.
+summed ([below](#merge-qc)).
 
 ```console
 metacooler merge A.metacool B.metacool [...] -o merged.metacool [OPTIONS]
@@ -1552,9 +1537,11 @@ metacooler binnify METACOOL_PATH --binsize N -o OUT.metacool [OPTIONS]
   artificial sequence which is then tiled, so a bin may span original contig
   boundaries. The output's contigs *are* the genomes (one per genome). Genomes
   with no contigs are skipped.
-- The [derived columns](format.md#derived-columns) are kept, declarations
-  included: a re-binning keeps every contact between two contigs. At
-  `--level genome`, those of `/genomes`.
+- The extra columns of `/genomes` and `/contigs` are kept, and the
+  [labels](format.md#results-and-labels) with them: a re-binning keeps every
+  contig of every genome. At `--level genome`, the extra columns of
+  `/genomes` are those of the output's contigs too, since its contigs are the
+  genomes.
 - Pixels are re-assigned and re-aggregated for the new layout; integer counts are
   widened to `int64` so a coarse bin pair cannot overflow.
 - At `--level contig` the re-binning keeps every pixel's row order, so the source

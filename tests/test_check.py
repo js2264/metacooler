@@ -52,6 +52,7 @@ class TestCheckSound:
             "structure",
             "dtypes",
             "cooler-compat",
+            "genome rows",
         }
 
     def test_deep_adds_a_full_pixel_scan(self):
@@ -154,7 +155,7 @@ class TestCheckCLI:
     def test_sound_file_exits_zero(self):
         r = _runner.invoke(cli, ["check", str(SOURCE)])
         assert r.exit_code == 0, r.output
-        assert "OK (5 checks passed)" in r.output
+        assert "OK (6 checks passed)" in r.output
 
     def test_a_collection_root_is_accepted(self):
         r = _runner.invoke(cli, ["check", str(COLLECTION)])

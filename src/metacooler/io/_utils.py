@@ -1260,7 +1260,9 @@ def _finalize_metacool_file(
     - Replaces ``/chroms`` with a soft-link to ``/contigs`` for cooler
       compatibility.
     - Writes the ``/genomes`` and ``/contigs`` HDF5 groups (with
-      fixed-length byte-string encoding).
+      fixed-length byte-string encoding), metacooler's columns first, and
+      ``/genomes/fingerprint``, the fingerprint of each genome's contigs
+      (see :func:`metacooler.io.columns.with_fingerprints`).
     - Strips the enum dtype from ``/bins/chrom`` and rewrites it as plain
       ``int32``.
     - Writes ``indexes/chrom_offset`` and ``indexes/genome_offset``.
@@ -1270,7 +1272,8 @@ def _finalize_metacool_file(
     Args:
         path: Path to the cooler file to finalize (opened in append mode).
         genomes: ``/genomes`` DataFrame with columns ``name``, ``length``,
-            ``n_contigs``, and ``n_bins``.
+            ``n_contigs``, and ``n_bins``, whose values describe the contigs
+            *contigs* gives each genome (a stored fingerprint is replaced).
         contigs: ``/contigs`` DataFrame with columns ``name``, ``length``,
             and ``genome_id``.
         chrom_offset: Pre-computed ``chrom_offset`` array of length
@@ -1300,7 +1303,14 @@ def _finalize_metacool_file(
             (see :func:`check_ascii_names`).  Checked before the first write,
             so a refused file is never left half-finalized.
     """
+    from metacooler.io.columns import with_fingerprints
+    from metacooler.schema import ordered_columns
+
     check_ascii_names(genomes, contigs)
+    # The fingerprint of each genome's contigs, which the values written for
+    # it describe, and metacooler's columns first, in the format's order.
+    genomes = with_fingerprints(genomes, contigs["name"], contigs["genome_id"])
+    contigs = contigs[ordered_columns("contigs", contigs.columns)]
     with h5py.File(path, "a") as f:
         # Recreate chroms as a soft link to contigs (cooler compat)
         if "chroms" in f:
@@ -1445,6 +1455,37 @@ def store_qc(
                 if column in group:
                     del group[column]
                 write_column(group, column, frame[column].to_numpy())
+            order_table_group(group, table)
+
+
+def order_table_group(group: h5py.Group, table: str) -> None:
+    """List the columns of a ``/genomes`` or ``/contigs`` group in the order a
+    map lists them (:func:`metacooler.schema.ordered_columns`): metacooler's
+    first.
+
+    HDF5 lists the members of a group in the order they were made, and moving
+    one out and back makes it the last: the columns from the first one out of
+    place on are moved so, in order. No value is read or written.
+
+    Args:
+        group: The table's group, open for writing.
+        table: ``"genomes"`` or ``"contigs"``.
+    """
+    from metacooler.schema import ordered_columns
+
+    current = list(group)
+    wanted = ordered_columns(table, current)
+    if current == wanted:
+        return
+    first = next(
+        i for i, (a, b) in enumerate(zip(current, wanted, strict=True)) if a != b
+    )
+    for name in wanted[first:]:
+        moving = f"{name}.moving"
+        while moving in group:
+            moving += "_"
+        group.move(name, moving)
+        group.move(moving, name)
 
 
 def _filter_by_genomes_and_contigs(
@@ -1573,7 +1614,8 @@ def contigs_view(
 
 
 def genomes_view(genomes: pd.DataFrame) -> pd.DataFrame:
-    """``/genomes`` keyed by name: ``genome``, then every other stored column.
+    """``/genomes`` keyed by name: ``genome``, then every other stored column
+    but the fingerprint, which only a reader checks.
 
     The table as ``dump -t genomes`` prints it and ``--filter genomes.*``
     reads it, a stored ``genome`` column shown as :func:`shown_names` says.
@@ -1585,7 +1627,10 @@ def genomes_view(genomes: pd.DataFrame) -> pd.DataFrame:
     Returns:
         A new frame, indexed as *genomes* (by genome id).
     """
-    view = genomes.drop(columns="name").rename(
+    from metacooler.schema import GENOME_FINGERPRINT
+
+    hidden = ["name", *(c for c in genomes.columns if c == GENOME_FINGERPRINT)]
+    view = genomes.drop(columns=hidden).rename(
         columns=shown_names(genomes.columns, "genomes")
     )
     view.insert(0, GENOME_KEY, genomes["name"])
@@ -1620,7 +1665,7 @@ def clusters_filter_frame(clusters: pd.DataFrame) -> pd.DataFrame:
 #: back keeps none of them, since they are the map's to compute.
 _DUMP_COMPUTED = {
     "contigs": frozenset({"length"}),
-    "genomes": frozenset({"length", "n_contigs", "n_bins"}),
+    "genomes": frozenset({"length", "n_contigs", "n_bins", "fingerprint"}),
 }
 
 

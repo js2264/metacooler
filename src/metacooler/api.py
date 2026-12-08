@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import logging
 import time
 from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
@@ -38,6 +39,7 @@ from metacooler.schema import (
     link_end_round,
     link_end_words,
     link_set_attributes,
+    ordered_columns,
     read_table,
 )
 from metacooler.schema import (
@@ -48,9 +50,12 @@ if TYPE_CHECKING:
     from typing import Literal
 
     from metacooler.dendrogram import Dendrogram
+    from metacooler.io.columns import GenomeCheck
     from metacooler.io.scaffolds import Scaffolds
 
 T = TypeVar("T")
+
+logger = logging.getLogger("metacooler")
 
 
 class _cached(Generic[T]):  # lowercase: a decorator, as cached_property is
@@ -551,24 +556,103 @@ class MetaCooler:
         once; every read of it checks first that the map's file was not
         replaced or written since the map was opened
         (:class:`~metacooler.MapChangedError` if it was).  The table has at
-        least the columns ``name`` (str), ``length`` (int), and ``n_contigs``
-        (int).
+        least the columns ``name`` (str), ``length`` (int), ``n_contigs``
+        (int) and ``n_bins`` (int), and metacooler's columns come first, in
+        the order docs/format.md gives them.
+
+        The table is checked against the contigs each genome holds now
+        (see docs/format.md#fingerprints): the sizes are counted from
+        ``/contigs``, and a genome whose row was written for other contigs
+        (:attr:`stale_genomes`) has its results and QC columns empty, with
+        a warning, rather than values that no longer describe it. Its
+        :attr:`labels` are kept.
 
         Returns:
             DataFrame indexed 0 … n_genomes-1 with one row per genome.
         """
-        return self._genomes_table
+        return self._genomes_checked.table
+
+    @property
+    def stale_genomes(self) -> list[str]:
+        """The genomes whose ``/genomes`` row was written for other contigs
+        than they hold now: its fingerprint is not the fingerprint of their
+        contigs (or, in a map that stores none, its contig or base count is
+        not theirs).
+
+        Their results and QC columns are empty in :attr:`genomes`: a writer
+        that changed their contigs without blanking them, as metacooler's
+        writers do, left values that no longer describe them (see
+        docs/format.md#fingerprints).
+
+        Returns:
+            Their names, in table order; empty when every row holds.
+        """
+        checked = self._genomes_checked
+        names = checked.table["name"].to_numpy(dtype=object)
+        return [str(name) for name in names[checked.stale]]
+
+    @property
+    def labels(self) -> list[str]:
+        """The labels of ``/genomes``: its columns that name the genomes
+        rather than describe their contigs (a sample, a colour, a note), which
+        no change of a genome's contigs empties. Every other column a tool or
+        a user added is a result, which ``reassign`` empties for a genome whose
+        contigs it changes (see docs/format.md#results-and-labels).
+        ``annotate --label`` marks them.
+
+        Returns:
+            Their names, in table order; empty when the map has none.
+        """
+        return list(self._labels)
 
     @_cached
-    def _genomes_table(self) -> pd.DataFrame:
+    def _labels(self) -> tuple[str, ...]:
+        from metacooler.io.columns import label_columns
+
+        with self.open() as grp:
+            return tuple(label_columns(grp["genomes"]))
+
+    @_cached
+    def _genomes_checked(self) -> GenomeCheck:
+        from metacooler.io.columns import check_genomes, named
+
         key = (
             self._group_path.lstrip("/") + "/genomes"
             if self._group_path != "/"
             else "genomes"
         )
-        table = read_table(self._store, key)
+        stored = read_table(self._store, key)
         self._check_unchanged()
-        return table
+        with self.open() as grp:
+            lengths = grp["contigs"]["length"][()]
+        checked = check_genomes(
+            stored,
+            contig_names=self._contig_names_raw,
+            genome_ids=self._contig_genome_ids,
+            contig_lengths=lengths,
+            contig_bins=np.diff(self._chrom_offset),
+            labels=self._labels,
+        )
+        names = checked.table["name"].to_numpy(dtype=object)
+        if checked.resized.any():
+            logger.warning(
+                "%s: the sizes /genomes stores for %d genome(s) are not what "
+                "their contigs count (%s); they are counted from /contigs.",
+                self.uri,
+                int(checked.resized.sum()),
+                named(names[checked.resized].tolist()),
+            )
+        if checked.stale.any():
+            logger.warning(
+                "%s: %d genome(s) hold other contigs than their /genomes row "
+                "was written for (%s): their results and QC columns are not "
+                "shown. Compute them again, or run 'metacooler qc --store' "
+                "for the QC columns.",
+                self.uri,
+                int(checked.stale.sum()),
+                named(names[checked.stale].tolist()),
+            )
+        return checked
 
     @property
     def contigs(self) -> pd.DataFrame:
@@ -593,7 +677,7 @@ class MetaCooler:
         )
         table = read_table(self._store, key)
         self._check_unchanged()
-        return table
+        return table[ordered_columns("contigs", table.columns)]
 
     # ------------------------------------------------------------------
     # Clustering rounds (see docs/format.md#clusters)
@@ -979,45 +1063,6 @@ class MetaCooler:
         return {**parameters, "depends_on": depends}
 
     # ------------------------------------------------------------------
-    # Derived columns (see docs/format.md#derived-columns)
-    # ------------------------------------------------------------------
-
-    @property
-    def derived_columns(self) -> dict[str, dict]:
-        """The derived columns of ``/genomes`` and ``/contigs``, by
-        ``<table>/<column>``: what each was computed from.
-
-        A tool declares a column it computes from the map derived (with
-        ``annotate``'s ``depends_on``), so that an edit that changes what it
-        was computed from drops it, rather than leave values that no longer
-        hold (see :mod:`metacooler.io.columns`). Each entry is a dict with
-        ``table``, ``column``, ``depends_on`` (``pixels``, ``genome_id``,
-        ``contigs/<column>`` or ``genomes/<column>`` entries) and ``tool``
-        (what computes it again, or ``None``). Read once and kept, and checked
-        on every read as :attr:`genomes` is.
-
-        Returns:
-            One entry per derived column, ``/genomes``' first, in table order;
-            empty when the map has none.
-        """
-        return copy.deepcopy(self._derived_columns)
-
-    @_cached
-    def _derived_columns(self) -> dict[str, dict]:
-        from metacooler.io.columns import derived_columns
-
-        with self.open() as grp:
-            return {
-                key: {
-                    "table": column.table,
-                    "column": column.name,
-                    "depends_on": list(column.depends_on),
-                    "tool": column.tool,
-                }
-                for key, column in derived_columns(grp).items()
-            }
-
-    # ------------------------------------------------------------------
     # Link sets (see docs/format.md#links)
     # ------------------------------------------------------------------
 
@@ -1276,12 +1321,38 @@ class MetaCooler:
 
     @_cached
     def _genome_grouped(self) -> bool:
-        """Whether ``genome_offset`` delimits each genome's contig block."""
+        """Whether ``genome_offset`` delimits each genome's contig block.
+
+        So the contig ordering says, but a map whose contigs are not laid out
+        genome by genome, or whose ``genome_offset`` does not delimit them --
+        written by a tool that changed ``/contigs/genome_id`` alone -- is read
+        as one in a custom order, with a warning: the genomes' contigs are
+        then found by their ``genome_id``.
+        """
         with self.open() as grp:
             ordering = grp.attrs.get("contig-ordering")
         if isinstance(ordering, bytes):
             ordering = ordering.decode()
-        return ordering in GENOME_GROUPED_ORDERINGS
+        if ordering not in GENOME_GROUPED_ORDERINGS:
+            return False
+        ids = self._contig_genome_ids
+        n_genomes = len(self._genome_offset) - 1
+        counts = np.bincount(ids, minlength=max(n_genomes, 0))
+        delimited = (
+            bool((ids[1:] >= ids[:-1]).all())
+            and len(counts) == n_genomes
+            and np.array_equal(self._genome_offset[1:], np.cumsum(counts))
+            and self._genome_offset[0] == 0
+        )
+        if not delimited:
+            logger.warning(
+                "%s: its contig ordering is %r, but its contigs are not laid "
+                "out genome by genome as indexes/genome_offset says; it is read "
+                "as a map in a custom order.",
+                self.uri,
+                ordering,
+            )
+        return delimited
 
     def _genome_id(self, genome: str) -> int:
         gid = self._genome_ids.get(genome)

@@ -92,9 +92,9 @@ def test_every_dump_is_keyed_by_name(plain: Path):
         "contig",
         "genome",
         "length",
-        "gc",
         "qc_intra_contig_short",
         "qc_intra_contig_long",
+        "gc",
     ]
     assert [row[:3] for row in contigs[1:]] == [
         ["c1", "MAG_1", "1000"],
@@ -143,8 +143,11 @@ def test_a_user_column_called_genome_or_contig_is_stored_as_user_(
     assert mc.genomes["user_genome"].tolist() == ["GCF_1", "GCF_2"]
     assert "genome" not in mc.contigs.columns and "genome" not in mc.genomes.columns
     row = _dump(path, "contigs")
-    assert row[0][:5] == ["contig", "genome", "length", "user_genome", "user_contig"]
-    assert row[1][:5] == ["c1", "MAG_1", "1000", "E.coli", "x"]
+    # metacooler's columns first: the QC columns come before the user's.
+    assert row[0][:3] == ["contig", "genome", "length"]
+    assert row[0][5:7] == ["user_genome", "user_contig"]
+    assert row[1][:3] == ["c1", "MAG_1", "1000"]
+    assert row[1][5:7] == ["E.coli", "x"]
 
 
 def test_annotate_stores_them_as_create_does(plain: Path, tmp_path: Path):

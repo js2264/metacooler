@@ -33,23 +33,38 @@ may break the interface, a patch release never does.
   of naming other units. A map without the group is read and written as
   before. See [the format](format.md#links).
   ([#46](https://github.com/js2264/metacooler/pull/46))
-- **Derived columns: a column of `/genomes` or `/contigs` that a tool
-  computes from the map says what it was computed from, and the edits that
-  change that drop it.** `metacooler annotate --depends-on ENTRY --tool TEXT`
-  (`annotate(depends_on=..., tool=...)`) declares the columns its tables give
-  derived: computed from the contacts (`pixels`), from the contig-to-genome
-  assignment (`genome_id`), or from another column (`contigs.<name>`,
-  `genomes.<name>`) — the completeness CheckM estimates for each MAG, say.
-  `reassign` drops those computed from the assignment once a contig changes
-  genome (and, with a `--genomes` table or a `--round`, the derived columns
-  of `/genomes`), `merge` those computed from the contacts, and `annotate`
-  those computed from a column it changes, each with a warning naming the
-  tool to run again, and with what was computed from them: another derived
-  column, a weight, a link set. `binnify`, `zoomify`, a reassignment that
-  moves no contig and every other edit keep them, declarations included.
-  `MetaCooler.derived_columns` reads the declarations back, and
-  `metacooler check` checks them. A column without one is metadata, as
-  before. See [the format](format.md#derived-columns).
+- **Results and labels: `reassign` no longer carries a value computed from a
+  genome's old contigs.** A column added to `/genomes` is a result of the
+  genome's contigs (a completeness, a contamination, a classification) unless
+  `metacooler annotate --label COLUMN` (`annotate(labels=[...])`) makes it a
+  label, which names the genome (a sample, a note) and carries the HDF5
+  attribute `label`. When `reassign` changes the contigs of a genome, it
+  empties that genome's results (`NaN`, or an empty text) and keeps its
+  labels, with a warning naming the genomes; a genome renamed or renumbered
+  keeps every value. Before, it kept them all, completeness and contamination
+  computed for other contigs included. `MetaCooler.labels` lists the labels.
+  See [the format](format.md#results-and-labels).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Fingerprints: each `/genomes` row says which contigs it was written
+  for.** A new column, `/genomes/fingerprint` (`uint64`), holds the XOR of a
+  hash of the names of the genome's contigs
+  (`metacooler.genome_fingerprints`). Every writer stores it; a reader
+  (`MetaCooler.genomes`, `dump`, `show`) counts `length`, `n_contigs` and
+  `n_bins` from `/contigs`, and does not show the results and QC columns of a
+  row written for other contigs than its genome holds — a tool other than
+  metacooler moved a contig — with a warning; `MetaCooler.stale_genomes` names
+  those genomes and `metacooler check` reports them (`genome rows`). The next
+  `annotate`, `qc --store` or `merge` writes the table as it is read. A map
+  without fingerprints is checked by its sizes. A genome-grouped map whose
+  contigs are not laid out genome by genome is read as a map in a custom
+  order, with a warning, rather than with wrong genome blocks. See
+  [the format](format.md#fingerprints).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **metacooler's columns come first.** `/genomes` lists `name`, `length`,
+  `n_contigs`, `n_bins`, `fingerprint` and the QC columns before any other,
+  and `/contigs` `name`, `length`, `genome_id` and its QC columns, on disk and
+  as read, whatever order an older map holds them in; `qc --store` no longer
+  appends its columns after a user's.
   ([#46](https://github.com/js2264/metacooler/pull/46))
 - **Scaffolds: the scaffolds of a map's genomes, stored in the map.** A tool
   that scaffolds the genomes of a map — metaTOR's `scaffold`, which orders
