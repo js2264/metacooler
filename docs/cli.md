@@ -759,11 +759,13 @@ with metacooler.staged_edit("sample.metacool") as staged:
 
 ### `reassign` { #reassign }
 
-Re-attribute contigs to genomes (MAGs) in a file that already exists, from a
+Move contigs between genomes (MAGs) in a file that already exists, from a
 new contig-to-genome table — a re-binning, a curation pass, a merge of two
 MAGs — or from one of the map's own [clustering rounds](format.md#clusters).
 The contact matrix is **never recomputed**: the contigs, their lengths and
-their bins are those of the source file and every pixel keeps its count.
+their bins are those of the source file and every pixel keeps its count. The
+new genomes are recorded as a [curation round](#reassign-curation) of the
+map's clusters.
 **API:** `metacooler.reassign` (`metacooler.io.reassign.reassign`).
 
 ```console
@@ -785,6 +787,8 @@ metacooler reassign METACOOL_PATH --round NAME -o OUT.metacool [OPTIONS]
 | `--layout` | `auto` | `auto`, `keep`, `genome-then-alpha`, or `genome-then-length` — see below. |
 | `--metadata` | — | JSON or YAML metadata file (no key metacooler writes itself — see `create pairs`). |
 | `--qc / --no-qc` | on | Keep the contact-quality block when the source carries one, for the new genomes — see [What a reassignment invalidates](#reassign-invalidates). With `--no-qc` the block and its `qc_*` columns are dropped and not replaced. |
+| `--record-as` | `curation_<k>` | Name of the [curation round](#reassign-curation) that records the new genomes, replacing a curation round of that name; a tool's round of that name is refused. Recorded whatever; by default, only when a contig moved and no round holds the new genomes already. |
+| `--no-record` | off | Record no curation round. |
 | `--chunksize` | `50000000` | Pixels read per chunk: remapped on the re-ordering path, and classified when the QC block is stored. |
 | `-f, --force` | off | Overwrite the output if it already exists. The previous file is replaced only once the new one has validated, and an input (the map, `--contigs`, `--genomes`, `--metadata`) is never overwritten. |
 | `-v, --verbose` / `-q, --quiet` | off | Debug logging / suppress INFO logging. |
@@ -819,7 +823,35 @@ its genomes, whichever tool wrote it (`dump -t clusters` lists them):
 - a round in which a contig is in two clusters is refused: an assignment puts
   each contig in one genome;
 - the clusters themselves are left as they are, and the reassignment's entry
-  in the map's history records the round.
+  in the map's history records the round; the genomes are the round's, so no
+  curation round is recorded.
+
+#### The curation, recorded { #reassign-curation }
+
+Each reassignment that moves a contig records the genomes it made as a
+[curation round](format.md#curation-rounds) of the map's `/clusters`:
+`curation_1`, then `curation_2`, …, one cluster per genome, named after it,
+with its contigs (`__unbinned__` is none), marked `"curation": true`, with the
+table or round it came from as its parameters. It records none when a round of
+the map holds the new genomes already — after `--round`, or a revert.
+`--record-as NAME` names the round (and records it whatever moved), and
+`--no-record` records none.
+
+The curation then stays in the map, next to the binning it started from:
+
+```bash
+metacooler reassign gut.metacool --contigs fixes.tsv --inplace     # curation_1
+metacooler reassign gut.metacool --contigs more.tsv --inplace      # curation_2
+metacooler dump gut.metacool -t clusters                           # the binning's rounds and both curations
+metacooler reassign gut.metacool --round curation_1 --inplace      # back to the first curation
+metacooler summary gut.metacool                                    # genomes: ... (round curation_1)
+```
+
+`dump -t clusters` gives each cluster's `genome`, the genome of the map whose
+contigs it holds exactly, and `summary` (`MetaCooler.genome_round`) the round
+the genomes are: both are computed on read, never stored. A binning tool that
+writes its run's rounds again — `metator pipeline` on the curated map —
+replaces its own rounds and keeps the curation rounds.
 
 #### The layout, and why a reassignment can cost a full rewrite { #reassign-layout }
 

@@ -767,6 +767,35 @@ class MetaCooler:
     def _all_clusters(self) -> pd.DataFrame:
         return self._clusters_of(None)
 
+    @property
+    def genome_round(self) -> str | None:
+        """The clustering round whose clusters are the map's genomes, if one
+        is.
+
+        The last round that holds one cluster per genome with contigs
+        (``__unbinned__`` is none), with exactly its contigs, whatever the
+        clusters are called. Computed from ``/contigs/genome_id`` each time a
+        map is opened, never stored, it follows a ``reassign``: one from a
+        table records the genomes it makes as a curation round, which it then
+        is, and ``reassign --round NAME`` makes it ``NAME``. Read once and
+        kept, and checked on every read as :attr:`genomes` is.
+
+        Returns:
+            The round's name; ``None`` when no round is the genomes (the map
+            has no ``/clusters``, or its genomes are made of several rounds,
+            or of none).
+        """
+        return self._genome_round
+
+    @_cached
+    def _genome_round(self) -> str | None:
+        from metacooler.io.clusters import genome_round
+
+        with self.open() as grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
+                return None
+            return genome_round(grp)
+
     def _clusters_of(self, rows: np.ndarray | None) -> pd.DataFrame:
         """:attr:`clusters`, of the clusters *rows* only (``None``: every one),
         their genome column computed from their own members alone."""

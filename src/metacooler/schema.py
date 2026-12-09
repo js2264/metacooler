@@ -365,6 +365,18 @@ CLUSTER_DUMP_KEYS = {"name": "cluster"}
 #: ``MetaCooler.clusters`` computes (the genome, and the parent's round), and
 #: the key ``dump`` names a cluster by.
 CLUSTER_RESERVED_COLUMNS = (CLUSTER_GENOME_COLUMN, "parent_round", "cluster")
+#: The key of a round's entry (``/clusters`` ``rounds``) that marks a curation
+#: round, ``true``: one the user made or brought rather than a tool's run --
+#: ``metacooler reassign`` records one per reassignment, ``metacooler clusters
+#: add`` adds one from a table. A tool that writes its run's rounds
+#: (``write_clusters``) keeps them.
+CURATION_KEY = "curation"
+
+
+def is_curation(entry: Mapping[str, object]) -> bool:
+    """Whether the round *entry* (of ``/clusters`` ``rounds``) is a curation
+    round (:data:`CURATION_KEY`)."""
+    return entry.get(CURATION_KEY) is True
 
 
 def cluster_rounds(clusters: h5py.Group) -> list[dict]:

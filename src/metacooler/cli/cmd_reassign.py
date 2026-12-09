@@ -1,4 +1,4 @@
-"""metacooler reassign command — re-attribute contigs to genomes (MAGs)."""
+"""metacooler reassign command — move contigs between genomes (MAGs)."""
 
 from __future__ import annotations
 
@@ -25,7 +25,20 @@ if TYPE_CHECKING:
 
 @cli.command(
     name="reassign",
-    help="Re-attribute contigs to genomes (MAGs) without re-binning contacts.",
+    short_help=(
+        "Move contigs between genomes, from a table or a clustering round; the "
+        "contacts are kept as they are."
+    ),
+    help=(
+        "Move contigs between genomes, from a table or a clustering round; the "
+        "contacts are kept as they are.\n\n"
+        "The new genomes are recorded as a curation round of the map's clusters "
+        "(curation_1, curation_2, ...; see [cyan]--record-as[/cyan]), which a "
+        "binning tool's next run keeps: [cyan]dump -t clusters[/cyan] compares "
+        "them with the binning, [cyan]reassign --round curation_1[/cyan] brings "
+        "a step of the curation back, and [cyan]summary[/cyan] names the round "
+        "the genomes are."
+    ),
 )
 @click.argument("metacool_path", type=MetaCoolURI(require_entry=True))
 @click.option(
@@ -132,6 +145,23 @@ if TYPE_CHECKING:
     ),
 )
 @click.option(
+    "--record-as",
+    "record_as",
+    default=None,
+    metavar="NAME",
+    help=(
+        "Name of the curation round that records the new genomes in the map's "
+        "clusters, replacing a curation round of that name. "
+        "[dim]\\[default: curation_<k>, the next number, recorded when a "
+        "contig moved and no round holds the new genomes already][/dim]"
+    ),
+)
+@click.option(
+    "--no-record",
+    is_flag=True,
+    help="Record no curation round of the new genomes.",
+)
+@click.option(
     "--chunksize",
     type=int,
     default=DEFAULT_CHUNKSIZE,
@@ -160,20 +190,30 @@ def cmd_reassign(
     layout: str,
     metadata: Path | None,
     qc: bool,
+    record_as: str | None,
+    no_record: bool,
     chunksize: int,
     force: bool,
     verbose: bool,
     quiet: bool,
 ) -> None:
-    """Re-attribute the contigs of an existing metacool file to other genomes.
+    """Move the contigs of a metacool file to other genomes.
 
     \b
-    The contact matrix is never recomputed: the contigs, their lengths and
-    their bins are those of the source file, and every pixel keeps its count.
-    Only the genome each contig belongs to changes, along with everything
-    derived from it — the /genomes table, the genome_id column, and (when the
-    layout has to be restored) the order the contigs are stored in. The new
-    assignment is a --contigs table, or a --round of the map's own clusters.
+    The new assignment is a --contigs table, or a --round of the map's own
+    clusters. The contact matrix is never recomputed: the contigs, their
+    lengths and their bins are those of the source file, and every pixel
+    keeps its count. Only the genome each contig belongs to changes, along
+    with everything derived from it — the /genomes table, the genome_id
+    column, and (when the layout has to be restored) the order the contigs
+    are stored in.
+
+    \b
+    The new genomes are recorded as a curation round of the map's clusters
+    (curation_1, curation_2, ...; see --record-as), which a binning tool's next
+    run keeps: [cyan]dump -t clusters[/cyan] compares them with the binning,
+    and [cyan]reassign --round curation_1[/cyan] brings a step of the curation
+    back. [cyan]summary[/cyan] names the round the genomes are.
     """
     from metacooler.cli._provenance import load_metadata_file, reconstruct_command
     from metacooler.cli.logging_utils import setup_logging
@@ -181,6 +221,11 @@ def cmd_reassign(
 
     setup_logging(verbose, command_name="metacooler reassign", quiet=quiet)
 
+    if no_record and record_as is not None:
+        raise click.UsageError(
+            "--record-as names the curation round to record; --no-record "
+            "records none. Pass one or the other."
+        )
     if (contigs_table is None) == (round_name is None):
         raise click.UsageError(
             "Pass the new assignment as a --contigs table or as a --round of "
@@ -227,4 +272,5 @@ def cmd_reassign(
         qc=qc,
         chunksize=chunksize,
         force=force,
+        record=False if no_record else record_as if record_as is not None else True,
     )

@@ -191,6 +191,29 @@ may break the interface, a patch release never does.
   when the genomes are clustered, so that an `annotate` replacing it drops
   them. See [Filtering with `--filter`](cli.md#filter).
   ([#47](https://github.com/js2264/metacooler/pull/47))
+- **`reassign` records the curation in the map: each reassignment that moves
+  a contig stores the genomes it made as a curation round of `/clusters`**,
+  `curation_1`, `curation_2`, …, one cluster per genome with its contigs,
+  marked `"curation": true`, with the table or round it came from
+  (`--record-as NAME` names it, `--no-record` records none; `record=` from
+  Python). `dump -t clusters` compares each step with the binning, and
+  `reassign --round curation_1` brings one back. A binning tool that writes
+  its run's rounds again with `write_clusters` — `metator pipeline` on the
+  curated map — replaces its own rounds and keeps the curation rounds, first;
+  `write_clusters(..., replace=False)` adds rounds to the map's instead, and
+  `drop_clusters(MAP, rounds=[...])` removes some. `MetaCooler.genome_round`
+  names the round the genomes are, computed on read: no pointer is stored. A
+  round kept whose clusters were split from those of a round that goes loses
+  those parents, with a warning. See
+  [the format](format.md#curation-rounds).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
+### Changed
+
+- `reassign`'s help says what it does: "Move contigs between genomes, from a
+  table or a clustering round; the contacts are kept as they are." It read
+  "without re-binning contacts", where binning meant making MAGs.
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 
 ### Fixed
 

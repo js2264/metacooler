@@ -33,6 +33,12 @@ Both run in place too, through a staged copy that replaces the map (see
 :mod:`metacooler.io.staging`); a re-grouping in place is refused for an entry
 of a collection, and for a map holding what it does not carry.
 
+Either path records the genomes it makes as a curation round of the map's
+``/clusters`` (:func:`metacooler.io.clusters.record_genomes`), which a tool's
+next run keeps: the curation stays in the map, ``reassign --round`` brings
+any step of it back, and ``MetaCooler.genome_round`` names the round the
+genomes are.
+
 ``layout="auto"`` picks between them by what the source file guaranteed: a
 genome-grouped file is regrouped so it stays one, and a file that never grouped
 its contigs (``fasta``/``alpha``/``cool``) is only relabelled, since there is no
@@ -70,7 +76,13 @@ from metacooler.io._utils import (
     write_cooler,
     write_metadata,
 )
-from metacooler.io.clusters import copy_clusters
+from metacooler.io.clusters import (
+    _rounds,
+    copy_clusters,
+    genome_round,
+    next_curation_name,
+    record_genomes,
+)
 from metacooler.io.colspec import CONTIGS_FORMAT_DEFAULT, GENOMES_FORMAT_DEFAULT
 from metacooler.io.columns import (
     blank_rows,
@@ -133,6 +145,7 @@ from metacooler.qc import (
 )
 from metacooler.schema import (
     CLUSTERS_GROUP,
+    CURATION_KEY,
     CUSTOM_ORDERING,
     DEFAULT_CHUNKSIZE,
     DENDROGRAMS_GROUP,
@@ -145,6 +158,8 @@ from metacooler.schema import (
     TAXONOMY_GROUP,
     ContigOrderStrategy,
     Layout,
+    _stored_names,
+    is_curation,
     ordered_columns,
     validate,
 )
@@ -1470,6 +1485,7 @@ def reassign(
     chunksize: int = DEFAULT_CHUNKSIZE,
     force: bool = False,
     keep_partial: bool = True,
+    record: bool | str = True,
 ) -> None:
     """Reassign the contigs of a metacool file to different genomes.
 
@@ -1494,7 +1510,8 @@ def reassign(
             given too, is used instead).  A cluster named as no genome (``NA``,
             ``-1``, ...) sends its contigs to ``__unbinned__``, as in a table.
             A round in which a contig is in two clusters is refused.  The
-            clusters themselves are left as they are.
+            clusters themselves are left as they are, and the genomes made are
+            the round's: no curation round is recorded (see *record*).
         contig_table_format: Which columns of the reassignment table hold the
             contig and the genome names, as accepted by
             :func:`metacooler.io.contigs.parse_contigs_table`:
@@ -1552,6 +1569,18 @@ def reassign(
             the run (``KeyboardInterrupt`` included), and logs that at INFO.
             The output path itself is never written by a failed run.  With
             *inplace*, a failure always removes the staged copy.
+        record: Record the new genomes as a curation round of the map's
+            ``/clusters`` (see docs/format.md#clusters): one cluster per
+            genome, named after it, with its contigs (``__unbinned__`` is
+            none), marked ``curation``, which a tool's next run of
+            :func:`~metacooler.write_clusters` keeps.  ``True`` (default)
+            names it ``curation_<k>``, the next number, and records it when
+            some contig moved and no round of the map holds the new genomes
+            already (``reassign --round``, or a revert, makes them a round's);
+            a name records it under that name whatever, replacing a curation
+            round of that name; ``False`` records none.  The round's
+            parameters are the table or round the assignment came from, and
+            *missing*.
 
     Raises:
         ValueError: If the output arguments are inconsistent, if *output* is
@@ -1561,7 +1590,8 @@ def reassign(
             storage mode is not ``symmetric-upper``, if the table names no
             contig of this file, if neither or both of a table and a *round*
             are given, or if the map has no such round, the round holds no
-            contig, or a contig is in two of its clusters.
+            contig, or a contig is in two of its clusters, or *record* names a
+            round of the map that is not a curation round, or is no round name.
         FileExistsError: If *output* exists and *force* is not set.
         MapLockedError: With *inplace*, if another process or thread holds the
             map's lock.
@@ -1605,6 +1635,7 @@ def reassign(
         _refuse_staging_an_input(output, inputs)
 
     mc = MetaCooler(uri)
+    recorded_as = _curation_name(mc, record)
     old_contigs = mc.contigs
     old_genomes = mc.genomes
     contig_names = old_contigs["name"].astype(str).tolist()
@@ -1805,6 +1836,14 @@ def reassign(
         genomes = _with_columns(genomes, new_qc.per_genome, QC_GENOME_COLUMNS)
         contigs = _with_columns(contigs, new_qc.per_contig, QC_CONTIG_COLUMNS)
 
+    # What the curation round records of how it was made.
+    curation_parameters: dict[str, object] = {
+        "table": (
+            str(contig_genome_map) if isinstance(contig_genome_map, str | Path) else ""
+        ),
+        "round": round,
+        "missing": missing,
+    }
     if inplace:
         # A staged file replaces the map once it validates (see
         # metacooler.io.staging): a copy of it, relabelled, or a new map with
@@ -1814,7 +1853,11 @@ def reassign(
         touches = (
             None
             if reorder
-            else ["genome_id", *(f"contigs/{c}" for c in QC_CONTIG_COLUMNS)]
+            else [
+                "genome_id",
+                *(f"contigs/{c}" for c in QC_CONTIG_COLUMNS),
+                *([] if recorded_as is None else [f"clusters/{recorded_as}"]),
+            ]
         )
         with staged_inplace(
             mc.uri, copy=not reorder, planned=mc, touches=touches
@@ -1852,6 +1895,14 @@ def reassign(
                     assignment_changed=moved,
                     labels=labels,
                 )
+            recorded = _record_curation(
+                staged,
+                "/" if reorder else mc._group_path,
+                recorded_as,
+                explicit=isinstance(record, str),
+                moved=moved,
+                parameters=curation_parameters,
+            )
         target_uri = mc.uri
     else:
         assert output is not None  # guaranteed by the argument check above
@@ -1892,6 +1943,14 @@ def reassign(
                     assignment_changed=moved,
                     labels=labels,
                 )
+            recorded = _record_curation(
+                staged,
+                "/",
+                recorded_as,
+                explicit=isinstance(record, str),
+                moved=moved,
+                parameters=curation_parameters,
+            )
             validate(staged)
         target_uri = str(target)
 
@@ -1909,6 +1968,93 @@ def reassign(
         len(genomes),
         target_uri,
     )
+    if recorded is not None:
+        logger.info(
+            "Recorded the genomes as the curation round %r of %s: "
+            "'metacooler reassign --round %s' brings them back.",
+            recorded,
+            target_uri,
+            recorded,
+        )
+
+
+def _curation_name(mc: MetaCooler, record: bool | str) -> str | None:
+    """The name of the curation round a reassignment of *mc* records, as
+    *record* says (see :func:`reassign`); ``None`` for none.
+
+    Raises:
+        ValueError: If *record* is no round name, or names a round of the map
+            that is not a curation round.
+    """
+    if record is False:
+        return None
+    if record is True:
+        return next_curation_name(mc.cluster_rounds)
+    if not isinstance(record, str):
+        raise ValueError(
+            f"record is True, False or the name of a round: got {record!r}."
+        )
+    _rounds([record])
+    held = {entry["name"]: entry for entry in mc.cluster_rounds}
+    if record in held and not is_curation(held[record]):
+        raise ValueError(
+            f"{record!r} is a clustering round of {mc.uri} that is not a "
+            "curation round: name the round of this reassignment otherwise."
+        )
+    return record
+
+
+def _record_curation(
+    path: Path,
+    group_path: str,
+    name: str | None,
+    *,
+    explicit: bool,
+    moved: bool,
+    parameters: dict[str, object],
+) -> str | None:
+    """Record the genomes of the map written at *path* as the curation round
+    *name* (see :func:`reassign`'s *record*): whatever, when its name was
+    *explicit*; otherwise when some contig *moved* and no round of the map is
+    the genomes already. Not when no genome but ``__unbinned__`` holds a
+    contig.
+
+    Returns:
+        The name recorded; ``None`` for none.
+    """
+    from metacooler._version import __version__
+
+    if name is None:
+        return None
+    with h5py.File(path, "r+") as f:
+        key = group_path.strip("/")
+        grp = f[key] if key else f
+        genome_ids = np.asarray(grp["contigs"]["genome_id"][()]).astype(np.int64)
+        unbinned = unbinned_genome_id(_stored_names(grp["genomes"]["name"]))
+        if unbinned is not None and np.all(genome_ids == unbinned):
+            logger.info("No curation round recorded: every contig is in %s.", UNBINNED)
+            return None
+        if not explicit:
+            if not moved:
+                return None
+            same = genome_round(grp)
+            if same is not None:
+                logger.info(
+                    "No curation round recorded: the genomes are those of round %r.",
+                    same,
+                )
+                return None
+        record_genomes(
+            grp,
+            {
+                "name": name,
+                "tool": "metacooler reassign",
+                "version": __version__,
+                CURATION_KEY: True,
+                "parameters": parameters,
+            },
+        )
+    return name
 
 
 def _insert_n_bins(

@@ -244,11 +244,12 @@ Optional. The clustering rounds of the latest run of a method that groups
 contigs into genomes, whatever the method: the successive steps of one binner
 ([metaTOR](https://github.com/koszullab/metaTOR) writes its overlapping,
 recursive and final clusters), the bin sets of several binners and the bins a
-refiner keeps from them, or clusters that share contigs. They are kept
-without being written into `/genomes` and `/contigs`, which hold the current
-assignment: `/clusters` says how a method reached one, and nothing requires
-them to agree (a later `reassign` changes `/genomes`, not `/clusters`;
-`reassign --round` makes a round the map's genomes). A cluster is a set of
+refiner keeps from them, or clusters that share contigs. Next to them, the
+curation rounds ([below](#curation-rounds)): the genomes each `reassign`
+made, and the rounds added from a table. They are kept without being written
+into `/genomes` and `/contigs`, which hold the current assignment:
+`/clusters` says how the map reached one, and nothing requires them to agree
+(`reassign --round` makes a round the map's genomes). A cluster is a set of
 contigs; a contig may be a member of several clusters, of one round or of
 several.
 
@@ -266,7 +267,8 @@ several.
 
 **`@rounds`**, a JSON list of objects, one per round, in the order the tool
 made them. Each has a `name` — non-empty, ASCII, unique — and any other keys:
-by convention `tool`, `version`, `parameters` and `date`.
+by convention `tool`, `version`, `parameters` and `date`; `"curation": true`
+marks a curation round.
 
 **`@digests`**, a JSON object: the digest of `contigs` when the group was
 written (see [Digests](#digests)). A group whose contigs changed since is not
@@ -289,7 +291,12 @@ exactly, which `MetaCooler.clusters` and `dump -t clusters` add after
 `length`. It is computed from `/contigs/genome_id` whenever a map is read, so
 it always says which clusters the map's current genomes are, whatever made
 them, and follows a `reassign`; `__unbinned__` is no genome. A stored
-`table/genome` is refused.
+`table/genome` is refused. Likewise **the round the genomes are**
+(`MetaCooler.genome_round`, which `metacooler summary` shows): the last round
+that holds one cluster per genome with contigs, with exactly its contigs. No
+pointer from `/genomes` to a round is stored: it would repeat
+`/contigs/genome_id`, and an edit by a tool that knows nothing of it would
+make it wrong.
 
 **`members/`**, one row per membership, sorted by `(cluster_id, contig_id)`,
 each pair at most once:
@@ -309,9 +316,11 @@ each pair at most once:
 
 Both are derived from `members/`, and `validate()` checks them against it.
 
-The group holds one run: writing clusters (`metacooler.write_clusters`)
-replaces it whole, and earlier runs are kept only as the provenance their tool
-leaves in the metadata. The commands that write a map from a map keep it:
+The group holds a tool's last run: writing clusters
+(`metacooler.write_clusters`) replaces its rounds, but for the curation rounds
+([below](#curation-rounds)), and earlier runs are kept only as the provenance
+their tool leaves in the metadata. The commands that write a map from a map
+keep the group:
 `annotate` and the `.mmetacool` entries as stored; `reassign` too, with the
 contig ids renumbered when it re-groups the contigs; `binnify` by contig and
 `zoomify`, whose contigs are those of their source (`binnify --level genome`
@@ -326,6 +335,30 @@ this group. Of the maps they write from it, those they copy keep it as stored �
 level of `zoomify`, a copy of the map — and those they rewrite drop it: a
 re-grouping `reassign`, `binnify`, `merge`, and the coarser levels of
 `zoomify`.
+
+#### Curation rounds { #curation-rounds }
+
+A curation round is one the user made or brought rather than a tool's run,
+marked `"curation": true` in `@rounds`. `metacooler reassign` records one per
+reassignment that moves a contig: the genomes it made, one cluster per
+genome, named after it, with its contigs (`__unbinned__` is none), as the
+round `curation_<k>` (the next number; `--record-as NAME` names it, `--no-record`
+records none), its parameters the table or round the assignment came from.
+It records none when a round of the map holds the new genomes already — after
+`reassign --round`, say, or a revert. The curation then stays in the map:
+`dump -t clusters` compares each step with the binning, and
+`reassign --round curation_1` brings one back. `metacooler clusters add`
+adds a round from a table as a curation round too.
+
+A tool writes the rounds of its run (`metacooler.write_clusters`): they
+replace the map's rounds, but for its curation rounds, which the run does not
+name; those are kept, first, as they were. So the next run of a binner on a
+curated map — `metator pipeline` again — starts its own rounds from scratch,
+as it does its genomes, and keeps the curation. `write_clusters(...,
+replace=False)` adds rounds to the map's instead, a round of the same name
+replaced. A round kept whose clusters were split from those of a round that
+goes loses those parents, with a warning; `drop_clusters` removes some
+rounds, or all of them.
 
 ### `/dendrograms` group { #dendrograms }
 

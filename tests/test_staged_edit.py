@@ -1324,7 +1324,11 @@ class TestWhatIsWritten:
         mc = MetaCooler(src)
         before = mc.store.read_bytes()
         with staged_edit(src, output=output, planned=mc) as staged:
-            reassign(src, _assignment(tmp_path), output=staged, force=True)
+            # A tool's own reassignment records no curation round, which its
+            # rounds would keep.
+            reassign(
+                src, _assignment(tmp_path), output=staged, force=True, record=False
+            )
             _annotate(staged, tmp_path)
             _store(staged)
             write_clusters(staged, *_rounds(staged))
@@ -1774,7 +1778,14 @@ class TestWhatAWeightDependsOn:
         with staged_edit(
             tiny_metacooler, planned=MetaCooler(tiny_metacooler)
         ) as staged:
-            reassign(tiny_metacooler, _assignment(tmp_path), output=staged, force=True)
+            # A tool's own reassignment records no curation round.
+            reassign(
+                tiny_metacooler,
+                _assignment(tmp_path),
+                output=staged,
+                force=True,
+                record=False,
+            )
             _annotate(staged, tmp_path, 3.5)
             mc = MetaCooler(staged)
             store_weights(
