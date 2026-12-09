@@ -280,7 +280,7 @@ click.rich_click.COMMAND_GROUPS = {
         },
         {
             "name": "Inspect",
-            "commands": ["info", "qc", "report", "tree", "attrs", "check"],
+            "commands": ["summary", "info", "qc", "report", "tree", "attrs", "check"],
         },
         {
             "name": "Manage collections",
@@ -340,6 +340,7 @@ from metacooler.cli import (  # noqa: E402, F401
     cmd_scaffolds,
     cmd_show,
     cmd_stack,
+    cmd_summary,
     cmd_taxonomy,
     cmd_tree,
     cmd_zoomify,

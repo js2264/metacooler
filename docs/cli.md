@@ -1363,7 +1363,7 @@ a history of constant size (see [the format](format.md#history)).
 Six commands store what other tools found of a map's contigs and genomes in
 the map itself, each in an optional group of its own, which every later edit
 keeps as long as it holds (see [the format](format.md)); `dump` prints them,
-and `tree` shows which a map holds. Each edits the map in place,
+and [`summary`](#summary) says which a map holds. Each edits the map in place,
 through a staged copy, under its lock (see [Edit an existing map](#edit)).
 
 | Command | What it stores | From |
@@ -2533,6 +2533,40 @@ metacooler show gut_T0.metacool -r contig_0_0:0-100000 \
 ---
 
 ## Inspect
+
+### `summary` { #summary }
+
+What a map holds, a line for each part: its assembly, its contacts, its
+genomes — how much of the assembly they hold, what is left unbinned, and the
+clustering round they are, if one is (`MetaCooler.genome_round`) —; then,
+marked `✔` held or `✗` not, its clustering rounds (the curation rounds
+starred), link sets, dendrograms, scaffolds, marker genes (how many genomes
+are ≥90 % complete and ≤5 % redundant, and ≥50 % and ≤10 %, as the MIMAG
+tiers), lineages, [aggregates](#annotate-aggregates), normalization weights
+and contact-quality block — and, for a part the map does not hold, the
+command that adds it. A group that no longer matches the map is marked `!`.
+**API:** `metacooler.ops.summary.summarize`.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--json` | off | Print the summary as JSON, its numbers unrounded. |
+
+```console
+$ metacooler summary gut.metacool
+gut.metacool
+ Assembly       182.4 Mb in 25,113 contigs, N50 12.3 kb
+ Contacts       512.3 M in 34.2 M pixels, 1,240,512 bins of 1.0 kb
+ Genomes        142 genomes, 121.3 Mb (66.5%); unbinned: 3,102 contigs, 61.1 Mb; the clusters of round curation_2
+ Clusters    ✔  6 round(s): overlapping, recursive, final, mge, curation_1*, curation_2* (* curation)
+ Links       ✔  mge_hosts (412 links, clusters/mge → genomes, 3 unresolved)
+ Dendrograms ✗  metacooler dendrogram
+ Scaffolds   ✔  3,210 scaffolds of 140 genome(s)
+ Markers     ✔  98 genome(s) ≥90% complete ≤5% redundant, 21 more ≥50% ≤10% (bacteria_odb10)
+ Taxonomy    ✔  135 of 142 genomes (GTDB-Tk)
+ Aggregates  ✔  gc (mean), depth (mean, share)
+ Weights     ✔  ice
+ QC          ✔  61.2% within contigs, 8.7% between the contigs of a genome, 30.1% between genomes
+```
 
 ### `info` { #info }
 

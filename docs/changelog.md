@@ -241,6 +241,17 @@ may break the interface, a patch release never does.
   abundance. See [the format](format.md#aggregates).
   ([#46](https://github.com/js2264/metacooler/pull/46))
 
+- **`metacooler summary`: what a map holds, a line for each part.** Its
+  assembly (length, contigs, N50), contacts and genomes — how much of the
+  assembly they hold, what is unbinned, and the clustering round they are —;
+  then, marked `✔` or `✗`, its clustering rounds (curation rounds starred),
+  link sets, dendrograms, scaffolds, marker genes (the genomes ≥90 % complete
+  and ≤5 % redundant, and ≥50 % and ≤10 %), lineages, aggregates, weights and
+  QC block, with the command that adds a part it lacks; a group that no
+  longer matches the map is marked `!`. `--json` prints it as JSON
+  (`metacooler.ops.summary.summarize`). See [the command](cli.md#summary).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
 ### Changed
 
 - **The help groups the commands that store results in a map**: *Edit an
