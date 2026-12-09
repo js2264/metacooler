@@ -242,7 +242,7 @@ wheels = [
 
 [[package]]
 name = "bump-my-version"
-version = "1.8.4"
+version = "1.8.7"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -258,9 +258,9 @@ dependencies = [
     { name = "wcmatch", version = "11.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "wcmatch", version = "12.0.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/b6/3c/931d0a84b9db46341a14f4b8877f9d0f8ad66acfbecbd56616dceb2b2755/bump_my_version-1.8.4.tar.gz", hash = "sha256:c9f4a87e467eda354d1793fecbdc642872b1b68687b00b62054ce6be74751a68", size = 1126606, upload-time = "2026-11-26T16:34:05.933Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/72/99/096593f3343832349bd22cab93baedee5c253abc166cff26755a16ab6bf0/bump_my_version-1.8.7.tar.gz", hash = "sha256:eccdf7b3011c61a465ef7b3d6863131a588ce8eca472747213c2cc13800a3e85", size = 1133093, upload-time = "2026-12-01T13:55:38.571Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/58/a4/356eb12c4489a4c317efddcb2f64b374381a6f24fa924b42771d2beb960b/bump_my_version-1.8.4-py3-none-any.whl", hash = "sha256:bacfff9df9304873485843f17d16ca9810ec16fe753489b4862fe46616caba91", size = 70192, upload-time = "2026-11-26T16:34:04.488Z" },
+    { url = "https://files.pythonhosted.org/packages/ed/0e/e7583f6e5f96e892848c03adaaa1b9c0e373725542aacb5e64da85933f1a/bump_my_version-1.8.7-py3-none-any.whl", hash = "sha256:22e3319c2e52e9df07af47ae58f099e9f97bd5b6daa29a3557455783e2f953c5", size = 70781, upload-time = "2026-12-01T13:55:36.936Z" },
 ]
 
 [[package]]
@@ -4390,14 +4390,14 @@ wheels = [
 
 [[package]]
 name = "pyfaidx"
-version = "0.9.3"
+version = "0.9.4"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "packaging" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/f8/71/aa2fa4fd038ddb073a8c6b6b0420bd89bd2367e2535ec3f4f659f40c8e04/pyfaidx-0.9.3.tar.gz", hash = "sha256:0ec4daf53587fb06fa5f81056c6932eb5cfa71d5d994c6bb01276e567a1806e2", size = 91024, upload-time = "2026-11-28T19:57:46.945Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/92/78/c9b4aecbe5204ff06d0d820bbfc8de57cb9ee10239c047082a6339b6c900/pyfaidx-0.9.4.tar.gz", hash = "sha256:572adc90ebaf37bb6b68dc7531cbe89994b0613588bac90692933a46d4aff0bd", size = 91772, upload-time = "2026-12-01T15:44:40.405Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/62/1d/9782884763688cc9c2ee8c3e0f1994abf73335062f700d0c2ed7ce642349/pyfaidx-0.9.3-py3-none-any.whl", hash = "sha256:486e3fb6e6226a1d472096e884533f3cc2725363d2a2674baf5dc88a036cd33e", size = 33843, upload-time = "2026-11-28T19:57:45.865Z" },
+    { url = "https://files.pythonhosted.org/packages/89/30/77635625ad16c1461a80fcbfb7b2ad7653ddd71769157121c1ccdaf1f135/pyfaidx-0.9.4-py3-none-any.whl", hash = "sha256:157c72e6cd857a473b683aa051d3dcd0a30305454f4c5a71a537c11a96ae5f16", size = 34051, upload-time = "2026-12-01T15:44:39.208Z" },
 ]
 
 [[package]]
