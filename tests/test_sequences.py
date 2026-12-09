@@ -22,6 +22,7 @@ from pathlib import Path
 import h5py
 import numpy as np
 import pytest
+from _cli_output import flat
 from click.testing import CliRunner
 
 import metacooler
@@ -297,7 +298,7 @@ def test_summary_and_tree_show_them(stored: Path, tmp_path: Path, assembly: Path
     assert line(plain) == ("✗", "metacooler sequences add, or create --fasta")
     result = CliRunner().invoke(cli, ["tree", str(stored)])
     assert result.exit_code == 0, result.output
-    assert "sequences" in result.output and "packed" in result.output
+    assert "sequences" in flat(result.output) and "packed" in flat(result.output)
 
 
 def test_a_map_made_without_an_assembly_has_none(tmp_path: Path):
@@ -799,19 +800,19 @@ def test_cli_add_check_export_and_drop(tmp_path: Path, assembly: Path):
     path = _map(tmp_path / "plain.metacool")
     runner = CliRunner()
     result = runner.invoke(cli, ["sequences", "check", str(path)])
-    assert result.exit_code != 0 and "holds no sequences" in result.output
+    assert result.exit_code != 0 and "holds no sequences" in flat(result.output)
     result = runner.invoke(
         cli, ["sequences", "add", str(path), "--fasta", str(assembly), "--md5-only"]
     )
     assert result.exit_code == 0, result.output
     assert not _sequences(path).has_bases
     result = runner.invoke(cli, ["sequences", "check", str(path)])
-    assert result.exit_code != 0 and "--fasta" in result.output
+    assert result.exit_code != 0 and "--fasta" in flat(result.output)
     result = runner.invoke(
         cli, ["sequences", "check", str(path), "--fasta", str(assembly)]
     )
     assert result.exit_code == 0, result.output
-    assert "holds the bases of the 8 contig(s)" in result.output
+    assert "holds the bases of the 8 contig(s)" in flat(result.output)
     result = runner.invoke(
         cli, ["sequences", "add", str(path), "--fasta", str(assembly)]
     )
@@ -819,13 +820,13 @@ def test_cli_add_check_export_and_drop(tmp_path: Path, assembly: Path):
     assert "sequences add" in MetaCooler(path).metadata["commands"][-1]
     result = runner.invoke(cli, ["sequences", "check", str(path)])
     assert result.exit_code == 0, result.output
-    assert "have the md5s it records" in result.output
+    assert "have the md5s it records" in flat(result.output)
     out = tmp_path / "all.2bit"
     result = runner.invoke(cli, ["sequences", "export", str(path), "-o", str(out)])
     assert result.exit_code == 0, result.output
     assert set(_read_twobit(out)) == set(LENGTHS)
     result = runner.invoke(cli, ["sequences", "export", str(path), "-o", str(out)])
-    assert result.exit_code != 0 and "exists" in result.output
+    assert result.exit_code != 0 and "exists" in flat(result.output)
     result = runner.invoke(
         cli,
         [
@@ -846,12 +847,12 @@ def test_cli_add_check_export_and_drop(tmp_path: Path, assembly: Path):
     result = runner.invoke(
         cli, ["sequences", "check", str(path), "--fasta", str(other)]
     )
-    assert result.exit_code != 0 and "u1" in result.output
+    assert result.exit_code != 0 and "u1" in flat(result.output)
     result = runner.invoke(cli, ["sequences", "drop", str(path)])
     assert result.exit_code == 0, result.output
     assert MetaCooler(path).sequences is None
     result = runner.invoke(cli, ["sequences", "drop", str(path)])
-    assert result.exit_code == 0 and "nothing to drop" in result.output
+    assert result.exit_code == 0 and "nothing to drop" in flat(result.output)
 
 
 def test_cli_check_names_bases_that_changed(stored: Path):
@@ -859,7 +860,7 @@ def test_cli_check_names_bases_that_changed(stored: Path):
         f["sequences/packed"][0] = f["sequences/packed"][0] ^ 0xFF
     result = CliRunner().invoke(cli, ["sequences", "check", str(stored)])
     assert result.exit_code != 0
-    assert "whose md5 is not the one recorded" in result.output
+    assert "whose md5 is not the one recorded" in flat(result.output)
 
 
 def test_cli_create_stores_them_unless_told_not_to(tmp_path: Path, assembly: Path):
@@ -931,6 +932,6 @@ def test_cli_fasta_writes_from_the_map_without_an_assembly(
     plain = _map(tmp_path / "plain.metacool")
     result = runner.invoke(cli, ["fasta", str(plain), "-o", str(tmp_path / "none")])
     assert result.exit_code != 0
-    assert "give the assembly it was made from (--fasta)" in result.output
+    assert "give the assembly it was made from (--fasta)" in flat(result.output)
     first = (tmp_path / "out" / "MAG_C.fa").read_text().splitlines()[0]
     assert first == ">c1"
