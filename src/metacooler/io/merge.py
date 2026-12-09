@@ -654,6 +654,29 @@ def _n_pixels(uri: str) -> int:
         return len(f["pixels"]["bin1_id"])
 
 
+def _copy_table_without_qc(fsrc: h5py.Group, fdst: h5py.Group, table: str) -> None:
+    """Copy the table *table* (``genomes`` or ``contigs``) of the map *fsrc*
+    into *fdst*, in place of any there, but its QC columns
+    (:func:`~metacooler.qc.is_qc_column`).
+
+    Column by column, into a group that lists its columns in the order they
+    are copied, as metacooler's writers make it, rather than whole and then
+    trimmed: with HDF5 1.12 (h5py 3.8 and 3.9), deleting columns from a group
+    just copied whole, six columns or more left, makes the next copy of a
+    group fail ("can't insert duplicate key") and leaves the library in a
+    state that crashes a later write.
+    """
+    source = fsrc[table]
+    if table in fdst:
+        del fdst[table]
+    target = fdst.create_group(table, track_order=True)
+    for key, value in source.attrs.items():
+        target.attrs[key] = value
+    for column in source:
+        if not is_qc_column(table, column):
+            source.copy(column, target, name=column)
+
+
 def _write_empty_merge(
     first: str,
     output: str,
@@ -933,20 +956,12 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         # table is the sum of every input, so counts copied from one of them
         # would understate it while looking authoritative. The summed ones, if
         # the inputs' add up, are stored below.
-        if "genomes" in fdst:
-            del fdst["genomes"]
-        fdst.copy(fsrc["genomes"], "genomes")
-        for key in [k for k in fdst["genomes"] if is_qc_column("genomes", k)]:
-            del fdst["genomes"][key]
+        _copy_table_without_qc(fsrc, fdst, "genomes")
 
         # Copy contigs (overwrites the chroms-compatible one), minus their two
         # QC columns for the same reason as the genomes' -- only those: any
         # other qc_* column there is a user's contig metadata.
-        if "contigs" in fdst:
-            del fdst["contigs"]
-        fdst.copy(fsrc["contigs"], "contigs")
-        for key in [k for k in fdst["contigs"] if is_qc_column("contigs", k)]:
-            del fdst["contigs"][key]
+        _copy_table_without_qc(fsrc, fdst, "contigs")
 
         # Soft link chroms -> contigs
         if "chroms" in fdst:

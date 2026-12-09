@@ -35,7 +35,7 @@ from metacooler.io.merge import merge
 from metacooler.io.reassign import _not_carried_by_regroup, reassign
 from metacooler.ops.binnify import binnify
 from metacooler.ops.qc import qc
-from metacooler.qc import QC_GENOME_COLUMNS
+from metacooler.qc import QC_GENOME_COLUMNS, is_qc_column
 from metacooler.schema import (
     Layout,
     MetaCoolerFormatError,
@@ -538,6 +538,34 @@ def test_merge_writes_the_genomes_as_a_reader_reads_them(mapped: Path, tmp_path:
     genomes = mc.genomes.set_index("name")
     assert _empty(genomes.at["MAG_B", "completeness"])
     assert genomes.at["MAG_C", "completeness"] == 55.0
+
+
+def test_merge_copies_the_tables_but_their_qc_columns(mapped: Path, tmp_path: Path):
+    """merge copies /genomes and /contigs column by column, but their QC
+    columns: the order of the columns, the labels and the attributes of the
+    groups as they were. Copied whole and then trimmed, a /genomes of more
+    than 8 columns made HDF5 1.12 (h5py 3.8 and 3.9) fail to copy /contigs
+    next, and crash a later write."""
+
+    def columns(f: h5py.File) -> dict[str, list[str]]:
+        return {
+            table: [column for column in f[table] if not is_qc_column(table, column)]
+            for table in ("genomes", "contigs")
+        }
+
+    with h5py.File(mapped, "r+") as f:
+        f["genomes"].attrs["note"] = "kept"
+        expected = columns(f)
+    assert len(expected["genomes"]) > 6
+    other = tmp_path / "other.metacool"
+    shutil.copy(mapped, other)
+    out = tmp_path / "merged.metacool"
+    merge([mapped, other], out)
+    with h5py.File(out, "r") as f:
+        assert columns(f) == expected
+        assert f["genomes"].attrs["note"] == "kept"
+        assert is_label(f["genomes"]["sample"])
+    assert MetaCooler(out).labels == ["sample"]
 
 
 def test_annotate_stores_the_fingerprints_an_older_map_lacks(

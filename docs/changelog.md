@@ -157,6 +157,16 @@ may break the interface, a patch release never does.
   [the format](format.md#digests).
   ([#46](https://github.com/js2264/metacooler/pull/46))
 
+### Fixed
+
+- `merge` no longer fails with HDF5 1.12 (h5py 3.8 and 3.9) when `/genomes`
+  holds its QC columns and six other columns or more. It copied the table
+  whole, then deleted the QC columns of the copy, and HDF5 1.12 then failed
+  to copy `/contigs` ("can't insert duplicate key"), leaving the library in
+  a state that crashed the next write. It now copies both tables column by
+  column, without their QC columns.
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
 ## [0.6.0] - 2026-12-06
 
 ### Added

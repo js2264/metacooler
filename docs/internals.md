@@ -166,6 +166,10 @@ The column order is `schema.ordered_columns`: metacooler's first. `_finalize_met
 
 **`count` dtype**: never hard-cast pixel counts to `int32` when copying — aggregation (`binnify`, `merge`) writes `int64` and a blind cast wraps. Use `io/_utils.resolve_count_dtype()`.
 
+### Copying a table, not trimming a copy { #copying-tables }
+
+**Never copy a group whole and then delete columns from the copy in the same session.** With HDF5 1.12 (h5py 3.8 and 3.9), deleting datasets from a group just copied whole, six links or more left, makes the next `copy` of a group fail ("can't insert duplicate key"), and leaves the library in a state that crashes a later write, in another test. Copy the columns you keep, one by one, into a group made with `track_order=True`, as `merge._copy_table_without_qc` and `annotate`'s rebuild of a table do. The bounds job (h5py 3.8) is what catches it.
+
 ### Names are ASCII { #ascii }
 
 **Contig and genome names must be ASCII**, enforced by `io/_utils.check_ascii_names` (rules in `schema.ascii_violations`). `/contigs` is cooler's `/chroms` and cooler decodes *every* column of it with an ASCII `.astype("U")`, so one accented byte — in `name` or in a `--contigs` metadata column — yields a file that passes every structural check and then raises `UnicodeDecodeError` in `cooler.Cooler()`, hence in `MetaCooler()`. `/genomes/name` is checked for the mirror reason: cooler never reads that group, but `aggregate --level genome` hands those names to `cooler.create_cooler` as chrom names. Extra `/genomes` columns are deliberately *not* checked — accented taxonomy is legal metadata cooler never sees. The check runs three times on purpose: early in `from_pairs`/`from_cool` (before hours of binning), inside `_finalize_metacool_file` (so no writer can emit a bad file), and in `schema.validate()` (so a file that already exists is named rather than vouched for).
