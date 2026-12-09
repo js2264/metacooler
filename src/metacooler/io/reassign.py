@@ -154,6 +154,7 @@ from metacooler.qc import (
     unbinned_genome_id,
 )
 from metacooler.schema import (
+    AGGREGATE_ATTR,
     CLUSTERS_GROUP,
     CURATION_KEY,
     CUSTOM_ORDERING,
@@ -1035,8 +1036,9 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
     from their rounds, table and members) and the ``metadata``.  Anything else
     the map holds -- another group or dataset at its root, a root attribute,
     another pixel column or index, an attribute of a table or of one of its
-    columns (but a weight's, and the ``label`` of a ``/genomes`` column),
-    anything else in ``/clusters`` -- is not written.
+    columns (but a weight's, the ``label`` of a ``/genomes`` column and the
+    ``aggregate`` of a ``/contigs`` column), anything else in ``/clusters`` --
+    is not written.
     """
     from metacooler.io.weights import weight_columns
 
@@ -1069,11 +1071,13 @@ def _not_carried_by_regroup(mc: MetaCooler) -> list[str]:
                     table == "bins" and key in weights
                 ):
                     continue
-                # A label of /genomes is marked again (mark_labels).
+                # A label of /genomes is marked again (mark_labels), and so
+                # are the aggregates of /contigs (mark_aggregates).
                 lost = sorted(
                     name
                     for name in column.attrs
                     if not (table == "genomes" and name == LABEL_ATTR)
+                    and not (table == "contigs" and name == AGGREGATE_ATTR)
                 )
                 if lost:
                     dropped.append(

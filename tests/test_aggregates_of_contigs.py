@@ -290,10 +290,28 @@ def test_a_clash_with_the_maps_aggregates(mapped: Path, tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def test_the_writers_keep_them(mapped: Path, tmp_path: Path):
+def test_the_writers_keep_them(
+    mapped: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
     annotate(
         mapped, inplace=True, aggregates={"gc": ["mean"], "depth": ["mean", "share"]}
     )
+    # A re-grouping declares them again: it does not say it leaves them out,
+    # and does it in place.
+    from metacooler.io.reassign import _not_carried_by_regroup
+
+    assert _not_carried_by_regroup(MetaCooler(mapped)) == []
+    in_place = tmp_path / "in_place.metacool"
+    import shutil
+
+    shutil.copy(mapped, in_place)
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(in_place, {"a3": "MAG_B"}, inplace=True, layout="genome-then-alpha")
+    assert "without what it holds besides" not in caplog.text
+    assert MetaCooler(in_place).aggregates == {
+        "gc": ["mean"],
+        "depth": ["mean", "share"],
+    }
     relabelled = tmp_path / "relabelled.metacool"
     reassign(mapped, {"a3": "MAG_B"}, relabelled, layout="keep")
     regrouped = tmp_path / "regrouped.metacool"
