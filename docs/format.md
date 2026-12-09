@@ -469,7 +469,9 @@ assignment); `reassign` keeps those whose genomes kept their contigs,
 genomes and contigs renumbered — the dendrogram of the genomes when each of
 its genomes did, and that of a genome's contigs when the genome did, since a
 distance is of the two units' contacts and hits alone — and drops the others,
-naming them; `binnify` by contig and
+naming them. The dendrogram of all the genomes also goes when a genome is
+made, which it would not place; one of genomes chosen by name
+(`dendrogram --genomes`) stays. `binnify` by contig and
 `zoomify` keep it (a re-binning keeps every contact between two contigs)
 unless it was balanced, since no weight is carried; `binnify --level genome`
 and `merge` drop it, saying so. `create` and `collect` write maps without
@@ -577,7 +579,8 @@ edit keep it as stored, unless the edit changes what it `depends_on` (a
 `/contigs` column it names, a weight it was balanced with, replaced by
 `store_weights` or dropped with the assignment, a clustering round it reads).
 `reassign` keeps the sets whose units it only renumbers or renames (a
-genome renamed keeps its contigs, and its links); of a set that depends on
+genome renamed keeps its contigs, and its links; `__unbinned__` is no
+genome, so its contigs making a genome whole make a new one); of a set that depends on
 the assignment — every set with an end of genomes — it keeps the links that
 still hold ([below](#links-reassign)).
 `write_clusters` keeps the sets of a round it writes again with the same
@@ -601,7 +604,9 @@ re-groups the contigs, drops the group, naming it.
 #### What a reassignment keeps of a set { #links-reassign }
 
 A genome *changed* when a reassignment changed its contigs: one renamed or
-renumbered, or whose contigs only moved to other rows, did not. A unit is
+renumbered, or whose contigs only moved to other rows, did not.
+`__unbinned__` is no genome: its contigs making a genome whole make a new
+genome, and a genome whose contigs all go to `__unbinned__` changed. A unit is
 *touched* when it holds a contig of a genome that changed, and so is a source
 of a set found from the contacts (`pixels`; either unit of an undirected
 set) that holds a contig in contact with such a contig, or with a member of a

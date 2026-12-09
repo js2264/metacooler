@@ -966,6 +966,42 @@ def test_that_of_the_genomes_stays_when_its_genomes_do(tree_map: Path):
     validate(tree_map, full=True)
 
 
+@pytest.mark.parametrize("inplace", [False, True], ids=["new-file", "in-place"])
+def test_a_genome_made_drops_that_of_all_the_genomes(
+    tree_map: Path, inplace: bool, caplog: pytest.LogCaptureFixture
+):
+    """u1 goes from __unbinned__ to a new genome, MAG_D: each genome of the
+    dendrogram of the genomes keeps its contigs, but it would not place
+    MAG_D, so it goes; those of the contigs of MAG_A and MAG_B stay."""
+    before = _by_name(MetaCooler(tree_map))
+    out = tree_map if inplace else tree_map.with_name("out.metacool")
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(
+            tree_map,
+            {"u1": "MAG_D"},
+            None if inplace else out,
+            inplace=inplace,
+            layout="keep",
+        )
+    after = _by_name(MetaCooler(out))
+    assert sorted(after) == ["MAG_A", "MAG_B"]
+    assert _same_trees(after, {name: before[name] for name in after})
+    assert (
+        "Dropped 1 of the 3 dendrogram(s), whose genomes' contigs changed: the "
+        "dendrogram of the genomes, which lacks the new genome(s) MAG_D."
+    ) in caplog.text
+    validate(out, full=True)
+
+
+def test_that_of_genomes_named_stays_when_a_genome_is_made(tree_map: Path):
+    """Of genomes selected by name, a genome made since is not one of them."""
+    compute_dendrograms(tree_map, genomes=["MAG_A", "MAG_B"])
+    before = _by_name(MetaCooler(tree_map))
+    reassign(tree_map, {"u1": "MAG_D"}, inplace=True, layout="keep")
+    assert _same_trees(_by_name(MetaCooler(tree_map)), before)
+    validate(tree_map, full=True)
+
+
 def test_a_renamed_genome_keeps_them_under_its_name(tree_map: Path):
     before = _by_name(MetaCooler(tree_map))
     reassign(

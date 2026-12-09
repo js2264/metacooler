@@ -963,6 +963,7 @@ def _write_relabelled(
                     grp,
                     genome_map=change.genome_map,
                     genome_names=old_genomes.to_numpy(dtype=object),
+                    new_genomes=_made_genomes(change, genomes, contigs),
                 )
             carry_links(grp, grp, weights=stale, change=change)
             drop_stale_scaffolds(grp, weights=stale)
@@ -1317,6 +1318,7 @@ def _rewrite_regrouped(
                     genome_map=change.genome_map,
                     genome_names=mc.genomes["name"].to_numpy(dtype=object),
                     contig_map=new_row,
+                    new_genomes=_made_genomes(change, genomes, contigs),
                 )
         carry_links(
             src,
@@ -2201,6 +2203,29 @@ def _relabel_in_place(
     )
 
 
+def _unbinned_row(genomes: pd.DataFrame) -> int:
+    """The row of ``__unbinned__`` in a genomes table; ``-1`` without it."""
+    rows = np.flatnonzero(genomes["name"].astype(str).to_numpy() == UNBINNED)
+    return int(rows[0]) if len(rows) else -1
+
+
+def _made_genomes(
+    change: Reassignment, genomes: pd.DataFrame, contigs: pd.DataFrame
+) -> list[str]:
+    """The genomes of the new map (*genomes*, *contigs*) that hold contigs and
+    that no source genome is with its contigs -- made, or changed, by the
+    reassignment -- but ``__unbinned__``, by name: those a dendrogram of all
+    the genomes would have to place."""
+    names = genomes["name"].astype(str).to_numpy()
+    ids = contigs["genome_id"].to_numpy(np.int64)
+    filled = np.bincount(ids[ids >= 0], minlength=len(names)) > 0
+    return [
+        str(names[row])
+        for row in change.new_genomes
+        if filled[row] and names[row] != UNBINNED
+    ]
+
+
 def _reassignment(
     mc: MetaCooler,
     old_contigs: pd.DataFrame,
@@ -2222,7 +2247,13 @@ def _reassignment(
         .to_numpy(np.int64)
     )
     change = Reassignment(
-        genome_map=held_genomes(old_genome, new_genome, len(mc.genomes), len(genomes)),
+        genome_map=held_genomes(
+            old_genome,
+            new_genome,
+            len(mc.genomes),
+            len(genomes),
+            unbinned=(_unbinned_row(mc.genomes), _unbinned_row(genomes)),
+        ),
         n_genomes=len(genomes),
         old_genome=old_genome,
     )

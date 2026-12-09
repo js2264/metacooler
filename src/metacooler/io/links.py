@@ -840,16 +840,25 @@ class Reassignment:
 
 
 def held_genomes(
-    old_genome: np.ndarray, new_genome: np.ndarray, n_old: int, n_new: int
+    old_genome: np.ndarray,
+    new_genome: np.ndarray,
+    n_old: int,
+    n_new: int,
+    unbinned: tuple[int, int] = (-1, -1),
 ) -> np.ndarray:
     """The new row of each genome that kept its contigs, after a
     reassignment; ``-1`` for one whose contigs changed, or that is gone.
+    ``__unbinned__`` is no genome: it keeps its contigs as ``__unbinned__``
+    only, and no genome keeps them as it -- the unbinned contigs made a
+    genome, or a genome went to ``__unbinned__``, whole.
 
     Args:
         old_genome: The source genome of each contig, by row.
         new_genome: The new genome of each contig, by row, in the same order.
         n_old: The source map's genomes.
         n_new: The new map's genomes.
+        unbinned: The row of ``__unbinned__`` in the source map and in the new
+            one; ``-1`` where it has none.
     """
     old_genome = np.asarray(old_genome, dtype=np.int64)
     new_genome = np.asarray(new_genome, dtype=np.int64)
@@ -862,6 +871,7 @@ def held_genomes(
     # All of a genome's contigs in one new genome, which holds no other.
     held = (lowest == highest) & (old_sizes > 0)
     held[held] &= new_sizes[lowest[held]] == old_sizes[held]
+    held &= (np.arange(n_old) == unbinned[0]) == (lowest == unbinned[1])
     return np.where(held, lowest, -1)
 
 

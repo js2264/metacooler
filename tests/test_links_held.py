@@ -146,6 +146,17 @@ def test_held_genomes():
     assert held_genomes(old, new, 5, 4).tolist() == [2, -1, -1, -1, -1]
 
 
+def test_unbinned_keeps_its_contigs_as_unbinned_alone():
+    """__unbinned__ is row 0 of both maps. Its contigs, whole, make genome 1,
+    and genome 1's, whole, go to __unbinned__: neither keeps them, though no
+    other contig moved; genome 2 does."""
+    old = np.array([0, 1, 2])
+    new = np.array([1, 0, 2])
+    assert held_genomes(old, new, 3, 3).tolist() == [1, 0, 2]
+    assert held_genomes(old, new, 3, 3, unbinned=(0, 0)).tolist() == [-1, -1, 2]
+    assert held_genomes(old, old, 3, 3, unbinned=(0, 0)).tolist() == [0, 1, 2]
+
+
 def test_a_reassignment_is_what_it_changes():
     change = Reassignment(
         genome_map=np.array([2, -1, -1]), n_genomes=4, old_genome=np.array([0, 1, 2])
@@ -243,6 +254,25 @@ def test_a_set_left_without_links_is_dropped(
         reassign(linked, MOVE, inplace=True, layout="keep", record=False)
     assert MetaCooler(linked).link_sets == {}
     assert "Dropped the link set 'hosts'" in caplog.text
+
+
+def test_the_unbinned_contigs_made_a_genome_whole(
+    linked: Path, caplog: pytest.LogCaptureFixture
+):
+    """m1, m2 and m3, all of __unbinned__, make MAG_M: not __unbinned__
+    renamed, a genome made, which each mobile element holds a contig of; the
+    set, left without links, goes."""
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(
+            linked,
+            dict.fromkeys(["m1", "m2", "m3"], "MAG_M"),
+            inplace=True,
+            layout="keep",
+            record=False,
+        )
+    assert MetaCooler(linked).link_sets == {}
+    assert "Dropped the link set 'hosts'" in caplog.text
+    validate(linked, full=True)
 
 
 def test_a_second_reassignment_keeps_what_the_first_left(linked: Path):

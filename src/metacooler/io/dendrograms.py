@@ -718,6 +718,18 @@ def _renumbered(
     )
 
 
+def _of_named_genomes(parameters: Mapping[str, object]) -> bool:
+    """Whether the dendrograms were computed of genomes selected by name
+    alone (``compute_dendrograms(genomes=...)``): a genome made since is not
+    one of them. Of all the genomes, or of contigs a selection or a filter
+    picks, it could be."""
+    return (
+        parameters.get("genomes") is not None
+        and parameters.get("contigs") is None
+        and parameters.get("filters") is None
+    )
+
+
 def carry_held_dendrograms(
     source: h5py.Group,
     target: h5py.Group,
@@ -725,6 +737,7 @@ def carry_held_dendrograms(
     genome_map: np.ndarray,
     genome_names: Sequence[str] | np.ndarray,
     contig_map: np.ndarray | None = None,
+    new_genomes: Sequence[str] = (),
 ) -> bool:
     """Carry the dendrograms of a map that still hold after a reassignment
     into the map it writes, or keep them in place: that of the genomes when
@@ -732,9 +745,12 @@ def carry_held_dendrograms(
     the genome kept them, renumbered. A distance between two units is of
     their contacts and of the hits of each in the whole map (see
     :func:`metacooler.dendrogram.contact_distances`), which the other genomes
-    do not change. The others are dropped, with a warning naming them;
-    carried to a new map, all are dropped when they no longer match the
-    source (see :mod:`metacooler.io.unmatched`).
+    do not change. The dendrogram of all the genomes also goes when the
+    reassignment makes a genome, which it would not place; one of genomes
+    selected by name (``compute_dendrograms(genomes=...)``) stays. The others
+    are dropped, with a warning naming them; carried to a new map, all are
+    dropped when they no longer match the source (see
+    :mod:`metacooler.io.unmatched`).
 
     Args:
         source: The source map's group (the file root for a ``.metacool``).
@@ -745,6 +761,10 @@ def carry_held_dendrograms(
             gone (see :func:`metacooler.io.links.held_genomes`).
         genome_names: The source genomes' names, for the warning.
         contig_map: The new row of each source contig, when they moved.
+        new_genomes: The new map's genomes that hold contigs and that no
+            source genome is with its contigs (made, or changed), but
+            ``__unbinned__``: those a dendrogram of all the genomes would
+            have to place.
 
     Returns:
         Whether any was carried.
@@ -762,15 +782,27 @@ def carry_held_dendrograms(
     held = np.ones(len(stored.genome), dtype=bool)
     held[~of_genomes] = genome_map[stored.genome[~of_genomes]] >= 0
     offsets = stored.leaf_offset
+    # Of all the genomes (but __unbinned__), not of some named: a new genome
+    # is one it lacks.
+    unplaced = [] if _of_named_genomes(stored.parameters) else list(new_genomes)
+    placed = np.zeros(len(held), dtype=bool)
     for row in np.flatnonzero(of_genomes):
         leaves = stored.unit[offsets[row] : offsets[row + 1]]
-        held[row] = bool(np.all(genome_map[leaves] >= 0))
+        placed[row] = bool(np.all(genome_map[leaves] >= 0))
+        held[row] = placed[row] and not unplaced
     kept = np.flatnonzero(held)
     if in_place:
         del source[DENDROGRAMS_GROUP]
     if len(kept) < len(held):
+        made = ", ".join(map(str, unplaced[:5])) + (
+            ", ..." if len(unplaced) > 5 else ""
+        )
         lost = [
-            "the dendrogram of the genomes"
+            (
+                f"the dendrogram of the genomes, which lacks the new genome(s) {made}"
+                if placed[row]
+                else "the dendrogram of the genomes"
+            )
             if of_genomes[row]
             else f"that of the contigs of {genome_names[int(stored.genome[row])]}"
             for row in np.flatnonzero(~held)
