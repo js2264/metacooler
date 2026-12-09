@@ -6,7 +6,7 @@ import contextlib
 import logging
 import os
 from pathlib import Path
-from typing import TYPE_CHECKING, TextIO, cast
+from typing import TYPE_CHECKING, TextIO
 
 import numpy as np
 import pandas as pd
@@ -14,12 +14,14 @@ import pandas as pd
 from metacooler.io._utils import (
     aggregate_pixels,
     check_output_path,
+    resolve_contig_selection,
     to_upper_triangle,
 )
 from metacooler.io.weights import read_weights, spurious_cutoff
 from metacooler.schema import DEFAULT_CHUNKSIZE
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Iterator, Sequence
     from typing import Literal
 
 logger = logging.getLogger("metacooler")
@@ -96,23 +98,27 @@ def _as_edges(pixels: pd.DataFrame) -> pd.DataFrame:
 
 
 def _bin_edges(
-    pixels, n_pix: int, chunksize: int, weight: str, weights: np.ndarray | None
+    chunks: Iterable[pd.DataFrame],
+    n_max: int,
+    empty: pd.DataFrame,
+    weight: str,
+    weights: np.ndarray | None,
 ) -> pd.DataFrame:
     """Every pixel as an edge, in one frame: ``network(level="bin")``'s return.
 
-    The three columns are allocated once, the pixel count being known, and
-    filled chunk by chunk; a frame per chunk, concatenated at the end, held
-    every edge twice.  They are allocated once the first chunk is read, so
-    that the read's own peak does not come on top of every edge's.  Their
-    dtypes are a chunk's -- ``int64`` bin ids, and the weight column's own
-    dtype, or ``float64`` when normalized -- and a map without a pixel gets
-    those of a chunk of none.  A pixel of a masked bin is left out, so the
-    columns may end short of the pixel count.
+    The three columns are allocated once, the most pixels there can be being
+    known, and filled chunk by chunk; a frame per chunk, concatenated at the
+    end, held every edge twice.  They are allocated once the first chunk is
+    read, so that the read's own peak does not come on top of every edge's.
+    Their dtypes are a chunk's -- ``int64`` bin ids, and the weight column's
+    own dtype, or ``float64`` when normalized -- and a map without a pixel gets
+    those of *empty*.  A pixel of a masked bin is left out, and a selection
+    keeps fewer than its rows hold, so the columns may end short of *n_max*.
 
     Args:
-        pixels: The map's pixel selector (``mc._clr.pixels()``).
-        n_pix: Its number of pixels.
-        chunksize: Pixels read per chunk.
+        chunks: The pixels to give, chunk by chunk (``MetaCooler._iter_pixels``).
+        n_max: The most pixels *chunks* holds.
+        empty: The pixel table without a row, for the dtypes of no edge.
         weight: Pixels column used as the edge weight.
         weights: Normalization weights of the bins (see :func:`_weighted`).
 
@@ -122,18 +128,16 @@ def _bin_edges(
     """
     columns: list[np.ndarray] = []
     n = 0
-    for lo in range(0, n_pix, chunksize):
-        chunk = _weighted(
-            cast(pd.DataFrame, pixels[lo : lo + chunksize]), weight, weights
-        )
+    for frame in chunks:
+        chunk = _weighted(frame, weight, weights)
         if not columns:
-            columns = [np.empty(n_pix, dtype=values.dtype) for values in chunk]
+            columns = [np.empty(n_max, dtype=values.dtype) for values in chunk]
         k = len(chunk[0])
         for column, values in zip(columns, chunk, strict=True):
             column[n : n + k] = values
         n += k
     if not columns:
-        columns = list(_weighted(cast(pd.DataFrame, pixels[0:0]), weight, weights))
+        columns = list(_weighted(empty, weight, weights))
     return pd.DataFrame(
         dict(zip(_EDGE_COLUMNS, (column[:n] for column in columns), strict=True)),
         copy=False,
@@ -141,32 +145,27 @@ def _bin_edges(
 
 
 def _aggregate_pairs(
-    mc,
+    chunks: Iterable[pd.DataFrame],
     bin_to_node: np.ndarray,
     weight: str,
-    n_pix: int,
-    chunksize: int,
     weights: np.ndarray | None = None,
 ) -> pd.DataFrame | None:
     """Sum pixel weights per node pair, folding partial results as we go.
 
     Args:
-        mc: Open :class:`~metacooler.api.MetaCooler`.
+        chunks: The pixels to sum, chunk by chunk (``MetaCooler._iter_pixels``).
         bin_to_node: Array mapping each bin ID to its node ID (contig or genome).
         weight: Pixels column used as the edge weight.
-        n_pix: Total number of pixels in the source table.
-        chunksize: Number of pixels read per chunk.
         weights: Normalization weights of the bins (see :func:`_weighted`).
 
     Returns:
         A frame with columns ``node1``/``node2``/``value`` sorted by node pair,
-        where ``node1 <= node2``, or ``None`` if the pixel table is empty.
+        where ``node1 <= node2``, or ``None`` if *chunks* holds no pixel.
     """
     pending: list[pd.DataFrame] = []
     running: pd.DataFrame | None = None
 
-    for lo in range(0, n_pix, chunksize):
-        chunk = mc._clr.pixels()[lo : lo + chunksize]
+    for chunk in chunks:
         pending.append(_chunk_edges(chunk, bin_to_node, weight, weights))
         if len(pending) >= _FOLD_EVERY:
             running = _fold(pending if running is None else [running, *pending])
@@ -175,6 +174,17 @@ def _aggregate_pairs(
     if running is None and not pending:
         return None
     return _as_edges(_fold(pending if running is None else [running, *pending]))
+
+
+def _n_pixels(mc, ranges: np.ndarray | None) -> int:
+    """The pixels of the map, or the most a selection's bin *ranges* hold: the
+    pixel rows of their bins, through ``indexes/bin1_offset``."""
+    if ranges is None:
+        return len(mc._clr.pixels())
+    if not len(ranges):
+        return 0
+    offsets = mc._pixel_offsets(ranges.ravel()).reshape(-1, 2)
+    return int((offsets[:, 1] - offsets[:, 0]).sum())
 
 
 def _spurious_rule(mc, balance: str | None, level: str) -> tuple[float, str]:
@@ -257,6 +267,9 @@ def network(
     balance: str | None = None,
     drop_spurious: bool = False,
     ids: bool = False,
+    genomes: Sequence[str] | None = None,
+    contigs: Sequence[str] | None = None,
+    filters: Sequence[str] | None = None,
 ) -> pd.DataFrame | None:
     """Export a network edge list from a metacool file, or return it.
 
@@ -265,6 +278,14 @@ def network(
     of nodes with ``node1 <= node2`` in the map's order (a node's contacts
     with itself included, once), and bin ids at ``bin`` level, one row per
     pixel.
+
+    *genomes*, *contigs* and *filters* select contigs as ``dump`` does
+    (names choose, filters narrow: see
+    :func:`metacooler.io._utils.resolve_contig_selection`), and the network
+    is then that of the selected contigs alone: a pixel counts when both its
+    bins are on one of them, and a genome stands for its selected contigs.
+    The nodes keep the map's names, ids and bin ids, and the weights of
+    *balance* are those of the whole map.
 
     Args:
         uri: Path to the source ``.metacool`` file.
@@ -298,13 +319,21 @@ def network(
             leaves the names off, and with them a string per node of every
             edge.  At ``bin`` level, whose nodes are bin ids already, it
             changes nothing.
+        genomes: Keep the contigs of these genomes.
+        contigs: Keep these contigs, on top of those of *genomes*.
+        filters: ``--filter`` expressions (see :mod:`metacooler.filters`),
+            which narrow the contigs the names chose, or, without a name,
+            the whole map's.
 
     Raises:
         ValueError: If *weight* column does not exist in the pixels table, if
             *level* is not one of ``bin``/``contig``/``genome``, or if
             *drop_spurious* is set without a *balance* that records a cutoff
             or at ``level="bin"``.
-        KeyError: If *balance* names no weight column.
+        KeyError: If *balance* names no weight column, or a name of *genomes*
+            or *contigs* is not the map's.
+        metacooler.filters.FilterError: If a filter is malformed, names a
+            column the tables do not have, or keeps no contig.
         FileExistsError: If *out* exists and *force* is False.
 
     Returns:
@@ -342,21 +371,37 @@ def network(
 
     weights = read_weights(mc, balance) if balance is not None else None
     cutoff = _spurious_rule(mc, balance, level) if drop_spurious else None
-    n_pix = len(mc._clr.pixels())
+    selected = resolve_contig_selection(
+        mc, genomes=genomes, contigs=contigs, filters=filters
+    )
+    # The bins of the selection: only the pixel rows they own are read.
+    ranges = (
+        None
+        if selected is None
+        else mc._contig_bin_ranges(np.asarray(sorted(selected), dtype=np.int64))
+    )
+
+    def chunks() -> Iterator[pd.DataFrame]:
+        return mc._iter_pixels(ranges, chunksize=chunksize)
 
     if level == "bin":
         if out is None:
-            edges = _bin_edges(mc._clr.pixels(), n_pix, chunksize, weight, weights)
+            edges = _bin_edges(
+                chunks(),
+                _n_pixels(mc, ranges),
+                mc._empty_pixels(),
+                weight,
+                weights,
+            )
             logger.info("Generated %d edges at %s level", len(edges), level)
             return edges
 
         # Raw pixel edge list, chunk by chunk.
-        def chunk_edges(lo: int) -> pd.DataFrame:
-            chunk = cast(pd.DataFrame, mc._clr.pixels()[lo : lo + chunksize])
+        def chunk_edges(chunk: pd.DataFrame) -> pd.DataFrame:
             b1, b2, values = _weighted(chunk, weight, weights)
             return pd.DataFrame({"node1": b1, "node2": b2, "value": values})
 
-        frames = (chunk_edges(lo) for lo in range(0, n_pix, chunksize))
+        frames = (chunk_edges(chunk) for chunk in chunks())
         # Streamed to the file.  A stream the caller gave is left open:
         # closing sys.stdout would break any later output in the process.
         cm = open(path, "w") if path is not None else contextlib.nullcontext(stream)  # noqa: SIM115
@@ -379,19 +424,17 @@ def network(
     )
 
     if cutoff is None:
-        agg = _aggregate_pairs(mc, bin_to_node, weight, n_pix, chunksize, weights)
+        agg = _aggregate_pairs(chunks(), bin_to_node, weight, weights)
     else:
         agg = _without_spurious(
-            _aggregate_pairs(mc, bin_to_contig, weight, n_pix, chunksize, weights),
-            cutoff,
+            _aggregate_pairs(chunks(), bin_to_contig, weight, weights), cutoff
         )
         if agg is not None and level == "genome":
             agg = _regroup(agg, contig_to_genome)
     if agg is None:
         # No edge: an empty pixel chunk's, so that the columns keep the types
         # edges would have.
-        empty = cast(pd.DataFrame, mc._clr.pixels()[:0])
-        agg = _as_edges(_chunk_edges(empty, bin_to_node, weight, weights))
+        agg = _as_edges(_chunk_edges(mc._empty_pixels(), bin_to_node, weight, weights))
     if ids:
         edges = agg
     else:

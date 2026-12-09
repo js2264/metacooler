@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import shutil
 from pathlib import Path
+from typing import Literal
 
 import h5py
 import numpy as np
@@ -283,6 +284,51 @@ def test_network_ids_balanced_written(tmp_path: Path, mapfile: Path):
     assert_array_equal(written["node1"], edges["node1"])
     assert_array_equal(written["node2"], edges["node2"])
     assert_allclose(written["value"], edges["value"])
+
+
+def test_network_of_a_selection_drops_the_same_spurious_pairs(mapfile: Path):
+    """A selection keeps the whole map's weights and cutoff: its spurious
+    pairs are the whole network's, between two selected contigs, and its
+    genome edges sum what is left of them."""
+    mc = MetaCooler(mapfile)
+    threshold = int(mc.contigs["length"].median())
+    longest = mc.contigs.index[mc.contigs["length"] >= threshold]
+    filters = [f"contigs.length >= {threshold}"]
+
+    def edges(level: Literal["contig", "genome"], **selection) -> pd.DataFrame:
+        found = network(
+            mapfile,
+            level=level,
+            balance="normcc",
+            drop_spurious=True,
+            ids=True,
+            **selection,
+        )
+        assert found is not None
+        return found
+
+    selected, every = edges("contig", filters=filters), edges("contig")
+    kept = every["node1"].isin(longest) & every["node2"].isin(longest)
+    assert 0 < len(selected) < len(every)
+    pd.testing.assert_frame_equal(selected, every[kept].reset_index(drop=True))
+    by_genome = edges("genome", filters=filters)
+    genome = mc.contigs["genome_id"].to_numpy()
+    g1 = genome[selected["node1"].to_numpy()]
+    g2 = genome[selected["node2"].to_numpy()]
+    expected = (
+        pd.DataFrame(
+            {
+                "node1": np.minimum(g1, g2),
+                "node2": np.maximum(g1, g2),
+                "value": selected["value"].to_numpy(),
+            }
+        )
+        .groupby(["node1", "node2"], as_index=False)["value"]
+        .sum()
+    )
+    assert_array_equal(by_genome["node1"], expected["node1"])
+    assert_array_equal(by_genome["node2"], expected["node2"])
+    assert_allclose(by_genome["value"], expected["value"])
 
 
 def test_network_ids_with_every_bin_masked(mapfile: Path):

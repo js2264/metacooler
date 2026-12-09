@@ -21,7 +21,7 @@ A few conventions hold across the whole CLI:
 | `-v, --verbose` | Enable debug logging. Available on every command. Logging goes to stderr: metacooler writes no log file. |
 | `-q, --quiet` | Suppress informational logging; warnings and errors are still printed. Available on every command. With both, `-q` wins. |
 | `--genomes`, `--contigs` | Multi-value filters: repeat the flag or pass a comma-separated list (`--genomes MAG_01,MAG_02`). An explicitly empty value (`--genomes ''`) is **rejected** — it used to silently disable the filter, which turned an unset shell variable into a full dump. |
-| `--filter` | Select by *property* rather than by name — see [Filtering with `--filter`](#filter) below. Available on `create pairs`, `create cool`, `collect`, `extract`, `fasta`, `dump`, and `show`. |
+| `--filter` | Select by *property* rather than by name — see [Filtering with `--filter`](#filter) below. Available on `create pairs`, `create cool`, `collect`, `extract`, `fasta`, `dump`, `network`, `aggregate`, `ps`, `show`, and `dendrogram`. |
 
 !!! warning "A bare `.mmetacool` path is rejected"
     A `.mmetacool` file is a *collection*, not a single contact map. Every
@@ -118,6 +118,11 @@ metacooler create pairs --pairs contacts.pairs.gz --bins 2000 --fasta assembly.f
   selects from the whole file.
 - **A `genomes.*` filter selects that genome's contigs**, so it narrows the
   bins, pixels, and contigs tables too — not just the `/genomes` rows.
+- **A contact counts when both its contigs are selected**, and **a genome
+  stands for its selected contigs** where contacts are summed by genome
+  (`network`, `aggregate` and `dendrogram` at the genome level): `network
+  --level genome --filter "contigs.length >= 5kb"` sums the contacts between
+  the genomes' contigs of 5 kb or more, and leaves the shorter ones out.
 - **Missing values never match.** A row whose value is `NA` fails every
   comparison, including the negated `!=` and `!~`: a filter selects rows it can
   positively vouch for.
@@ -1233,11 +1238,32 @@ dendrogram's leaves are stored in that order.
 metacooler dendrogram gut_T0.metacool                          # both levels
 metacooler dendrogram gut_T0.metacool --level genome --newick genomes.nwk
 metacooler dendrogram gut_T0.metacool --balance normcc --method complete
+
+# The high-quality MAGs, and their contigs of 2 kb or more
+metacooler dendrogram gut_T0.metacool \
+    --filter "genomes.Completeness > 90" --filter "contigs.length >= 2kb"
 ```
+
+**A selection** (`--genomes`, `--contigs`, `--filter`) clusters the selected
+contigs alone: the dendrogram of the genomes with a selected contig, each
+standing for its selected contigs, and that of the selected contigs of each
+genome. The contigs left out are in no dendrogram, as `__unbinned__`'s are,
+and their contacts count in the hits of what they touch: the hits are the
+whole map's, so two genomes selected whole and in contact are as far apart,
+and a genome selected whole has the same dendrogram of its contigs, as
+without a selection. `--max-leaves` counts
+the selected units, so a length filter brings a genome of too many short
+contigs back under the bound. The selection is stored with the dendrograms
+(`@parameters`), and the dendrogram of the genomes then depends on the
+`/contigs` columns a filter reads (`@depends_on`): an `annotate` that replaces
+one drops the dendrograms.
 
 | Option | Default | Description |
 |--------|---------|-------------|
 | `--level` | both | What to cluster: `genome`, the genomes; `contig`, the contigs of each genome. Repeat for both. |
+| `--genomes` | — | Cluster only these genomes and their contigs (comma-separated or repeated). |
+| `--contigs` | — | Cluster only these contigs, on top of those of `--genomes`; a genome stands for its selected contigs. |
+| `--filter` | — | Narrow the selection by property, e.g. `--filter "contigs.length >= 2kb"`. Repeatable; narrows `--genomes`/`--contigs`, or selects from the whole map on its own. See [Filtering with `--filter`](#filter). |
 | `--method` | `average` | The linkage: the height of a merge is the mean (`average`), largest (`complete`) or smallest (`single`) distance between its two sides, or WPGMA's (`weighted`). |
 | `--balance NAME` | — | Sum the contacts balanced with this weight column of `/bins` ([`normalize`](#normalize)) rather than the raw counts. The dendrograms then depend on the weight: a later `normalize --force` of it drops them. |
 | `--optimal-ordering/--no-optimal-ordering` | on | Order the leaves optimally, for dendrograms of 1,000 leaves or fewer (the cost grows as the cube of the leaves: 1.4 s at 1,000). |
@@ -1249,7 +1275,7 @@ metacooler dendrogram gut_T0.metacool --balance normcc --method complete
 
 The dendrograms are derived data: they record what they were computed from
 (`depends_on`: the pixels, the assignment, the weight they were balanced
-with), and an edit that changes it drops them, with a warning. A `reassign`
+with, the `/contigs` columns of a filter), and an edit that changes it drops them, with a warning. A `reassign`
 that moves no contig keeps them, renumbered; `binnify` and `zoomify` keep
 them unless they were balanced (no weight is carried); `merge` and
 `binnify --level genome` drop them. See [the format](format.md#dendrograms).
@@ -1770,6 +1796,9 @@ metacooler network METACOOL_PATH --level LEVEL [OPTIONS]
 |--------|---------|-------------|
 | `--level` | `contig` | Aggregation level: `bin`, `contig`, or `genome` (singular — not `bins`/`contigs`/`genomes`). |
 | `--ids` | off | Write each contig or genome as its id instead of its name: its row in `/contigs` or `/genomes`, counted from 0 (the order in which `dump -t contigs` and `dump -t genomes` list them). The same edges, in the same order. An id is a row of this map, which a `reassign` may renumber. At `--level bin` the nodes are bin ids already, and `--ids` changes nothing. |
+| `--genomes` | — | Keep only the contacts between the contigs of these genomes (comma-separated or repeated). |
+| `--contigs` | — | Keep only the contacts between these contigs, on top of those of `--genomes`. |
+| `--filter` | — | Narrow the selection by property, e.g. `--filter "contigs.length >= 1kb"`. Repeatable; narrows `--genomes`/`--contigs`, or selects from the whole map on its own. See [Filtering with `--filter`](#filter). |
 | `--weight` | `count` | Pixel column used as edge weight. |
 | `-o, --output` | stdout | Output TSV file. |
 | `--header` | off | Write a `node1  node2  value` header line. |
@@ -1784,10 +1813,26 @@ metacooler network gut_T0.metacool --level genome -o genome_network.tsv
 
 # The contig network normalized by stored weights (see 'normalize')
 metacooler network gut_T0.metacool --balance empirical_hit -o contigs.tsv
+
+# The network of the high-quality MAGs, their contigs of 1 kb or more only
+metacooler network gut_T0.metacool --level genome \
+    --filter "genomes.Completeness > 90" --filter "contigs.length >= 1kb" \
+    -o hq_genomes.tsv
 ```
 
+**A selection** (`--genomes`, `--contigs`, `--filter`) gives the network of the
+selected contigs alone, as [`extract`](#extract) would cut them out of the map:
+an edge sums the contacts between two selected contigs, and a genome stands
+for its selected contigs. The nodes keep their names, their ids and their bin
+ids, and `--balance` and `--drop-spurious` use the weights and the cutoff of
+the whole map, so the edges kept are those of the whole network, between
+selected contigs. Only the pixels of the selected contigs' bins are read.
+`extract` followed by `network` cannot do this: `extract` writes a plain
+cooler, which has no genome to aggregate to, and no weight.
+
 From Python, `metacooler.network` returns the edges as a pandas DataFrame
-(`node1`, `node2`, `value`) when it is given no `out`: at contig level, one row
+(`node1`, `node2`, `value`) when it is given no `out` (`genomes=`, `contigs=`
+and `filters=` select, as the options do): at contig level, one row
 per pair of contigs, `node1` before `node2` in the map's order, a contig's
 contacts with itself included once. `out` takes a path, or an open text stream,
 which is written to and left open (the command passes stdout); at bin level the
@@ -1832,6 +1877,9 @@ metacooler aggregate METACOOL_PATH --level LEVEL -o OUT.cool [OPTIONS]
 |--------|---------|-------------|
 | `-o, --output` | *required* | Output `.cool` path. |
 | `--level` | `contig` | `contig` (one chromosome per contig) or `genome` (sum contacts per genome pair). |
+| `--genomes` | — | Keep only the contigs of these genomes, and the contacts between them (comma-separated or repeated). |
+| `--contigs` | — | Keep only these contigs, and the contacts between them, on top of those of `--genomes`. |
+| `--filter` | — | Narrow the selection by property, e.g. `--filter "genomes.genome != __unbinned__"`. Repeatable; narrows `--genomes`/`--contigs`, or selects from the whole map on its own. See [Filtering with `--filter`](#filter). |
 | `--count-col` | `count` | Pixel value column to aggregate. |
 | `--chunksize` | `50000000` | Pixels read per chunk (peak-memory control). |
 | `-f, --force` | off | Overwrite the output if it already exists. |
@@ -1839,7 +1887,17 @@ metacooler aggregate METACOOL_PATH --level LEVEL -o OUT.cool [OPTIONS]
 
 ```bash
 metacooler aggregate gut_T0.metacool --level genome -o genome_level.cool
+
+# The contigs of 5 kb or more, one chromosome each
+metacooler aggregate gut_T0.metacool --filter "contigs.length >= 5kb" -o long_contigs.cool
 ```
+
+With `--genomes`, `--contigs` or `--filter`, the `.cool` holds the selected
+contigs alone: a chromosome per selected contig, or per genome with a selected
+contig, in the map's order, each as long as its selected contigs, and the
+contacts between two selected contigs. A genome too long for a cooler's
+coordinates (2,147,483,647 bp: `__unbinned__` on a large assembly) is refused,
+and a selection leaves it out — `--filter "genomes.genome != __unbinned__"`.
 
 ### `ps` { #ps }
 
@@ -2228,6 +2286,11 @@ metacooler attrs gut_T0.metacool /genomes  # a specific group
 Specify the group **once**: giving both a URI group and a `GROUP_PATH`
 (`metacooler attrs reps.mmetacool::entries/rep1 /genomes`) is an error. The URI
 group used to be silently discarded, so the lookup hit the file root.
+
+The YAML holds plain values only: an attribute that is an array (a
+normalization's or the dendrograms' `depends_on`, `normcc`'s `covariates` and
+`coefficients`) is a list, a boolean `true` or `false`, and a string that holds
+JSON (`metadata`) its object.
 
 ### `check` { #check }
 

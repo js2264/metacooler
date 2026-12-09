@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from _cli_output import flat
 from click.testing import CliRunner
 
 from metacooler.cli.main import cli
@@ -271,6 +272,82 @@ class TestNetworkCLIIds:
         result = runner.invoke(cli, ["network", "--help"])
         assert result.exit_code == 0
         assert "--ids" in result.output
+
+
+class TestNetworkCLISelection:
+    """``--genomes``/``--contigs``/``--filter``: the network of a selection,
+    what ``network(genomes=..., contigs=..., filters=...)`` writes."""
+
+    @pytest.mark.parametrize("level", ["bin", "contig", "genome"])
+    def test_the_selection_is_what_the_api_writes(
+        self, runner, a1_rep1_1kb, tmp_path, level
+    ):
+        from metacooler.io.network import network
+
+        out = tmp_path / "cli.tsv"
+        result = runner.invoke(
+            cli,
+            [
+                "network",
+                str(a1_rep1_1kb),
+                "--level",
+                level,
+                "--genomes",
+                "MAG_02,MAG_09",
+                "--contigs",
+                "contig_1_010",
+                "--filter",
+                "contigs.length >= 10kb",
+                "--filter",
+                "contigs.coverage > 20",
+                "-o",
+                str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        expected = tmp_path / "api.tsv"
+        network(
+            a1_rep1_1kb,
+            level=level,
+            genomes=["MAG_02", "MAG_09"],
+            contigs=["contig_1_010"],
+            filters=["contigs.length >= 10kb", "contigs.coverage > 20"],
+            out=expected,
+        )
+        assert out.read_bytes() == expected.read_bytes()
+        assert out.read_text()
+        every = runner.invoke(cli, ["network", str(a1_rep1_1kb), "--level", level])
+        assert len(out.read_text().splitlines()) < len(every.output.splitlines())
+
+    def test_a_malformed_filter_is_refused_before_the_map_is_read(
+        self, runner, a1_rep1_1kb
+    ):
+        result = runner.invoke(
+            cli, ["network", str(a1_rep1_1kb), "--filter", "length > 1kb"]
+        )
+        assert result.exit_code == 2
+        assert "--filter" in flat(result.output)
+
+    def test_an_unknown_genome_is_an_error(self, runner, a1_rep1_1kb):
+        result = runner.invoke(
+            cli, ["network", str(a1_rep1_1kb), "--genomes", "MAG_99"]
+        )
+        assert result.exit_code == 1
+        assert "MAG_99" in flat(result.output)
+
+    def test_a_filter_keeping_nothing_is_an_error(self, runner, a1_rep1_1kb):
+        result = runner.invoke(
+            cli,
+            ["network", str(a1_rep1_1kb), "--filter", "genomes.length > 1Gb"],
+        )
+        assert result.exit_code == 1
+        assert "Nothing passed --filter" in flat(result.output)
+
+    def test_help_lists_the_selection(self, runner):
+        result = runner.invoke(cli, ["network", "--help"])
+        assert result.exit_code == 0
+        for option in ("--genomes", "--contigs", "--filter"):
+            assert option in result.output
 
 
 # ---------------------------------------------------------------------------

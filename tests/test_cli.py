@@ -5,12 +5,20 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
+from pathlib import Path
 
+import h5py
+import numpy as np
+import pandas as pd
 import pytest
+import yaml
+from _cli_output import flat
 from click.testing import CliRunner
 
 from metacooler.cli.main import cli
 from metacooler.schema import METACOOLER_FORMAT, METACOOLER_FORMAT_VERSION
+
+DATA = Path(__file__).parent / "data"
 
 
 @pytest.fixture
@@ -130,6 +138,45 @@ class TestAttrs:
         result = runner.invoke(cli, ["attrs", str(tiny_metacooler), "/genomes"])
         assert result.exit_code == 0
 
+    def test_attrs_shows_the_writers_arrays_and_booleans_as_plain_yaml(
+        self, runner, tmp_path
+    ):
+        # depends_on, covariates and coefficients are arrays, divisive_weights
+        # a numpy boolean: each was a serialized numpy object.
+        path = tmp_path / "map.metacool"
+        shutil.copy(DATA / "assembly_1_rep1_1kb.metacool", path)
+        for args in (["dendrogram", str(path)], ["normalize", "normcc", str(path)]):
+            assert runner.invoke(cli, args).exit_code == 0
+        result = runner.invoke(cli, ["attrs", str(path)])
+        assert result.exit_code == 0, result.output
+        assert "!!python" not in result.stdout
+        tree = yaml.safe_load(result.stdout)
+        assert tree["dendrograms"]["@attrs"]["depends_on"] == ["pixels", "genome_id"]
+        weight = tree["bins"]["normcc"]["@attrs"]
+        assert weight["depends_on"] == ["pixels"]
+        assert weight["covariates"] == ["intercept", "log_length", "log_intra_contacts"]
+        assert len(weight["coefficients"]) == 3
+        assert all(isinstance(c, float) for c in weight["coefficients"])
+        assert weight["divisive_weights"] is False
+
+    def test_attrs_shows_any_attribute_as_plain_yaml(self, runner, tmp_path):
+        path = tmp_path / "map.metacool"
+        shutil.copy(DATA / "assembly_1_rep1_1kb.metacool", path)
+        with h5py.File(path, "r+") as f:
+            attrs = f["genomes"].attrs
+            attrs["matrix"] = np.arange(4, dtype=np.int32).reshape(2, 2)
+            attrs["names"] = np.array([b"a", b"null"])
+            attrs["flag"] = np.bool_(True)
+            attrs["empty"] = h5py.Empty("f8")
+        result = runner.invoke(cli, ["attrs", str(path), "/genomes"])
+        assert result.exit_code == 0, result.output
+        shown = yaml.safe_load(result.stdout)["@attrs"]
+        assert shown["matrix"] == [[0, 1], [2, 3]]
+        # An array's strings are kept as they are, not read as JSON.
+        assert shown["names"] == ["a", "null"]
+        assert shown["flag"] is True
+        assert shown["empty"].startswith("Empty")
+
 
 class TestAggregate:
     def test_aggregate_contig(self, runner, tiny_metacooler, tmp_path):
@@ -146,6 +193,60 @@ class TestAggregate:
         )
         assert result.exit_code == 0
         assert out.exists()
+
+    @pytest.mark.parametrize("level", ["contig", "genome"])
+    def test_aggregate_a_selection_as_the_api_does(self, runner, tmp_path, level):
+        import cooler
+
+        from metacooler.ops.aggregate import aggregate
+
+        source = DATA / "assembly_1_rep1_1kb.metacool"
+        out = tmp_path / "cli.cool"
+        result = runner.invoke(
+            cli,
+            [
+                "aggregate",
+                str(source),
+                "--level",
+                level,
+                "--genomes",
+                "MAG_02,MAG_09",
+                "--contigs",
+                "contig_1_010",
+                "--filter",
+                "contigs.length >= 10kb",
+                "-o",
+                str(out),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        api = tmp_path / "api.cool"
+        aggregate(
+            source,
+            api,
+            level=level,
+            genomes=["MAG_02", "MAG_09"],
+            contigs=["contig_1_010"],
+            filters=["contigs.length >= 10kb"],
+        )
+        got, want = cooler.Cooler(str(out)), cooler.Cooler(str(api))
+        for table in ("chroms", "pixels"):
+            pd.testing.assert_frame_equal(
+                pd.DataFrame(getattr(got, table)()[:]),
+                pd.DataFrame(getattr(want, table)()[:]),
+            )
+
+    def test_aggregate_refuses_a_malformed_filter(
+        self, runner, tiny_metacooler, tmp_path
+    ):
+        out = tmp_path / "agg.cool"
+        result = runner.invoke(
+            cli,
+            ["aggregate", str(tiny_metacooler), "--filter", "length>1", "-o", str(out)],
+        )
+        assert result.exit_code == 2
+        assert "--filter" in flat(result.output)
+        assert not out.exists()
 
 
 class TestShow:

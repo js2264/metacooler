@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 from pathlib import Path
+from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
@@ -409,3 +410,204 @@ class TestNetworkIds:
         by_name = network(empty, level="bin")
         assert by_id is not None and by_name is not None
         pd.testing.assert_frame_equal(by_id, by_name)
+
+
+class TestNetworkSelection:
+    """``genomes``/``contigs``/``filters``: the network of the selected
+    contigs alone, as ``dump`` selects them, its nodes still the map's."""
+
+    PATH = DATA / "assembly_1_rep1_1kb.metacool"
+
+    @staticmethod
+    def _within(edges: pd.DataFrame, nodes) -> pd.DataFrame:
+        """The rows of *edges* both of whose nodes are in *nodes*."""
+        keep = edges["node1"].isin(nodes) & edges["node2"].isin(nodes)
+        return edges[keep].reset_index(drop=True)
+
+    def test_the_pixels_a_selection_holds_bound_its_edges(self):
+        from metacooler.io.network import _n_pixels
+
+        mc = MetaCooler(self.PATH)
+        n_bins = len(mc.bins())
+        assert _n_pixels(mc, np.zeros((0, 2), dtype=np.int64)) == 0
+        assert _n_pixels(mc, np.array([[0, n_bins]])) == _n_pixels(mc, None)
+
+    @pytest.mark.parametrize("chunksize", [100, 50_000_000])
+    def test_bin_edges_are_the_pixels_between_selected_bins(self, chunksize: int):
+        mc = MetaCooler(self.PATH)
+        edges = network(
+            self.PATH,
+            level="bin",
+            chunksize=chunksize,
+            filters=["contigs.length >= 20kb"],
+        )
+        every = network(self.PATH, level="bin")
+        assert edges is not None and every is not None
+        bins = mc.bins()
+        long = mc.contigs["name"][mc.contigs["length"] >= 20_000]
+        selected_bins = np.flatnonzero(bins["chrom"].isin(long).to_numpy())
+        expected = self._within(every, selected_bins)
+        assert 0 < len(edges) < len(every)
+        pd.testing.assert_frame_equal(edges, expected)
+
+    def test_bin_edges_written_are_those_returned(self, tmp_path: Path):
+        out = tmp_path / "bins.tsv"
+        chosen = ["MAG_02", "MAG_05"]
+        network(self.PATH, level="bin", out=out, chunksize=100, genomes=chosen)
+        returned = network(self.PATH, level="bin", genomes=chosen)
+        assert returned is not None
+        written = pd.read_csv(out, sep="\t", header=None, names=returned.columns)
+        pd.testing.assert_frame_equal(written, returned, check_dtype=False)
+
+    @pytest.mark.parametrize("ids", [False, True])
+    def test_contig_edges_join_two_selected_contigs(self, ids: bool):
+        mc = MetaCooler(self.PATH)
+        contigs = mc.contigs
+        kept = contigs["coverage"] > 50
+        nodes = (contigs.index if ids else contigs["name"])[kept]
+        edges = network(
+            self.PATH, level="contig", ids=ids, filters=["contigs.coverage > 50"]
+        )
+        every = network(self.PATH, level="contig", ids=ids)
+        assert edges is not None and every is not None
+        assert 0 < len(edges) < len(every)
+        pd.testing.assert_frame_equal(edges, self._within(every, nodes))
+
+    def test_a_genome_filter_keeps_whole_genomes(self):
+        mc = MetaCooler(self.PATH)
+        complete = mc.genomes["name"][mc.genomes["completeness"] > 0.9]
+        edges = network(
+            self.PATH, level="genome", filters=["genomes.completeness > 0.9"]
+        )
+        every = network(self.PATH, level="genome")
+        assert edges is not None and every is not None
+        assert set(edges["node1"]) | set(edges["node2"]) <= set(complete)
+        pd.testing.assert_frame_equal(edges, self._within(every, complete))
+
+    def test_a_genome_stands_for_its_selected_contigs(self):
+        """With a ``contigs.*`` filter, a genome's edges sum the contacts of
+        its selected contigs only: the contig edges, summed by genome."""
+        mc = MetaCooler(self.PATH)
+        filters = ["contigs.length >= 20kb"]
+        edges = network(self.PATH, level="genome", ids=True, filters=filters)
+        by_contig = network(self.PATH, level="contig", ids=True, filters=filters)
+        assert edges is not None and by_contig is not None
+        genome = mc.contigs["genome_id"].to_numpy()
+        g1 = genome[by_contig["node1"].to_numpy()]
+        g2 = genome[by_contig["node2"].to_numpy()]
+        expected = (
+            pd.DataFrame(
+                {
+                    "node1": np.minimum(g1, g2),
+                    "node2": np.maximum(g1, g2),
+                    "value": by_contig["value"].to_numpy(),
+                }
+            )
+            .groupby(["node1", "node2"], as_index=False)["value"]
+            .sum()
+        )
+        pd.testing.assert_frame_equal(edges, expected, check_dtype=False)
+        every = network(self.PATH, level="genome", ids=True)
+        assert every is not None
+        assert edges["value"].sum() < every["value"].sum()
+
+    def test_names_choose_and_filters_narrow(self):
+        mc = MetaCooler(self.PATH)
+        edges = network(
+            self.PATH,
+            level="contig",
+            genomes=["MAG_02"],
+            contigs=["contig_1_010"],
+            filters=["contigs.length >= 12kb"],
+        )
+        every = network(self.PATH, level="contig")
+        assert edges is not None and every is not None
+        contigs = mc.contigs
+        genome = mc.genomes["name"].to_numpy()[contigs["genome_id"].to_numpy()]
+        chosen = (genome == "MAG_02") | (contigs["name"] == "contig_1_010")
+        nodes = contigs["name"][chosen & (contigs["length"] >= 12_000)]
+        assert "contig_1_010" in set(nodes)
+        pd.testing.assert_frame_equal(edges, self._within(every, nodes))
+
+    def test_balanced_with_the_whole_maps_weights(self, tmp_path: Path):
+        """The weights are the whole map's: the selection only leaves edges
+        out, it does not normalize the rest again."""
+        from metacooler.io.weights import store_weights
+
+        path = tmp_path / "map.metacool"
+        path.write_bytes(self.PATH.read_bytes())
+        mc = MetaCooler(path)
+        weights = np.linspace(0.5, 2.0, len(mc.bins()))
+        weights[::7] = np.nan
+        store_weights(path, "w", weights, method="test", depends_on=["pixels"])
+        mc = MetaCooler(path)
+        chosen = ["MAG_01", "MAG_03"]
+        genome = mc.genomes["name"].to_numpy()[mc.contigs["genome_id"].to_numpy()]
+        contigs = mc.contigs["name"][np.isin(genome, chosen)]
+        nodes: dict[Literal["bin", "contig", "genome"], Any] = {
+            "bin": np.flatnonzero(mc.bins()["chrom"].isin(contigs).to_numpy()),
+            "contig": contigs,
+            "genome": chosen,
+        }
+        for level, kept in nodes.items():
+            edges = network(path, level=level, balance="w", genomes=chosen)
+            every = network(path, level=level, balance="w")
+            assert edges is not None and every is not None
+            expected = self._within(every, kept)
+            assert len(edges) == len(expected) > 0
+            pd.testing.assert_frame_equal(edges, expected)
+
+    def test_a_selection_without_a_contact_has_no_edge(self, tmp_path: Path):
+        """Selected contigs that touch nothing selected give no edge, in the
+        dtypes of the edges of the whole map."""
+        from metacooler.io.create import from_pairs
+
+        bins = tmp_path / "bins.bed"
+        bins.write_text("c1\t0\t1000\nc1\t1000\t2000\nc2\t0\t1000\nc3\t0\t500\n")
+        pairs = tmp_path / "contacts.pairs"
+        pairs.write_text(
+            "#columns: readID chrom1 pos1 chrom2 pos2\n"
+            "r1\tc1\t10\tc2\t20\nr2\tc1\t10\tc1\t1500\n"
+        )
+        path = tmp_path / "map.metacool"
+        from_pairs(uri=path, bins=bins, pairs=pairs)
+        for level in ("bin", "contig", "genome"):
+            every = network(path, level=level)
+            alone = network(path, level=level, contigs=["c3"])
+            assert every is not None and alone is not None
+            pd.testing.assert_frame_equal(alone, every.iloc[:0])
+
+    def test_a_selection_reads_only_its_rows(self, monkeypatch):
+        """The pixels of the selection are read by row block, never the whole
+        table."""
+        read: list[list[int]] = []
+        original = MetaCooler._iter_pixel_rows
+
+        def spy(self, row_ranges, keep=None, chunksize=50_000_000):
+            read.extend(np.asarray(row_ranges).tolist())
+            return original(self, row_ranges, keep, chunksize)
+
+        monkeypatch.setattr(MetaCooler, "_iter_pixel_rows", spy)
+        network(self.PATH, level="contig", genomes=["MAG_04"])
+        mc = MetaCooler(self.PATH)
+        assert read == mc.genome_bin_ranges("MAG_04").tolist()
+
+    @pytest.mark.parametrize(
+        ("selection", "error", "message"),
+        [
+            ({"genomes": ["MAG_99"]}, KeyError, r"MAG_99"),
+            ({"contigs": ["nope"]}, KeyError, r"nope"),
+            (
+                {"filters": ["genomes.length > 1Gb"]},
+                ValueError,
+                r"Nothing passed --filter",
+            ),
+            ({"filters": ["contigs.lenght > 1kb"]}, ValueError, r"length"),
+            ({"filters": ["clusters.length > 1kb"]}, ValueError, r"clusters"),
+        ],
+    )
+    def test_a_selection_that_selects_nothing_is_refused(
+        self, selection, error, message
+    ):
+        with pytest.raises(error, match=message):
+            network(self.PATH, level="contig", **selection)
