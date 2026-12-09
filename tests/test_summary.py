@@ -129,7 +129,8 @@ def test_markers_scaffolds_lineages_and_stale_genomes(mapped: Path):
     # A row written for other contigs than its genome holds.
     with h5py.File(mapped, "r+") as f:
         fingerprints = f["genomes"]["fingerprint"][()]
-        fingerprints[1] ^= 1
+        # Of their type: NumPy 1 casts a uint64 xor a Python int to float.
+        fingerprints[1] ^= fingerprints.dtype.type(1)
         f["genomes"]["fingerprint"][...] = fingerprints
     assert _lines(mapped)["Genomes"][1].endswith("; 1 written for other contigs")
 
