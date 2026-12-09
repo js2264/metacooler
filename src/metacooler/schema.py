@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal, NamedTuple
 
@@ -84,6 +85,161 @@ CONTIGS_DTYPE = {
     "length": "i4",
     "genome_id": "i4",
 }
+
+#: The reserved ``/genomes`` column holding the fingerprint of each genome's
+#: contigs (see :mod:`metacooler.fingerprints` and
+#: docs/format.md#fingerprints).
+GENOME_FINGERPRINT = "fingerprint"
+
+#: The ``/genomes`` attribute of a column that is a *label* of its genomes,
+#: which no change of their contigs makes wrong; every other column a tool or
+#: a user adds is a *result*, computed from the genome's contigs (see
+#: docs/format.md#results-and-labels).
+LABEL_ATTR = "label"
+
+#: The ``/contigs`` attribute of a column whose values metacooler aggregates
+#: per genome and per cluster, on read (see docs/format.md#aggregates): a list
+#: of :data:`AGGREGATE_KINDS`.
+AGGREGATE_ATTR = "aggregate"
+#: How a column is aggregated: ``mean``, the mean of a group's contigs
+#: weighted by their lengths (a GC content, a depth); ``sum``, their sum (a
+#: count of sites); ``share``, besides one of those, the group's share of the
+#: map's total, in percent -- of length times value for a mean (a depth's
+#: share is the group's relative abundance), of the value for a sum.
+AGGREGATE_KINDS = ("mean", "sum", "share")
+#: The suffix of the column of a ``share``.
+AGGREGATE_SHARE_SUFFIX = "_share"
+
+
+def aggregate_names(column: str, kinds: Sequence[str]) -> list[str]:
+    """The columns an aggregate of *column* computes: *column* (its mean or
+    its sum), then ``<column>_share`` for a share."""
+    share = AGGREGATE_KINDS[2] in kinds
+    return [column, *([f"{column}{AGGREGATE_SHARE_SUFFIX}"] if share else [])]
+
+
+def check_aggregates(
+    aggregates: Mapping[str, Sequence[object]],
+) -> dict[str, list[str]]:
+    """Aggregates of ``/contigs`` columns, checked: each one of ``mean`` and
+    ``sum``, and ``share`` or not; of a column that is not one of
+    metacooler's own; computing columns that no other statistic of a group,
+    nor another aggregate, is named as.
+
+    Args:
+        aggregates: The kinds of each column, by name.
+
+    Returns:
+        The kinds of each column, in the order of :data:`AGGREGATE_KINDS`.
+
+    Raises:
+        ValueError: Naming what is not so.
+    """
+    from metacooler.stats import LENGTH_COLUMNS, MARKER_COLUMNS
+
+    out: dict[str, list[str]] = {}
+    for column, given in aggregates.items():
+        kinds = [str(kind) for kind in given]
+        unknown = [kind for kind in kinds if kind not in AGGREGATE_KINDS]
+        if unknown:
+            raise ValueError(
+                f"Contig column {column!r}: {', '.join(map(repr, unknown))} is no "
+                f"aggregate; they are {', '.join(AGGREGATE_KINDS)}."
+            )
+        base = [kind for kind in AGGREGATE_KINDS[:2] if kind in kinds]
+        if len(base) != 1:
+            raise ValueError(
+                f"Contig column {column!r} is aggregated as its mean or its sum, "
+                f"one of the two (and its share, or not): got {kinds or 'none'}."
+            )
+        if column in reserved_columns("contigs"):
+            raise ValueError(
+                f"Contig column {column!r} is metacooler's own: it aggregates "
+                "none of its columns."
+            )
+        out[column] = [
+            *base,
+            *([AGGREGATE_KINDS[2]] if AGGREGATE_KINDS[2] in kinds else []),
+        ]
+    names = [
+        name for column, kinds in out.items() for name in aggregate_names(column, kinds)
+    ]
+    statistics = {*LENGTH_COLUMNS, *MARKER_COLUMNS}
+    clash = sorted(
+        {name for name in names if name in statistics or names.count(name) > 1}
+    )
+    if clash:
+        raise ValueError(
+            f"The aggregates of the contig columns would compute {', '.join(map(repr, clash))}, "
+            "named as another statistic of a group: rename the column."
+        )
+    return out
+
+
+def contig_aggregates(contigs: h5py.Group) -> dict[str, list[str]]:
+    """The aggregates of a ``/contigs`` group: the kinds of each column that
+    has some, in table order.
+
+    Raises:
+        MetaCoolerFormatError: If one is not what :func:`check_aggregates`
+            says, or is of a column that does not hold numbers.
+    """
+    found: dict[str, list[str]] = {}
+    for name, column in contigs.items():
+        if not isinstance(column, h5py.Dataset) or AGGREGATE_ATTR not in column.attrs:
+            continue
+        path = f"/contigs/{name}"
+        found[name] = _text_list_attr(column, AGGREGATE_ATTR, path)
+        if column.dtype.kind not in "biuf":
+            raise MetaCoolerFormatError(
+                f"{path} attrs[{AGGREGATE_ATTR!r}] aggregates a column that does "
+                f"not hold numbers ({column.dtype})"
+            )
+    try:
+        return check_aggregates(found)
+    except ValueError as exc:
+        raise MetaCoolerFormatError(
+            f"/contigs attrs[{AGGREGATE_ATTR!r}]: {exc}"
+        ) from exc
+
+
+def reserved_columns(table: str) -> tuple[str, ...]:
+    """The columns metacooler keeps of a table, in the order every table of a
+    map lists them, before any other: ``/genomes``' sizes, fingerprint and QC
+    columns, ``/contigs``' name, length, genome and QC columns.
+
+    Args:
+        table: ``"genomes"`` or ``"contigs"``.
+    """
+    from metacooler.qc import QC_CONTIG_COLUMNS, QC_GENOME_COLUMNS
+
+    if table == "genomes":
+        return (
+            "name",
+            "length",
+            "n_contigs",
+            "n_bins",
+            GENOME_FINGERPRINT,
+            *QC_GENOME_COLUMNS,
+        )
+    if table == "contigs":
+        return ("name", "length", "genome_id", *QC_CONTIG_COLUMNS)
+    raise ValueError(f"table must be 'genomes' or 'contigs', got {table!r}.")
+
+
+def ordered_columns(table: str, columns: Iterable[object]) -> list[str]:
+    """*columns* of a table in the order a map lists them: metacooler's own
+    first, in the order of :func:`reserved_columns`, then the others as given.
+
+    Args:
+        table: ``"genomes"`` or ``"contigs"``.
+        columns: The table's columns (a data frame's ``columns`` will do).
+    """
+    held = [str(column) for column in columns]
+    reserved = [column for column in reserved_columns(table) if column in held]
+    first = set(reserved)
+    return [*reserved, *(column for column in held if column not in first)]
+
 
 # On-disk dtype *kinds* the core columns must have, as ``numpy.dtype.kind``
 # characters.  Deliberately a kind and not an exact dtype: a legitimately
@@ -314,6 +470,18 @@ CLUSTER_DUMP_KEYS = {"name": "cluster"}
 #: ``MetaCooler.clusters`` computes (the genome, and the parent's round), and
 #: the key ``dump`` names a cluster by.
 CLUSTER_RESERVED_COLUMNS = (CLUSTER_GENOME_COLUMN, "parent_round", "cluster")
+#: The key of a round's entry (``/clusters`` ``rounds``) that marks a curation
+#: round, ``true``: one the user made or brought rather than a tool's run --
+#: ``metacooler reassign`` records one per reassignment, ``metacooler clusters
+#: add`` adds one from a table. A tool that writes its run's rounds
+#: (``write_clusters``) keeps them.
+CURATION_KEY = "curation"
+
+
+def is_curation(entry: Mapping[str, object]) -> bool:
+    """Whether the round *entry* (of ``/clusters`` ``rounds``) is a curation
+    round (:data:`CURATION_KEY`)."""
+    return entry.get(CURATION_KEY) is True
 
 
 def cluster_rounds(clusters: h5py.Group) -> list[dict]:
@@ -364,13 +532,19 @@ def _check_clusters_structure(clusters: h5py.Group, n_contigs: int) -> None:
         clusters: The ``/clusters`` group.
         n_contigs: Rows of ``/contigs``.
 
+    A group that records the digests of the contigs (:func:`recorded_digests`)
+    and indexes another number of them is not refused: it no longer matches
+    the map (:func:`unmatched_groups`).
+
     Raises:
         MetaCoolerFormatError: If a table, a column or an index is missing,
             the columns of a table have unequal lengths, ``cluster_offset``
             does not bracket the members or ``contig_offset`` the contigs'
-            clusters, or ``contig_clusters`` is not as long as the members.
+            clusters, ``contig_clusters`` is not as long as the members, or
+            ``digests`` is malformed.
     """
     cluster_rounds(clusters)
+    recorded_digests(clusters, f"/{CLUSTERS_GROUP}", CLUSTER_DIGESTS)
     table = clusters.get("table")
     for name in CLUSTER_RESERVED_COLUMNS:
         if isinstance(table, h5py.Group) and name in table:
@@ -408,6 +582,12 @@ def _check_clusters_structure(clusters: h5py.Group, n_contigs: int) -> None:
             f"/clusters/indexes/contig_clusters has {len(indexes['contig_clusters'])} "
             f"rows, not one per member ({lengths['members']})"
         )
+    if len(indexes["contig_offset"]) != n_contigs + 1 and recorded_digests(
+        clusters, f"/{CLUSTERS_GROUP}", CLUSTER_DIGESTS
+    ):
+        # Written for other contigs: its digest says it no longer matches the
+        # map, which does not show it (unmatched_groups).
+        return
     _check_offset_ends(
         indexes["contig_offset"], "contig_offset", n_contigs + 1, lengths["members"]
     )
@@ -614,11 +794,12 @@ def _check_dendrograms_structure(group: h5py.Group) -> None:
 
     Raises:
         MetaCoolerFormatError: If an attribute, a table, a column or an index
-            is missing, the columns of a table have unequal lengths, or an
-            index is not one entry longer than the table of dendrograms and
-            does not bracket its own table.
+            is missing, ``digests`` is malformed, the columns of a table have
+            unequal lengths, or an index is not one entry longer than the
+            table of dendrograms and does not bracket its own table.
     """
     dendrogram_attributes(group)
+    recorded_digests(group, f"/{DENDROGRAMS_GROUP}", DENDROGRAM_DIGESTS)
     lengths = {}
     for table, columns in (
         ("table", DENDROGRAM_TABLE_COLUMNS),
@@ -875,6 +1056,1332 @@ def linkage_problem(
             "leaves, then its right child's)"
         )
     return None
+
+
+#: The optional group of a map's link sets (see docs/format.md#links): one
+#: subgroup per set, each a table of links between units of the map -- its
+#: genomes, its contigs, or the clusters of one clustering round -- and the
+#: columns metacooler requires in each set's table.
+LINKS_GROUP = "links"
+LINK_TABLE_COLUMNS = ("source", "target")
+#: The optional dataset of a link set that lists the units of its source
+#: end (of its one end, undirected) whose links an edit dropped: the set
+#: says nothing of them (see docs/format.md#links).
+LINK_UNRESOLVED = "unresolved"
+#: The ends of a link set: what the ids of ``table/source`` and
+#: ``table/target`` are rows of.  A round's clusters are numbered within the
+#: round, from 0, in the order ``/clusters/table`` holds them.
+LINK_END_GENOMES = "genomes"
+LINK_END_CONTIGS = "contigs"
+#: The prefix of an end, and of a ``depends_on`` entry, naming a clustering
+#: round: ``clusters/<round>``.
+LINK_ROUND_PREFIX = "clusters/"
+
+
+class LinkSetAttributes(NamedTuple):
+    """The attributes of a link set, checked (see :func:`link_set_attributes`)."""
+
+    #: What the ids of ``table/source`` and ``table/target`` are rows of, each
+    #: ``genomes``, ``contigs`` or ``clusters/<round>``.
+    ends: tuple[str, str]
+    #: Whether a link goes from its source to its target; an undirected set
+    #: stores each link once, its source no greater than its target.
+    directed: bool
+    #: What the links were found from, as a dendrogram's ``depends_on`` says
+    #: it, and ``clusters/<round>`` entries.
+    depends_on: list[str]
+    #: How they were found: a JSON object.
+    parameters: dict
+    #: For each end, the digest of what its ids were rows of when the set was
+    #: written (:func:`link_end_digest`).
+    digests: dict[str, str]
+
+
+def link_end_round(end: str) -> str | None:
+    """The round an end of a link set names (``clusters/<round>``), or ``None``
+    for the genomes or the contigs."""
+    if end.startswith(LINK_ROUND_PREFIX):
+        return end[len(LINK_ROUND_PREFIX) :]
+    return None
+
+
+def _is_link_end(end: object) -> bool:
+    """Whether *end* names what an end of a link set may be rows of."""
+    if not isinstance(end, str):
+        return False
+    return end in (LINK_END_GENOMES, LINK_END_CONTIGS) or bool(link_end_round(end))
+
+
+def implied_link_depends(ends: Sequence[str]) -> list[str]:
+    """The ``depends_on`` entries the ends of a link set imply: ``genome_id``
+    for the genomes, whose rows the assignment makes, and ``clusters/<round>``
+    for the clusters of a round."""
+    implied = []
+    for end in ends:
+        entry = "genome_id" if end == LINK_END_GENOMES else end
+        if end != LINK_END_CONTIGS and entry not in implied:
+            implied.append(entry)
+    return implied
+
+
+def _link_set_path(group: h5py.Group) -> str:
+    """A link set's path in its map, for an error message."""
+    return f"/{LINKS_GROUP}/{group.name.rsplit('/', 1)[-1]}"
+
+
+def _json_object_attr(group: h5py.Group, key: str, path: str) -> dict:
+    """A JSON object stored as a text attribute of *group*, checked."""
+    raw = _attr(group, key)
+    if raw is None:
+        raise MetaCoolerFormatError(f"{path} has no {key!r} attribute")
+    try:
+        value = json.loads(str(raw))
+    except ValueError as exc:
+        raise MetaCoolerFormatError(
+            f"{path} attrs[{key!r}] is not JSON: {exc}"
+        ) from exc
+    if not isinstance(value, dict):
+        raise MetaCoolerFormatError(f"{path} attrs[{key!r}] must be a JSON object")
+    return value
+
+
+def _text_list_attr(group: h5py.Group, key: str, path: str) -> list:
+    """A list-of-text attribute of *group*, decoded (not checked further)."""
+    raw = group.attrs.get(key)
+    if raw is None:
+        raise MetaCoolerFormatError(f"{path} has no {key!r} attribute")
+    if isinstance(raw, (str, bytes)):
+        raw = [raw]
+    return [
+        value.decode("utf-8") if isinstance(value, bytes) else value
+        for value in np.atleast_1d(np.asarray(raw, dtype=object)).tolist()
+    ]
+
+
+def _check_genome_columns(group: h5py.Group) -> None:
+    """The columns of ``/genomes`` that say what they are (see
+    docs/format.md#results-and-labels and docs/format.md#fingerprints): a
+    ``label`` attribute is a boolean, and the ``fingerprint`` column holds
+    unsigned 64-bit integers.
+
+    Args:
+        group: ``/genomes``.
+
+    Raises:
+        MetaCoolerFormatError: If a column's ``label`` is not a boolean, or
+            ``fingerprint`` is not ``uint64``.
+    """
+    for name, column in group.items():
+        if LABEL_ATTR not in column.attrs:
+            continue
+        value = np.asarray(column.attrs[LABEL_ATTR])
+        if (
+            value.size != 1
+            or value.dtype.kind not in "biu"
+            or value.item()
+            not in (
+                0,
+                1,
+            )
+        ):
+            raise MetaCoolerFormatError(
+                f"/genomes/{name} attrs[{LABEL_ATTR!r}] must be a boolean, got "
+                f"{column.attrs[LABEL_ATTR]!r}"
+            )
+    if GENOME_FINGERPRINT in group:
+        dtype = group[GENOME_FINGERPRINT].dtype
+        if dtype != np.uint64:
+            raise MetaCoolerFormatError(
+                f"/genomes/{GENOME_FINGERPRINT} must hold uint64 values, got {dtype}"
+            )
+
+
+def link_set_attributes(group: h5py.Group) -> LinkSetAttributes:
+    """The attributes of a link set, a subgroup of ``/links``, checked.
+
+    Args:
+        group: The set's group.
+
+    Returns:
+        Its ends, whether it is directed, what it depends on, its parameters
+        and its digests.
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is missing or is not what
+            docs/format.md#links says: two ends, each ``genomes``,
+            ``contigs`` or ``clusters/<round>``, the same two for an
+            undirected set; a boolean ``directed``; a ``depends_on`` list of
+            text naming at least what the ends imply (``genome_id``,
+            ``clusters/<round>``); JSON ``parameters``; and JSON ``digests``,
+            a non-empty text for each end and nothing else.
+    """
+    path = _link_set_path(group)
+    ends = _text_list_attr(group, "ends", path)
+    if len(ends) != 2 or not all(_is_link_end(end) for end in ends):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['ends'] must be two of 'genomes', 'contigs' and "
+            f"'clusters/<round>', got {ends!r}"
+        )
+    directed = group.attrs.get("directed")
+    if not isinstance(directed, (bool, np.bool_)):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['directed'] must be a boolean, got {directed!r}"
+        )
+    if not directed and ends[0] != ends[1]:
+        raise MetaCoolerFormatError(
+            f"{path} is undirected, so its two ends must be the same: got "
+            f"{ends[0]!r} and {ends[1]!r}"
+        )
+    depends = _text_list_attr(group, "depends_on", path)
+    if not all(isinstance(value, str) and value for value in depends):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['depends_on'] must be a list of non-empty text"
+        )
+    missing = [entry for entry in implied_link_depends(ends) if entry not in depends]
+    if missing:
+        raise MetaCoolerFormatError(
+            f"{path} attrs['depends_on'] must name what its ends are made of: "
+            f"it lacks {', '.join(map(repr, missing))}"
+        )
+    parameters = _json_object_attr(group, "parameters", path)
+    digests = _json_object_attr(group, "digests", path)
+    if set(digests) != set(ends) or not all(
+        isinstance(value, str) and value for value in digests.values()
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['digests'] must hold a non-empty text for each of its "
+            f"ends ({', '.join(dict.fromkeys(ends))}) and nothing else, got "
+            f"the keys {sorted(digests)}"
+        )
+    return LinkSetAttributes(
+        ends=(ends[0], ends[1]),
+        directed=bool(directed),
+        depends_on=depends,
+        parameters=parameters,
+        digests={str(key): str(value) for key, value in digests.items()},
+    )
+
+
+def _stored_names(node: h5py.Dataset) -> np.ndarray:
+    """A name column, as an array of ``str``."""
+    return np.asarray(_decode_text(node[()]), dtype=str)
+
+
+def _round_rows(grp: h5py.Group, round: str) -> np.ndarray:
+    """The rows of ``/clusters/table`` of the round *round* (none if the map
+    has no such round)."""
+    clusters = grp.get(CLUSTERS_GROUP)
+    if not isinstance(clusters, h5py.Group):
+        return np.zeros(0, dtype=np.int64)
+    names = [entry["name"] for entry in cluster_rounds(clusters)]
+    if round not in names:
+        return np.zeros(0, dtype=np.int64)
+    rounds = np.asarray(clusters["table"]["round"][()]).astype(np.int64)
+    return np.flatnonzero(rounds == names.index(round))
+
+
+def round_clusters(
+    grp: h5py.Group, round: str
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The clusters of one round of a map, numbered within the round.
+
+    Args:
+        grp: The map's group.
+        round: The round's name.
+
+    Returns:
+        ``(names, cluster, contig)``: the names of the round's clusters, in
+        the order of ``/clusters/table``; and its members, as the cluster's
+        number within the round and the contig's row of ``/contigs``, in the
+        order of ``/clusters/members``.  Empty for a round the map does not
+        hold.
+    """
+    rows = _round_rows(grp, round)
+    if not rows.size:
+        none = np.zeros(0, dtype=np.int64)
+        return np.zeros(0, dtype=str), none, none
+    clusters = grp[CLUSTERS_GROUP]
+    names = _stored_names(clusters["table"]["name"])[rows]
+    offsets = clusters["indexes"]["cluster_offset"]
+    # A round's clusters are consecutive rows, and so are their members.
+    lo, hi = int(offsets[int(rows[0])]), int(offsets[int(rows[-1]) + 1])
+    members = clusters["members"]
+    cluster = np.asarray(members["cluster_id"][lo:hi]).astype(np.int64) - rows[0]
+    contig = np.asarray(members["contig_id"][lo:hi]).astype(np.int64)
+    return names, cluster, contig
+
+
+def link_end_names(grp: h5py.Group, end: str) -> np.ndarray:
+    """The names of the units an end of a link set numbers, by id: the
+    genomes, the contigs, or the clusters of a round of the map *grp*."""
+    if end == LINK_END_GENOMES:
+        return _stored_names(grp["genomes"]["name"])
+    if end == LINK_END_CONTIGS:
+        return _stored_names(grp["contigs"]["name"])
+    round = link_end_round(end)
+    if round is None:
+        raise ValueError(f"Not an end of a link set: {end!r}")
+    return round_clusters(grp, round)[0]
+
+
+def link_end_size(grp: h5py.Group, end: str) -> int:
+    """How many units an end of a link set numbers, in the map *grp*."""
+    if end in (LINK_END_GENOMES, LINK_END_CONTIGS):
+        return len(grp[end]["name"])
+    round = link_end_round(end)
+    if round is None:
+        raise ValueError(f"Not an end of a link set: {end!r}")
+    return len(_round_rows(grp, round))
+
+
+def link_end_words(end: str) -> str:
+    """An end of a link set, in words."""
+    round = link_end_round(end)
+    return f"the clusters of the round {round!r}" if round else f"the {end}"
+
+
+def _nul_ended(names: np.ndarray) -> bytes:
+    """*names*, each followed by a NUL byte, as UTF-8 (no name holds a NUL)."""
+    if not len(names):
+        return b""
+    return ("\0".join(np.asarray(names, dtype=str).tolist()) + "\0").encode()
+
+
+def link_end_digest(grp: h5py.Group, end: str) -> str:
+    """The digest of what the ids of an end of a link set are rows of.
+
+    The SHA-256, in hexadecimal, of the end's name and a NUL, the number of
+    names below (as little-endian 64-bit integers), then:
+
+    - ``genomes``: the name of each genome, in row order; the name of each
+      contig, by name; and the genome row of each contig, by contig name
+      (64-bit integers).  The genomes and their contigs: the same whatever
+      the order of the contigs, another one once a genome is renamed, moves
+      to another row, or a contig changes genome.
+    - ``contigs``: the name of each contig, in row order.
+    - ``clusters/<round>``: the name of each cluster of the round, in row
+      order; the contig name of each member of the round, by cluster, then
+      contig name; and the cluster of each, by its number within the round.
+
+    Each name ends with a NUL, which no name holds.
+
+    Args:
+        grp: The map's group.
+        end: ``genomes``, ``contigs`` or ``clusters/<round>``.
+
+    Returns:
+        The digest, in hexadecimal.
+    """
+    import hashlib
+
+    contig_names = _stored_names(grp["contigs"]["name"])
+    tail = b""
+    if end == LINK_END_CONTIGS:
+        fields = [contig_names]
+    elif end == LINK_END_GENOMES:
+        genome_ids = np.asarray(grp["contigs"]["genome_id"][()]).astype("<i8")
+        order = np.argsort(contig_names, kind="stable")
+        fields = [_stored_names(grp["genomes"]["name"]), contig_names[order]]
+        tail = genome_ids[order].tobytes()
+    else:
+        round = link_end_round(end)
+        if round is None:
+            raise ValueError(f"Not an end of a link set: {end!r}")
+        names, cluster, contig = round_clusters(grp, round)
+        member_names = contig_names[contig]
+        order = np.lexsort((member_names, cluster))
+        fields = [names, member_names[order]]
+        tail = cluster[order].astype("<i8").tobytes()
+    digest = hashlib.sha256(end.encode() + b"\0")
+    digest.update(np.array([len(field) for field in fields], dtype="<i8").tobytes())
+    for field in fields:
+        digest.update(_nul_ended(field))
+    digest.update(tail)
+    return digest.hexdigest()
+
+
+def _check_link_set_structure(node: h5py.Group, name: str) -> None:
+    """The O(n_columns) checks of one link set (see :func:`validate`).
+
+    A set that links a round the map no longer holds is not refused: it no
+    longer matches the map (:func:`unmatched_groups`).
+
+    Args:
+        node: The set's group.
+        name: The set's name.
+
+    Raises:
+        MetaCoolerFormatError: If the set's name is not ASCII; an attribute
+            is not what :func:`link_set_attributes` checks; or its table or a
+            required column is missing, or its columns have unequal lengths.
+    """
+    path = f"/{LINKS_GROUP}/{name}"
+    if not name.isascii():
+        raise MetaCoolerFormatError(f"/links set names must be ASCII, got {name!r}")
+    link_set_attributes(node)
+    table = node.get("table")
+    if not isinstance(table, h5py.Group):
+        raise MetaCoolerFormatError(f"Missing group: {path}/table")
+    for column in LINK_TABLE_COLUMNS:
+        if column not in table:
+            raise MetaCoolerFormatError(f"Missing column in {path}/table: {column}")
+    _table_length(table, f"{LINKS_GROUP}/{name}/table")
+    unresolved = node.get(LINK_UNRESOLVED)
+    if unresolved is not None and (
+        not isinstance(unresolved, h5py.Dataset) or unresolved.ndim != 1
+    ):
+        raise MetaCoolerFormatError(
+            f"{path}/{LINK_UNRESOLVED} must be a one-dimensional dataset"
+        )
+
+
+def _check_links_structure(links: h5py.Group) -> None:
+    """The O(n_columns) checks of a ``/links`` group (see :func:`validate`):
+    every member is a link set (:func:`_check_link_set_structure`).
+
+    Raises:
+        MetaCoolerFormatError: If a member is not a group, or a set fails.
+    """
+    for name in links:
+        node = links[name]
+        if not isinstance(node, h5py.Group):
+            raise MetaCoolerFormatError(
+                f"/{LINKS_GROUP}/{name} is not a group: every member of /links "
+                "is a link set"
+            )
+        _check_link_set_structure(node, name)
+
+
+def _check_link_set(
+    node: h5py.Group,
+    name: str,
+    grp: h5py.Group,
+    sizes: dict[str, int],
+) -> None:
+    """The full check of one link set (see docs/format.md#links) that still
+    matches the map (:func:`unmatched_groups`).
+
+    Args:
+        node: The set's group, structurally checked already.
+        name: The set's name.
+        grp: The map's group, whose genomes, contigs and clusters the links
+            name.
+        sizes: The units of each end, as :func:`link_end_size` counts them,
+            filled as they are counted (shared by the sets of a map).
+
+    Raises:
+        MetaCoolerFormatError: If an id column does not hold integers, or an
+            id is not a row of its end; the links are not sorted by
+            ``(source, target)``, each pair once; an undirected set holds a
+            link whose source is greater than its target; or its
+            ``unresolved`` units are not rows of its source end, ascending,
+            each once.
+    """
+    path = f"/{LINKS_GROUP}/{name}"
+    attributes = link_set_attributes(node)
+    table = node["table"]
+    ids = {}
+    for column, end in zip(LINK_TABLE_COLUMNS, attributes.ends, strict=True):
+        if table[column].dtype.kind not in "iu":
+            raise MetaCoolerFormatError(
+                f"{path}/table/{column} must hold integers, not {table[column].dtype}"
+            )
+        if end not in sizes:
+            sizes[end] = link_end_size(grp, end)
+        values = np.asarray(table[column][()]).astype(np.int64)
+        if values.size and (np.min(values) < 0 or np.max(values) >= sizes[end]):
+            raise MetaCoolerFormatError(
+                f"{path}/table/{column} values out of range [0, {sizes[end]}): "
+                f"each is a row of {link_end_words(end)}"
+            )
+        ids[column] = values
+    source, target = ids["source"], ids["target"]
+    if not attributes.directed and np.any(source > target):
+        raise MetaCoolerFormatError(
+            f"{path} is undirected: each link is stored once, its source no "
+            "greater than its target"
+        )
+    key = source * max(sizes[attributes.ends[1]], 1) + target
+    if np.any(np.diff(key) <= 0):
+        raise MetaCoolerFormatError(
+            f"{path}/table is not sorted by (source, target), or a (source, "
+            "target) pair is repeated"
+        )
+    if LINK_UNRESOLVED in node:
+        unresolved = node[LINK_UNRESOLVED]
+        if unresolved.dtype.kind not in "iu":
+            raise MetaCoolerFormatError(
+                f"{path}/{LINK_UNRESOLVED} must hold integers, not {unresolved.dtype}"
+            )
+        rows = np.asarray(unresolved[()]).astype(np.int64)
+        end = attributes.ends[0]
+        if rows.size and (np.min(rows) < 0 or np.max(rows) >= sizes[end]):
+            raise MetaCoolerFormatError(
+                f"{path}/{LINK_UNRESOLVED} values out of range [0, {sizes[end]}): "
+                f"each is a row of {link_end_words(end)}"
+            )
+        if np.any(np.diff(rows) <= 0):
+            raise MetaCoolerFormatError(
+                f"{path}/{LINK_UNRESOLVED} is not sorted, or a unit is repeated"
+            )
+
+
+def _check_links(
+    links: h5py.Group, grp: h5py.Group, unmatched: Mapping[str, object]
+) -> None:
+    """The full check of a ``/links`` group (see docs/format.md#links): of
+    every set that still matches the map (:func:`_check_link_set`).
+
+    Args:
+        links: The ``/links`` group, structurally checked already.
+        grp: The map's group.
+        unmatched: What no longer matches the map, by path
+            (:func:`unmatched_groups`): those sets are not checked.
+    """
+    sizes: dict[str, int] = {}
+    for name in links:
+        if f"{LINKS_GROUP}/{name}" not in unmatched:
+            _check_link_set(links[name], name, grp, sizes)
+
+
+#: The optional group of a map's scaffolds (see docs/format.md#scaffolds):
+#: the scaffolds of its genomes, each pieces of the contigs of one genome, in
+#: order along it, with the gaps between them.
+SCAFFOLDS_GROUP = "scaffolds"
+#: Its tables: one row per scaffold, one per piece of a contig, and, optional,
+#: one per genome the tool reports on; and the columns of each.
+SCAFFOLD_SEQUENCES = "sequences"
+SCAFFOLD_PIECES = "pieces"
+SCAFFOLD_GENOMES = "genomes"
+SCAFFOLD_SEQUENCE_COLUMNS = ("name", "genome_id", "circular")
+SCAFFOLD_PIECE_COLUMNS = (
+    "scaffold_id",
+    "contig_id",
+    "start",
+    "end",
+    "orientation",
+    "gap",
+)
+SCAFFOLD_GENOME_KEY = "genome_id"
+#: What the ids of the group are rows of, whose digests it records
+#: (:func:`link_end_digest`).
+SCAFFOLD_DIGESTS = (LINK_END_CONTIGS, LINK_END_GENOMES)
+#: The orientation of a piece: as the assembly holds it, reverse-complemented,
+#: or unknown.
+SCAFFOLD_ORIENTATIONS = (1, -1, 0)
+
+
+class ScaffoldsAttributes(NamedTuple):
+    """The attributes of ``/scaffolds``, checked (see
+    :func:`scaffolds_attributes`)."""
+
+    #: What the scaffolds were found from, as a weight's ``depends_on`` says
+    #: it: ``genome_id`` always.
+    depends_on: list[str]
+    #: How they were found: a JSON object.
+    parameters: dict
+    #: The digest of ``contigs`` and of ``genomes`` when the scaffolds were
+    #: written (:func:`link_end_digest`).
+    digests: dict[str, str]
+
+
+def scaffolds_attributes(group: h5py.Group) -> ScaffoldsAttributes:
+    """The attributes of a ``/scaffolds`` group, checked.
+
+    Args:
+        group: The group.
+
+    Returns:
+        What the scaffolds depend on, their parameters and their digests.
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is missing or is not what
+            docs/format.md#scaffolds says: a ``depends_on`` list of non-empty
+            text that names ``genome_id``; JSON ``parameters``; and JSON
+            ``digests``, a non-empty text for ``contigs`` and for ``genomes``
+            and nothing else.
+    """
+    path = f"/{SCAFFOLDS_GROUP}"
+    depends = _text_list_attr(group, "depends_on", path)
+    if not all(isinstance(value, str) and value for value in depends):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['depends_on'] must be a list of non-empty text"
+        )
+    if "genome_id" not in depends:
+        raise MetaCoolerFormatError(
+            f"{path} attrs['depends_on'] must name genome_id: a scaffold joins "
+            f"contigs of one genome; got {depends!r}"
+        )
+    parameters = _json_object_attr(group, "parameters", path)
+    digests = _json_object_attr(group, "digests", path)
+    if set(digests) != set(SCAFFOLD_DIGESTS) or not all(
+        isinstance(value, str) and value for value in digests.values()
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['digests'] must hold a non-empty text for contigs and "
+            f"for genomes, and nothing else, got the keys {sorted(digests)}"
+        )
+    return ScaffoldsAttributes(
+        depends_on=depends,
+        parameters=parameters,
+        digests={str(key): str(value) for key, value in digests.items()},
+    )
+
+
+def _scaffold_tables(group: h5py.Group) -> dict[str, tuple[str, ...]]:
+    """The tables a ``/scaffolds`` group holds, each with the columns it must
+    have: ``genomes`` only when the group has it."""
+    tables = {
+        SCAFFOLD_SEQUENCES: SCAFFOLD_SEQUENCE_COLUMNS,
+        SCAFFOLD_PIECES: SCAFFOLD_PIECE_COLUMNS,
+    }
+    if SCAFFOLD_GENOMES in group:
+        tables[SCAFFOLD_GENOMES] = (SCAFFOLD_GENOME_KEY,)
+    return tables
+
+
+def _check_scaffolds_structure(group: h5py.Group) -> None:
+    """The O(n_columns) checks of a ``/scaffolds`` group (see :func:`validate`).
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is not what
+            :func:`scaffolds_attributes` checks; the group holds anything but
+            its tables, ``sequences`` and ``pieces`` and, optional,
+            ``genomes``; a table is not a group, lacks a column, or holds
+            columns of unequal lengths; or ``sequences`` or ``pieces`` holds a
+            column of its own.
+    """
+    path = f"/{SCAFFOLDS_GROUP}"
+    scaffolds_attributes(group)
+    tables = _scaffold_tables(group)
+    for name in group:
+        if name not in tables:
+            raise MetaCoolerFormatError(
+                f"{path}/{name} is none of the tables of {path}: "
+                f"{SCAFFOLD_SEQUENCES}, {SCAFFOLD_PIECES} and {SCAFFOLD_GENOMES}"
+            )
+    for name, columns in tables.items():
+        table = group.get(name)
+        if not isinstance(table, h5py.Group):
+            raise MetaCoolerFormatError(f"Missing group: {path}/{name}")
+        for column in columns:
+            if column not in table:
+                raise MetaCoolerFormatError(
+                    f"Missing column in {path}/{name}: {column}"
+                )
+        if name != SCAFFOLD_GENOMES:
+            extra = [column for column in table if column not in columns]
+            if extra:
+                raise MetaCoolerFormatError(
+                    f"{path}/{name} holds columns that are none of its own "
+                    f"({', '.join(columns)}): {', '.join(extra)}"
+                )
+        _table_length(table, f"{SCAFFOLDS_GROUP}/{name}")
+
+
+def _integers(table: h5py.Group, column: str, path: str) -> np.ndarray:
+    """A column of integers of a table of ``/scaffolds``, as ``int64``.
+
+    Raises:
+        MetaCoolerFormatError: If it does not hold integers.
+    """
+    node = table[column]
+    if node.dtype.kind not in "iu":
+        raise MetaCoolerFormatError(
+            f"{path}/{column} must hold integers, not {node.dtype}"
+        )
+    return np.asarray(node[()]).astype(np.int64)
+
+
+def _first_row(mask: np.ndarray) -> int:
+    """The first row *mask* marks."""
+    return int(np.argmax(mask))
+
+
+def _check_scaffold_names(table: h5py.Group, path: str) -> None:
+    """The names of the scaffolds, checked: text, non-empty ASCII without
+    whitespace or control characters, each once.
+
+    Raises:
+        MetaCoolerFormatError: If a name is not.
+    """
+    node = table["name"]
+    if not _is_text_dtype(node.dtype):
+        raise MetaCoolerFormatError(f"{path}/name must hold text, not {node.dtype}")
+    raw = np.asarray(node[()])
+    foreign = non_ascii_values(raw)
+    if foreign:
+        raise MetaCoolerFormatError(
+            f"{path}/name must hold ASCII names, got {foreign[0]!r}"
+        )
+    if _has_duplicates(raw):
+        raise MetaCoolerFormatError(f"{path}/name: the scaffolds' names are not unique")
+    names = np.asarray(_decode_text(raw)).astype(str)
+    bad = _blank_or_spaced(names)
+    if bad.any():
+        raise MetaCoolerFormatError(
+            f"{path}/name must hold non-empty names without whitespace, got "
+            f"{str(names[_first_row(bad)])!r}"
+        )
+
+
+def _blank_or_spaced(names: np.ndarray) -> np.ndarray:
+    """Which of *names* (text, ASCII) are empty, or hold whitespace or another
+    control character: one pass over their code points."""
+    if not names.size:
+        return np.zeros(0, dtype=bool)
+    names = np.asarray(names, dtype=str)  # NumPy makes it 1 wide at least
+    width = names.dtype.itemsize // 4
+    codes = np.ascontiguousarray(names).view(np.uint32).reshape(len(names), width)
+    control = ((codes > 0) & (codes <= 0x20)) | (codes == 0x7F)
+    return control.any(axis=1) | (codes[:, 0] == 0)
+
+
+def _check_scaffolds(group: h5py.Group, grp: h5py.Group) -> None:
+    """The full check of a ``/scaffolds`` group (see docs/format.md#scaffolds)
+    that still matches the map (:func:`unmatched_groups`).
+
+    Args:
+        group: The group, structurally checked already.
+        grp: The map's group, whose genomes and contigs the scaffolds name.
+
+    Raises:
+        MetaCoolerFormatError: If a column is not of its type; a name is
+            repeated, empty, not ASCII or holds whitespace; a genome or a
+            contig is not a row of its table; the scaffolds are not sorted by
+            genome; a scaffold has no piece, or the pieces are not sorted by
+            scaffold; an orientation is none of ``1``, ``-1`` and ``0``; a
+            piece lies outside its contig, is of a contig of another genome
+            than its scaffold's, or overlaps another piece of its contig; a
+            gap is negative, or the first of a scaffold is not ``0``; the
+            genomes of ``genomes`` are not sorted, each once.
+    """
+    path = f"/{SCAFFOLDS_GROUP}"
+    n_genomes = len(grp["genomes"]["name"])
+    contig_genome = np.asarray(grp["contigs"]["genome_id"][()]).astype(np.int64)
+    contig_length = np.asarray(grp["contigs"]["length"][()]).astype(np.int64)
+
+    sequences = group[SCAFFOLD_SEQUENCES]
+    where = f"{path}/{SCAFFOLD_SEQUENCES}"
+    _check_scaffold_names(sequences, where)
+    genome = _integers(sequences, "genome_id", where)
+    if genome.size and (genome.min() < 0 or genome.max() >= n_genomes):
+        raise MetaCoolerFormatError(
+            f"{where}/genome_id values out of range [0, {n_genomes}): each is a "
+            "row of /genomes"
+        )
+    if np.any(np.diff(genome) < 0):
+        raise MetaCoolerFormatError(f"{where} is not sorted by genome_id")
+    if sequences["circular"].dtype.kind != "b":
+        raise MetaCoolerFormatError(
+            f"{where}/circular must hold booleans, not {sequences['circular'].dtype}"
+        )
+
+    pieces = group[SCAFFOLD_PIECES]
+    where = f"{path}/{SCAFFOLD_PIECES}"
+    scaffold = _integers(pieces, "scaffold_id", where)
+    if scaffold.size and (scaffold.min() < 0 or scaffold.max() >= len(genome)):
+        raise MetaCoolerFormatError(
+            f"{where}/scaffold_id values out of range [0, {len(genome)}): each is "
+            f"a row of {path}/{SCAFFOLD_SEQUENCES}"
+        )
+    if np.any(np.diff(scaffold) < 0):
+        raise MetaCoolerFormatError(f"{where} is not sorted by scaffold_id")
+    empty = np.bincount(scaffold, minlength=len(genome)) == 0
+    if empty.any():
+        raise MetaCoolerFormatError(
+            f"{path}/{SCAFFOLD_SEQUENCES} row {_first_row(empty)} is a scaffold of "
+            "no piece: every scaffold has one or more"
+        )
+    contig = _integers(pieces, "contig_id", where)
+    if contig.size and (contig.min() < 0 or contig.max() >= len(contig_length)):
+        raise MetaCoolerFormatError(
+            f"{where}/contig_id values out of range [0, {len(contig_length)}): each "
+            "is a row of /contigs"
+        )
+    start = _integers(pieces, "start", where)
+    end = _integers(pieces, "end", where)
+    outside = (start < 0) | (end <= start) | (end > contig_length[contig])
+    if outside.any():
+        row = _first_row(outside)
+        raise MetaCoolerFormatError(
+            f"{where} row {row} lies outside its contig: [{int(start[row])}, "
+            f"{int(end[row])}) of a contig of {int(contig_length[contig[row]])} bp "
+            "(0 <= start < end <= its length)"
+        )
+    orientation = _integers(pieces, "orientation", where)
+    unknown = ~np.isin(orientation, SCAFFOLD_ORIENTATIONS)
+    if unknown.any():
+        raise MetaCoolerFormatError(
+            f"{where}/orientation must be 1, -1 or 0 (unknown), got "
+            f"{int(orientation[_first_row(unknown)])}"
+        )
+    gap = _integers(pieces, "gap", where)
+    if np.any(gap < 0):
+        raise MetaCoolerFormatError(f"{where}/gap must be 0 or more")
+    first = np.r_[True, scaffold[1:] != scaffold[:-1]][: scaffold.size]
+    if np.any(gap[first] != 0):
+        raise MetaCoolerFormatError(
+            f"{where}/gap must be 0 for the first piece of each scaffold, which "
+            "follows no other"
+        )
+    other = contig_genome[contig] != genome[scaffold]
+    if other.any():
+        row = _first_row(other)
+        raise MetaCoolerFormatError(
+            f"{where} row {row} is a piece of a contig of another genome than its "
+            "scaffold's: a scaffold joins contigs of one genome"
+        )
+    order = np.lexsort((start, contig))
+    overlaps = (contig[order][1:] == contig[order][:-1]) & (
+        start[order][1:] < end[order][:-1]
+    )
+    if overlaps.any():
+        row = int(order[1:][_first_row(overlaps)])
+        raise MetaCoolerFormatError(
+            f"{where} row {row} overlaps another piece of its contig: a base of a "
+            "contig is in one piece at most"
+        )
+
+    if SCAFFOLD_GENOMES in group:
+        where = f"{path}/{SCAFFOLD_GENOMES}"
+        rows = _integers(group[SCAFFOLD_GENOMES], SCAFFOLD_GENOME_KEY, where)
+        if rows.size and (rows.min() < 0 or rows.max() >= n_genomes):
+            raise MetaCoolerFormatError(
+                f"{where}/genome_id values out of range [0, {n_genomes}): each is "
+                "a row of /genomes"
+            )
+        if np.any(np.diff(rows) <= 0):
+            raise MetaCoolerFormatError(
+                f"{where} is not sorted by genome_id, or repeats a genome"
+            )
+
+
+# ----------------------------------------------------------------------
+# /markers (see docs/format.md#markers)
+# ----------------------------------------------------------------------
+#: The optional group of the marker genes found on a map's contigs (see
+#: docs/format.md#markers): the markers of each marker set, the markers found
+#: on each contig, and how the genes of each contig were called.
+MARKERS_GROUP = "markers"
+#: Its tables: one row per marker of a set, one per marker found on a contig,
+#: and one per contig of the map; and the columns of each.
+MARKER_TABLE = "table"
+MARKER_HITS = "hits"
+MARKER_CONTIGS = "contigs"
+MARKER_TABLE_COLUMNS = ("set", "name", "weight")
+MARKER_HIT_COLUMNS = ("contig_id", "marker_id", "count")
+MARKER_CONTIG_COLUMNS = ("n_genes", "called_in")
+#: What the ids of the group are rows of, whose digest it records
+#: (:func:`link_end_digest`).
+MARKER_DIGESTS = (LINK_END_CONTIGS,)
+#: How the markers of a group of contigs make its quality (see
+#: :mod:`metacooler.stats`): ``micomplete``, miComplete's completeness,
+#: redundancy and their weighted forms.
+MARKER_FORMULAS = ("micomplete",)
+
+
+class MarkersAttributes(NamedTuple):
+    """The attributes of ``/markers``, checked (see :func:`markers_attributes`)."""
+
+    #: The marker sets, in the order a tie keeps them: each a dict with its
+    #: ``name`` and its ``formula``.
+    sets: list[dict]
+    #: How the markers were found: a JSON object.
+    parameters: dict
+    #: The digest of the contigs when the markers were written
+    #: (:func:`link_end_digest`).
+    digests: dict[str, str]
+
+
+def markers_attributes(group: h5py.Group) -> MarkersAttributes:
+    """The attributes of a ``/markers`` group, checked.
+
+    Args:
+        group: The group.
+
+    Returns:
+        Its marker sets, parameters and digests.
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is missing or is not what
+            docs/format.md#markers says: ``sets``, a JSON list of one or more
+            objects, each with a ``name`` (non-empty text, each once) and a
+            ``formula`` (one of :data:`MARKER_FORMULAS`), and nothing else;
+            JSON ``parameters``; and JSON ``digests``, a non-empty text for
+            ``contigs`` and nothing else.
+    """
+    path = f"/{MARKERS_GROUP}"
+    raw = _attr(group, "sets")
+    if raw is None:
+        raise MetaCoolerFormatError(f"{path} has no 'sets' attribute")
+    try:
+        sets = json.loads(str(raw))
+    except ValueError as exc:
+        raise MetaCoolerFormatError(f"{path} attrs['sets'] is not JSON: {exc}") from exc
+    if (
+        not isinstance(sets, list)
+        or not sets
+        or not all(
+            isinstance(entry, dict)
+            and set(entry) == {"name", "formula"}
+            and isinstance(entry["name"], str)
+            and entry["name"]
+            and entry["formula"] in MARKER_FORMULAS
+            for entry in sets
+        )
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['sets'] must be a JSON list of one or more objects, "
+            "each with a 'name' (non-empty text) and a 'formula' (one of "
+            f"{', '.join(MARKER_FORMULAS)}), and nothing else"
+        )
+    names = [entry["name"] for entry in sets]
+    if len(set(names)) != len(names):
+        raise MetaCoolerFormatError(f"{path} attrs['sets'] names a set twice")
+    parameters = _json_object_attr(group, "parameters", path)
+    digests = recorded_digests(group, path, MARKER_DIGESTS)
+    if not digests:
+        raise MetaCoolerFormatError(f"{path} has no 'digests' attribute")
+    return MarkersAttributes(sets=sets, parameters=parameters, digests=digests)
+
+
+#: The tables of ``/markers``, each with its columns.
+_MARKER_TABLES = {
+    MARKER_TABLE: MARKER_TABLE_COLUMNS,
+    MARKER_HITS: MARKER_HIT_COLUMNS,
+    MARKER_CONTIGS: MARKER_CONTIG_COLUMNS,
+}
+#: The index of the hits of each contig that development versions of the
+#: format wrote, which nothing read: ignored where a map holds it, and left
+#: out by a write of the markers.
+_MARKER_LEFTOVER = "indexes"
+
+
+def _check_markers_structure(group: h5py.Group) -> None:
+    """The O(n_columns) checks of a ``/markers`` group (see :func:`validate`).
+
+    A group whose tables of the contigs are not the map's size no longer
+    matches the map (its digest says so, see :func:`unmatched_groups`): it is
+    not refused. An ``indexes`` group, which development versions of the
+    format wrote and nothing read, is ignored.
+
+    Raises:
+        MetaCoolerFormatError: If an attribute is not what
+            :func:`markers_attributes` checks; the group holds anything but
+            its tables (``table``, ``hits`` and ``contigs``); or a table is not
+            a group, lacks a column, holds one of no table of the format, or
+            columns of unequal lengths.
+    """
+    path = f"/{MARKERS_GROUP}"
+    markers_attributes(group)
+    for name in group:
+        if name not in (*_MARKER_TABLES, _MARKER_LEFTOVER):
+            raise MetaCoolerFormatError(
+                f"{path}/{name} is none of the members of {path}: "
+                f"{', '.join(_MARKER_TABLES)}"
+            )
+    for name, columns in _MARKER_TABLES.items():
+        table = group.get(name)
+        if not isinstance(table, h5py.Group):
+            raise MetaCoolerFormatError(f"Missing group: {path}/{name}")
+        for column in columns:
+            if column not in table:
+                raise MetaCoolerFormatError(
+                    f"Missing column in {path}/{name}: {column}"
+                )
+        extra = [column for column in table if column not in columns]
+        if extra:
+            raise MetaCoolerFormatError(
+                f"{path}/{name} holds columns that are none of its own "
+                f"({', '.join(columns)}): {', '.join(extra)}"
+            )
+        _table_length(table, f"{MARKERS_GROUP}/{name}")
+
+
+def _check_markers(group: h5py.Group, n_contigs: int) -> None:
+    """The full check of a ``/markers`` group (see docs/format.md#markers),
+    once its structure is (:func:`_check_markers_structure`).
+
+    Raises:
+        MetaCoolerFormatError: If a column is not of its type; the markers
+            are not sorted by set, a set has no marker, or a set names a
+            marker twice; a weight is not finite and greater than 0; a hit is
+            of no contig or no marker, its count negative, or the hits are not
+            sorted by ``(contig_id, marker_id)``, each pair once; or a
+            ``n_genes`` or ``called_in`` is below ``-1``.
+    """
+    path = f"/{MARKERS_GROUP}"
+    attributes = markers_attributes(group)
+    n_sets = len(attributes.sets)
+    table = group[MARKER_TABLE]
+    where = f"{path}/{MARKER_TABLE}"
+    owner = _integers(table, "set", where)
+    if owner.size and (owner.min() < 0 or owner.max() >= n_sets):
+        raise MetaCoolerFormatError(
+            f"{where}/set values out of range [0, {n_sets}): each is an entry of "
+            f"{path} attrs['sets']"
+        )
+    if np.any(np.diff(owner) < 0):
+        raise MetaCoolerFormatError(
+            f"{where} is not sorted by set: a set's markers are consecutive"
+        )
+    empty = np.bincount(owner, minlength=n_sets) == 0
+    if empty.any():
+        raise MetaCoolerFormatError(
+            f"The marker set {attributes.sets[_first_row(empty)]['name']!r} of "
+            f"{path} has no marker in {where}"
+        )
+    if not _is_text_dtype(table["name"].dtype):
+        raise MetaCoolerFormatError(f"{where}/name must hold text")
+    names = _stored_names(table["name"])
+    if np.any(names == ""):
+        raise MetaCoolerFormatError(f"{where}/name holds an empty name")
+    if pd.DataFrame({"set": owner, "name": names}).duplicated().any():
+        raise MetaCoolerFormatError(f"{where} names a marker twice in a set")
+    if table["weight"].dtype.kind != "f":
+        raise MetaCoolerFormatError(f"{where}/weight must hold floats")
+    weights = np.asarray(table["weight"][()], dtype=np.float64)
+    if not np.all(np.isfinite(weights) & (weights > 0)):
+        raise MetaCoolerFormatError(f"{where}/weight must be finite and greater than 0")
+
+    hits = group[MARKER_HITS]
+    where = f"{path}/{MARKER_HITS}"
+    contig = _integers(hits, "contig_id", where)
+    marker = _integers(hits, "marker_id", where)
+    count = _integers(hits, "count", where)
+    if contig.size and (contig.min() < 0 or contig.max() >= n_contigs):
+        raise MetaCoolerFormatError(
+            f"{where}/contig_id values out of range [0, {n_contigs}): each is a "
+            "row of /contigs"
+        )
+    if marker.size and (marker.min() < 0 or marker.max() >= len(owner)):
+        raise MetaCoolerFormatError(
+            f"{where}/marker_id values out of range [0, {len(owner)}): each is a "
+            f"row of {path}/{MARKER_TABLE}"
+        )
+    if np.any(count < 0):
+        raise MetaCoolerFormatError(f"{where}/count must be 0 or more")
+    key = contig * max(len(owner), 1) + marker
+    if np.any(np.diff(key) <= 0):
+        raise MetaCoolerFormatError(
+            f"{where} is not sorted by (contig_id, marker_id), or repeats a pair"
+        )
+
+    contigs = group[MARKER_CONTIGS]
+    where = f"{path}/{MARKER_CONTIGS}"
+    for column in MARKER_CONTIG_COLUMNS:
+        if np.any(_integers(contigs, column, where) < -1):
+            raise MetaCoolerFormatError(
+                f"{where}/{column} must be -1 (unknown) or more"
+            )
+
+
+# ----------------------------------------------------------------------
+# /taxonomy (see docs/format.md#taxonomy)
+# ----------------------------------------------------------------------
+#: The optional group of the lineages of a map's genomes (see
+#: docs/format.md#taxonomy): one per genome classified, with the tool that
+#: found it.
+TAXONOMY_GROUP = "taxonomy"
+#: Its table: one row per genome classified.
+TAXONOMY_TABLE = "table"
+#: The ranks of a lineage, from the broadest: a column of the table each.
+TAXONOMY_RANKS = (
+    "domain",
+    "realm",
+    "kingdom",
+    "phylum",
+    "class",
+    "order",
+    "family",
+    "genus",
+    "species",
+)
+#: The columns of the table.
+TAXONOMY_TABLE_COLUMNS = ("genome_id", "source", "fingerprint", *TAXONOMY_RANKS)
+#: The keys of each entry of the group's ``sources`` attribute.
+TAXONOMY_SOURCE_KEYS = ("tool", "version", "database")
+
+
+def taxonomy_sources(group: h5py.Group) -> list[dict]:
+    """The ``sources`` attribute of a ``/taxonomy`` group, checked.
+
+    Args:
+        group: The group.
+
+    Returns:
+        Each source: a dict of its ``tool``, ``version`` and ``database``.
+
+    Raises:
+        MetaCoolerFormatError: If the attribute is missing, or is not a JSON
+            list of one or more objects, each with a ``tool`` (non-empty
+            text), a ``version`` and a ``database`` (text, maybe empty), and
+            nothing else, no two alike.
+    """
+    path = f"/{TAXONOMY_GROUP}"
+    raw = _attr(group, "sources")
+    if raw is None:
+        raise MetaCoolerFormatError(f"{path} has no 'sources' attribute")
+    try:
+        sources = json.loads(str(raw))
+    except ValueError as exc:
+        raise MetaCoolerFormatError(
+            f"{path} attrs['sources'] is not JSON: {exc}"
+        ) from exc
+    if (
+        not isinstance(sources, list)
+        or not sources
+        or not all(
+            isinstance(entry, dict)
+            and set(entry) == set(TAXONOMY_SOURCE_KEYS)
+            and all(isinstance(entry[key], str) for key in TAXONOMY_SOURCE_KEYS)
+            and entry["tool"]
+            for entry in sources
+        )
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['sources'] must be a JSON list of one or more objects, "
+            "each with a 'tool' (non-empty text), a 'version' and a 'database' "
+            "(text, maybe empty), and nothing else"
+        )
+    keys = [tuple(entry[key] for key in TAXONOMY_SOURCE_KEYS) for entry in sources]
+    if len(set(keys)) != len(keys):
+        raise MetaCoolerFormatError(f"{path} attrs['sources'] lists a source twice")
+    return sources
+
+
+def _check_taxonomy_structure(group: h5py.Group) -> None:
+    """The O(n_columns) checks of a ``/taxonomy`` group (see :func:`validate`).
+
+    Raises:
+        MetaCoolerFormatError: If its ``sources`` attribute is not what
+            :func:`taxonomy_sources` checks; the group holds anything but its
+            table; or the table is not a group, lacks a column, holds one of
+            no table of the format, or columns of unequal lengths.
+    """
+    path = f"/{TAXONOMY_GROUP}"
+    taxonomy_sources(group)
+    for name in group:
+        if name != TAXONOMY_TABLE:
+            raise MetaCoolerFormatError(
+                f"{path}/{name} is none of the members of {path}: {TAXONOMY_TABLE}"
+            )
+    table = group.get(TAXONOMY_TABLE)
+    if not isinstance(table, h5py.Group):
+        raise MetaCoolerFormatError(f"Missing group: {path}/{TAXONOMY_TABLE}")
+    for column in TAXONOMY_TABLE_COLUMNS:
+        if column not in table:
+            raise MetaCoolerFormatError(
+                f"Missing column in {path}/{TAXONOMY_TABLE}: {column}"
+            )
+    extra = [column for column in table if column not in TAXONOMY_TABLE_COLUMNS]
+    if extra:
+        raise MetaCoolerFormatError(
+            f"{path}/{TAXONOMY_TABLE} holds columns that are none of its own "
+            f"({', '.join(TAXONOMY_TABLE_COLUMNS)}): {', '.join(extra)}"
+        )
+    _table_length(table, f"{TAXONOMY_GROUP}/{TAXONOMY_TABLE}")
+
+
+def _check_taxonomy(group: h5py.Group) -> None:
+    """The full check of a ``/taxonomy`` group (see docs/format.md#taxonomy),
+    once its structure is (:func:`_check_taxonomy_structure`).
+
+    A row of a genome the map no longer has, or whose contigs changed since
+    its lineage was found, is not refused: readers do not show it.
+
+    Raises:
+        MetaCoolerFormatError: If a column is not of its type; a genome id is
+            negative, or the rows are not sorted by genome, each once; a
+            source is not an entry of the ``sources`` attribute, or an entry
+            is the source of no row; a taxon is not ASCII; or a row has no
+            taxon at all.
+    """
+    path = f"/{TAXONOMY_GROUP}"
+    sources = taxonomy_sources(group)
+    table = group[TAXONOMY_TABLE]
+    where = f"{path}/{TAXONOMY_TABLE}"
+    genome = _integers(table, "genome_id", where)
+    if genome.size and genome.min() < 0:
+        raise MetaCoolerFormatError(
+            f"{where}/genome_id values must be 0 or more: each is a row of /genomes"
+        )
+    if np.any(np.diff(genome) <= 0):
+        raise MetaCoolerFormatError(
+            f"{where} is not sorted by genome_id, or repeats a genome"
+        )
+    source = _integers(table, "source", where)
+    if source.size and (source.min() < 0 or source.max() >= len(sources)):
+        raise MetaCoolerFormatError(
+            f"{where}/source values out of range [0, {len(sources)}): each is an "
+            f"entry of {path} attrs['sources']"
+        )
+    unused = np.bincount(source, minlength=len(sources)) == 0
+    if unused.any():
+        raise MetaCoolerFormatError(
+            f"The source {sources[_first_row(unused)]['tool']!r} of {path} is the "
+            f"source of no row of {where}"
+        )
+    if table["fingerprint"].dtype != np.uint64:
+        raise MetaCoolerFormatError(
+            f"{where}/fingerprint must hold uint64, not {table['fingerprint'].dtype}"
+        )
+    classified = np.zeros(len(genome), dtype=bool)
+    for rank in TAXONOMY_RANKS:
+        node = table[rank]
+        if not _is_text_dtype(node.dtype):
+            raise MetaCoolerFormatError(
+                f"{where}/{rank} must hold text, not {node.dtype}"
+            )
+        raw = np.asarray(node[()])
+        foreign = non_ascii_values(raw)
+        if foreign:
+            raise MetaCoolerFormatError(
+                f"{where}/{rank} must hold ASCII names, got {foreign[0]!r}"
+            )
+        classified |= np.char.str_len(np.asarray(_decode_text(raw), dtype=str)) > 0
+    if not classified.all():
+        raise MetaCoolerFormatError(
+            f"{where} holds a row of no taxon: a genome the tool did not classify "
+            "has no row"
+        )
+
+
+#: What the ids of ``/clusters`` and ``/dendrograms`` are rows of, whose
+#: digests (:func:`link_end_digest`) the groups record since metacooler 0.7.
+CLUSTER_DIGESTS = (LINK_END_CONTIGS,)
+DENDROGRAM_DIGESTS = (LINK_END_CONTIGS, LINK_END_GENOMES)
+#: The groups that record the digests of what their ids are rows of, other
+#: than the link sets, and which: ``/scaffolds`` and ``/markers`` always,
+#: ``/clusters`` and ``/dendrograms`` when a writer that knows them wrote them.
+DIGESTED_GROUPS = {
+    CLUSTERS_GROUP: CLUSTER_DIGESTS,
+    DENDROGRAMS_GROUP: DENDROGRAM_DIGESTS,
+    SCAFFOLDS_GROUP: SCAFFOLD_DIGESTS,
+    MARKERS_GROUP: MARKER_DIGESTS,
+}
+
+
+def recorded_digests(
+    node: h5py.Group, path: str, ends: Sequence[str]
+) -> dict[str, str]:
+    """The digests a group records (its ``digests`` attribute), checked.
+
+    Args:
+        node: The group.
+        path: Its path, for an error message.
+        ends: What its ids are rows of: the keys the attribute must hold.
+
+    Returns:
+        By end, the digest recorded; ``{}`` for a group that records none
+        (one that metacooler 0.6 or earlier wrote).
+
+    Raises:
+        MetaCoolerFormatError: If the attribute is not a JSON object holding
+            a non-empty text for each of *ends*, and nothing else.
+    """
+    if "digests" not in node.attrs:
+        return {}
+    digests = _json_object_attr(node, "digests", path)
+    if set(digests) != set(ends) or not all(
+        isinstance(value, str) and value for value in digests.values()
+    ):
+        raise MetaCoolerFormatError(
+            f"{path} attrs['digests'] must hold a non-empty text for "
+            f"{' and '.join(ends)}, and nothing else, got the keys {sorted(digests)}"
+        )
+    return {str(key): str(value) for key, value in digests.items()}
+
+
+def map_digests(grp: h5py.Group, ends: Iterable[str]) -> dict[str, str]:
+    """The digests of the map's units (:func:`link_end_digest`), by end: what
+    a writer records in a group whose ids are rows of *ends*."""
+    return {end: link_end_digest(grp, end) for end in dict.fromkeys(ends)}
+
+
+def changed_ends(
+    grp: h5py.Group, digests: Mapping[str, str], cache: dict[str, str] | None = None
+) -> list[str]:
+    """The ends among *digests* whose digest is no longer the map's: what
+    changed since they were recorded.
+
+    Args:
+        grp: The map's group.
+        digests: Digests recorded, by end.
+        cache: Digests of the map computed already, by end, filled with those
+            computed here.
+    """
+    cache = {} if cache is None else cache
+    changed = []
+    for end, value in digests.items():
+        if end not in cache:
+            cache[end] = link_end_digest(grp, end)
+        if cache[end] != value:
+            changed.append(end)
+    return changed
+
+
+def unmatched_groups(
+    grp: h5py.Group, cache: dict[str, str] | None = None
+) -> dict[str, list[str]]:
+    """What a map holds that no longer matches its units: each link set, and
+    ``/clusters``, ``/dendrograms``, ``/scaffolds`` and ``/markers``, whose
+    digests are not the map's (see docs/format.md#digests).
+
+    A writer that knows nothing of a group -- metacooler 0.6 or earlier,
+    another tool -- may keep it as it was while it renames, moves or reorders
+    the units its ids are rows of: its ids then name other units. Readers do
+    not show such a group, with a warning; ``metacooler check`` names it; and
+    the writers that renumber the groups they carry drop it, rather than make
+    it look current.
+
+    Args:
+        grp: The map's group, structurally checked already.
+        cache: Digests of the map computed already, by end, filled with those
+            computed here.
+
+    Returns:
+        By path (``links/<name>``, ``clusters``, ...), the ends that changed,
+        in the order their group names them. A group that records no digest
+        is not checked. A link set of the clusters of a round is unmatched
+        when ``/clusters`` is: the map does not show the round.
+    """
+    cache = {} if cache is None else cache
+    groups: dict[str, list[str]] = {}
+    for group_name, ends in DIGESTED_GROUPS.items():
+        node = grp.get(group_name)
+        if not isinstance(node, h5py.Group):
+            continue
+        changed = changed_ends(
+            grp, recorded_digests(node, f"/{group_name}", ends), cache
+        )
+        if changed:
+            groups[group_name] = changed
+    out: dict[str, list[str]] = {}
+    links = grp.get(LINKS_GROUP)
+    if isinstance(links, h5py.Group):
+        for name in links:
+            digests = link_set_attributes(links[name]).digests
+            changed = changed_ends(grp, digests, cache)
+            if CLUSTERS_GROUP in groups:
+                changed += [
+                    end
+                    for end in digests
+                    if link_end_round(end) is not None and end not in changed
+                ]
+            if changed:
+                out[f"{LINKS_GROUP}/{name}"] = changed
+    return {**out, **groups}
+
+
+def unmatched_words(unmatched: Mapping[str, Sequence[str]]) -> str:
+    """What :func:`unmatched_groups` found, in words: ``/links/hosts (the
+    genomes changed), /clusters (the contigs changed)``."""
+    return ", ".join(
+        f"/{path} ({' and '.join(link_end_words(end) for end in ends)} changed)"
+        for path, ends in unmatched.items()
+    )
 
 
 def _has_duplicates(values: np.ndarray) -> bool:
@@ -1165,6 +2672,10 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
         # --- per-group column lengths must agree, then cross-check counts ---
         n_genomes = _table_length(g, "genomes")
         n_contigs = _table_length(c, "contigs")
+        # --- the labels and the fingerprints of /genomes, the aggregates
+        # of /contigs ---
+        _check_genome_columns(g)
+        contig_aggregates(c)
         n_bins = _table_length(b, "bins")
         n_pixels = _table_length(p, "pixels")
         if n_pixels == 0:
@@ -1243,6 +2754,30 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
             if not isinstance(dendrograms, h5py.Group):
                 raise MetaCoolerFormatError("/dendrograms is not a group")
             _check_dendrograms_structure(dendrograms)
+
+        links = f.get(LINKS_GROUP)
+        if links is not None:
+            if not isinstance(links, h5py.Group):
+                raise MetaCoolerFormatError("/links is not a group")
+            _check_links_structure(links)
+
+        scaffolds = f.get(SCAFFOLDS_GROUP)
+        if scaffolds is not None:
+            if not isinstance(scaffolds, h5py.Group):
+                raise MetaCoolerFormatError("/scaffolds is not a group")
+            _check_scaffolds_structure(scaffolds)
+
+        markers = f.get(MARKERS_GROUP)
+        if markers is not None:
+            if not isinstance(markers, h5py.Group):
+                raise MetaCoolerFormatError("/markers is not a group")
+            _check_markers_structure(markers)
+
+        taxonomy = f.get(TAXONOMY_GROUP)
+        if taxonomy is not None:
+            if not isinstance(taxonomy, h5py.Group):
+                raise MetaCoolerFormatError("/taxonomy is not a group")
+            _check_taxonomy_structure(taxonomy)
 
         if not full:
             return
@@ -1434,13 +2969,22 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
                 f"{int(expected_lengths[bad])} bp"
             )
 
-        # --- the clustering rounds, when the map has them ---
-        if clusters is not None:
+        # --- the groups whose ids are rows of the map's units, when the map
+        # has them: those that still match the map (a group kept as it was by
+        # a writer that moved its units is not shown, not refused) ---
+        unmatched = unmatched_groups(f)
+        if clusters is not None and CLUSTERS_GROUP not in unmatched:
             _check_clusters(clusters, n_contigs, contig_lengths.astype(np.int64))
-
-        # --- the dendrograms, when the map has them ---
-        if dendrograms is not None:
+        if dendrograms is not None and DENDROGRAMS_GROUP not in unmatched:
             _check_dendrograms(dendrograms, genome_ids, n_genomes)
+        if links is not None:
+            _check_links(links, f, unmatched)
+        if scaffolds is not None and SCAFFOLDS_GROUP not in unmatched:
+            _check_scaffolds(scaffolds, f)
+        if markers is not None and MARKERS_GROUP not in unmatched:
+            _check_markers(markers, n_contigs)
+        if taxonomy is not None:
+            _check_taxonomy(taxonomy)
 
         # --- pixel ordering, range, and upper-triangle ---
         # Global bin1_id ordering is proven by the monotonicity of bin1_offset
@@ -1926,6 +3470,71 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
                 )
             )
 
+        try:
+            stale = _stale_genome_rows(path, target_group)
+            unclassified = _stale_lineages(path, target_group)
+        except (OSError, KeyError, ValueError, MetaCoolerFormatError) as exc:
+            results.append(
+                CheckResult(
+                    f"genome rows{suffix}",
+                    False,
+                    f"/genomes and /taxonomy could not be checked against "
+                    f"/contigs: {exc}",
+                )
+            )
+        else:
+            problems = []
+            if stale:
+                problems.append(
+                    f"{len(stale)} genome(s) hold other contigs than their "
+                    f"/genomes row was written for: {_quoted(stale)}. Readers do "
+                    "not show their results and QC columns; compute them "
+                    "again (docs/format.md#fingerprints)."
+                )
+            if unclassified:
+                problems.append(
+                    f"{len(unclassified)} /taxonomy row(s) describe other contigs "
+                    "than their genome holds, or a genome the map no longer has: "
+                    f"{_quoted(unclassified)}. Readers do not show them; classify "
+                    "those genomes again (docs/format.md#taxonomy)."
+                )
+            results.append(
+                CheckResult(
+                    f"genome rows{suffix}",
+                    not problems,
+                    " ".join(problems)
+                    if problems
+                    else "every /genomes and /taxonomy row describes the contigs "
+                    "its genome holds",
+                )
+            )
+
+        try:
+            unmatched = _unmatched_in(path, target_group)
+        except (OSError, KeyError, ValueError, MetaCoolerFormatError) as exc:
+            results.append(
+                CheckResult(
+                    f"group ids{suffix}",
+                    False,
+                    "the link sets, /clusters, /dendrograms, /scaffolds and "
+                    f"/markers could not be checked against the map's units: {exc}",
+                )
+            )
+        else:
+            results.append(
+                CheckResult(
+                    f"group ids{suffix}",
+                    not unmatched,
+                    f"{unmatched_words(unmatched)}: kept as they were while their "
+                    "units changed, so their ids no longer name what they named. "
+                    "Readers do not show them; write them again "
+                    "(docs/format.md#digests)."
+                    if unmatched
+                    else "no link set, /clusters, /dendrograms, /scaffolds or "
+                    "/markers names units that changed since it was written",
+                )
+            )
+
         if deep:
             try:
                 problems = _deep_pixel_problems(path, target_group)
@@ -1943,6 +3552,55 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
             )
 
     return results
+
+
+def _stale_genome_rows(path: Path, group_path: str) -> list[str]:
+    """The genomes of a map whose ``/genomes`` row was written for other
+    contigs than they hold now (see
+    :func:`metacooler.io.columns.check_genomes`), by name."""
+    from metacooler.io.columns import check_genomes, label_columns
+
+    with h5py.File(path, "r") as f:
+        key = group_path.strip("/")
+        grp = f[key] if key else f
+        checked = check_genomes(
+            _decode_table_group(grp["genomes"]),
+            contig_names=grp["contigs"]["name"][()],
+            genome_ids=grp["contigs"]["genome_id"][()],
+            contig_lengths=grp["contigs"]["length"][()],
+            contig_bins=np.diff(grp["indexes"]["chrom_offset"][()]),
+            labels=label_columns(grp["genomes"]),
+        )
+    names = checked.table["name"].to_numpy(dtype=object)
+    return [str(name) for name in names[checked.stale]]
+
+
+def _stale_lineages(path: Path, group_path: str) -> list[str]:
+    """The genomes of a map whose ``/taxonomy`` row describes other contigs
+    than they hold now, by name (``#<id>`` for a genome the map no longer
+    has); none without the group."""
+    from metacooler.io.taxonomy import read_taxonomy
+
+    with h5py.File(path, "r") as f:
+        key = group_path.strip("/")
+        grp = f[key] if key else f
+        if not isinstance(grp.get(TAXONOMY_GROUP), h5py.Group):
+            return []
+        return read_taxonomy(grp)[1]
+
+
+def _unmatched_in(path: Path, group_path: str) -> dict[str, list[str]]:
+    """What a map holds that no longer matches its units
+    (:func:`unmatched_groups`)."""
+    with h5py.File(path, "r") as f:
+        key = group_path.strip("/")
+        return unmatched_groups(f[key] if key else f)
+
+
+def _quoted(names: Sequence[str], most: int = 5) -> str:
+    """The first *most* of *names*, quoted, and how many more there are."""
+    shown = ", ".join(repr(name) for name in names[:most])
+    return shown + (f" (+{len(names) - most} more)" if len(names) > most else "")
 
 
 def read_table(uri: str | Path, group: str) -> pd.DataFrame:

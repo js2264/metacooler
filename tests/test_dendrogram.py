@@ -14,7 +14,7 @@ import json
 import logging
 import shutil
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import h5py
 import numpy as np
@@ -59,7 +59,7 @@ from metacooler.io.weights import store_weights
 from metacooler.ops.binnify import binnify
 from metacooler.ops.dendrogram import compute_dendrograms
 from metacooler.ops.normalize import normalize_ice
-from metacooler.schema import MetaCoolerFormatError, validate
+from metacooler.schema import Layout, MetaCoolerFormatError, validate
 
 # Lengths in another order than the names: the two layouts of a genome's
 # contigs, by length and by name, differ.
@@ -894,8 +894,16 @@ def test_a_relabelling_that_moves_no_contig_keeps_them(tree_map: Path, inplace: 
     validate(out, full=True)
 
 
+#: What a reassignment that moves a3 from MAG_A to MAG_B says it drops.
+_BOTH_CHANGED = (
+    "Dropped 3 of the 3 dendrogram(s), whose genomes' contigs changed: the "
+    "dendrogram of the genomes, that of the contigs of MAG_A, that of the "
+    "contigs of MAG_B. Compute them again with 'metacooler dendrogram'."
+)
+
+
 @pytest.mark.parametrize("inplace", [False, True], ids=["new-file", "in-place"])
-def test_a_relabelling_that_moves_a_contig_drops_them(
+def test_a_relabelling_that_moves_a_contig_drops_those_it_changes(
     tree_map: Path, inplace: bool, caplog: pytest.LogCaptureFixture
 ):
     out = tree_map if inplace else tree_map.with_name("out.metacool")
@@ -908,11 +916,125 @@ def test_a_relabelling_that_moves_a_contig_drops_them(
             layout="keep",
         )
     assert MetaCooler(out).dendrograms == []
+    assert _BOTH_CHANGED in caplog.text
+    validate(out, full=True)
+
+
+@pytest.mark.parametrize("layout", ["keep", "genome-then-alpha"])
+def test_a_reassignment_keeps_those_of_the_genomes_that_keep_their_contigs(
+    tree_map: Path, layout: str, caplog: pytest.LogCaptureFixture
+):
+    """u1 goes from __unbinned__ to MAG_C: the dendrogram of the genomes, of
+    which MAG_C is a leaf, goes; those of the contigs of MAG_A and MAG_B,
+    whose contigs and their contacts are as they were, stay."""
+    before = _by_name(MetaCooler(tree_map))
+    out = tree_map.with_name("out.metacool")
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(tree_map, {"u1": "MAG_C"}, out, layout=cast("Layout", layout))
+    after = _by_name(MetaCooler(out))
+    assert sorted(after) == ["MAG_A", "MAG_B"]
+    assert _same_trees(after, {name: before[name] for name in after})
     assert (
-        "Dropped the dendrograms: they were computed from the contig-to-genome "
-        "assignment" in caplog.text
+        "Dropped 1 of the 3 dendrogram(s), whose genomes' contigs changed: the "
+        "dendrogram of the genomes." in caplog.text
     )
     validate(out, full=True)
+
+
+def test_those_that_no_longer_match_are_not_carried(
+    tree_map: Path, caplog: pytest.LogCaptureFixture
+):
+    """Moved by a writer that knows nothing of them: dropped, not kept."""
+    with h5py.File(tree_map, "r+") as f:
+        f["dendrograms"].attrs["digests"] = json.dumps(
+            {"contigs": "0" * 64, "genomes": "0" * 64}
+        )
+    out = tree_map.with_name("out.metacool")
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(tree_map, {"u1": "MAG_C"}, out, layout="genome-then-alpha")
+    assert MetaCooler(out).dendrograms == []
+    assert "Dropped /dendrograms" in caplog.text
+
+
+def test_that_of_the_genomes_stays_when_its_genomes_do(tree_map: Path):
+    """Of a selection of the genomes, the dendrogram of the genomes stays
+    when a genome it leaves out changes."""
+    compute_dendrograms(tree_map, genomes=["MAG_A", "MAG_B"])
+    before = _by_name(MetaCooler(tree_map))
+    reassign(tree_map, {"u1": "MAG_C"}, inplace=True, layout="keep")
+    assert _same_trees(_by_name(MetaCooler(tree_map)), before)
+    validate(tree_map, full=True)
+
+
+@pytest.mark.parametrize("inplace", [False, True], ids=["new-file", "in-place"])
+def test_a_genome_made_drops_that_of_all_the_genomes(
+    tree_map: Path, inplace: bool, caplog: pytest.LogCaptureFixture
+):
+    """u1 goes from __unbinned__ to a new genome, MAG_D: each genome of the
+    dendrogram of the genomes keeps its contigs, but it would not place
+    MAG_D, so it goes; those of the contigs of MAG_A and MAG_B stay."""
+    before = _by_name(MetaCooler(tree_map))
+    out = tree_map if inplace else tree_map.with_name("out.metacool")
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(
+            tree_map,
+            {"u1": "MAG_D"},
+            None if inplace else out,
+            inplace=inplace,
+            layout="keep",
+        )
+    after = _by_name(MetaCooler(out))
+    assert sorted(after) == ["MAG_A", "MAG_B"]
+    assert _same_trees(after, {name: before[name] for name in after})
+    assert (
+        "Dropped 1 of the 3 dendrogram(s), whose genomes' contigs changed: the "
+        "dendrogram of the genomes, which lacks the new genome(s) MAG_D."
+    ) in caplog.text
+    validate(out, full=True)
+
+
+def test_that_of_genomes_named_stays_when_a_genome_is_made(tree_map: Path):
+    """Of genomes selected by name, a genome made since is not one of them."""
+    compute_dendrograms(tree_map, genomes=["MAG_A", "MAG_B"])
+    before = _by_name(MetaCooler(tree_map))
+    reassign(tree_map, {"u1": "MAG_D"}, inplace=True, layout="keep")
+    assert _same_trees(_by_name(MetaCooler(tree_map)), before)
+    validate(tree_map, full=True)
+
+
+def test_a_renamed_genome_keeps_them_under_its_name(tree_map: Path):
+    before = _by_name(MetaCooler(tree_map))
+    reassign(
+        tree_map,
+        {c: "MAG_Z" if g == "MAG_A" else g for c, g in ASSIGNMENT.items()},
+        inplace=True,
+        layout="keep",
+    )
+    after = _by_name(MetaCooler(tree_map))
+    assert sorted(after) == ["MAG_B", "MAG_Z", "genomes"]
+    assert after["MAG_Z"] == pytest.approx(before["MAG_A"])
+    renamed = {
+        frozenset("MAG_Z" if g == "MAG_A" else g for g in pair): height
+        for pair, height in before["genomes"].items()
+    }
+    assert after["genomes"] == pytest.approx(renamed)
+    validate(tree_map, full=True)
+
+
+def test_those_of_a_weight_the_reassignment_drops_go(
+    tree_map: Path, caplog: pytest.LogCaptureFixture
+):
+    """Dendrograms balanced with a weight of the genomes go with the weight,
+    whatever genome they are of."""
+    normalize_ice(tree_map, name="ice", min_nnz=0, mad_max=0)
+    compute_dendrograms(tree_map, balance="ice")
+    out = tree_map.with_name("out.metacool")
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(tree_map, {"u1": "MAG_C"}, out, layout="genome-then-alpha")
+    assert MetaCooler(out).dendrograms == []
+    assert "Dropped the dendrograms: they were computed from the weight" in (
+        caplog.text
+    )
 
 
 def test_a_regrouping_renumbers_them(tree_map: Path):
@@ -927,7 +1049,7 @@ def test_a_regrouping_renumbers_them(tree_map: Path):
     validate(out, full=True)
 
 
-def test_a_regrouping_that_moves_a_contig_drops_them(
+def test_a_regrouping_that_moves_a_contig_drops_those_it_changes(
     tree_map: Path, caplog: pytest.LogCaptureFixture
 ):
     out = tree_map.with_name("out.metacool")
@@ -936,7 +1058,7 @@ def test_a_regrouping_that_moves_a_contig_drops_them(
             tree_map, {**ASSIGNMENT, "a3": "MAG_B"}, out, layout="genome-then-alpha"
         )
     assert MetaCooler(out).dendrograms == []
-    assert "Dropped the dendrograms" in caplog.text
+    assert _BOTH_CHANGED in caplog.text
     validate(out, full=True)
 
 
@@ -1384,3 +1506,104 @@ def test_read_dendrograms_names_the_leaves(tree_map: Path):
         contigs = np.array(list(LENGTHS), dtype=object)
         stored = io_dendrograms.read_dendrograms(f["dendrograms"], genomes, contigs)
     assert [d.name for d in stored] == ["genomes", "MAG_A", "MAG_B"]
+
+
+# ---------------------------------------------------------------------------
+# The digests of the contigs and the genomes (docs/format.md#digests)
+# ---------------------------------------------------------------------------
+
+
+def _rename_genome(path: Path, old: str, new: str) -> None:
+    """Rename a genome as a writer that knows nothing of /dendrograms does:
+    its row keeps its contigs, and every other group is kept as it was."""
+    with h5py.File(path, "r+") as f:
+        names = [n.decode() for n in f["genomes/name"][()]]
+        names[names.index(old)] = new
+        del f["genomes/name"]
+        f["genomes"].create_dataset("name", data=np.array(names, dtype="S"))
+
+
+def test_the_dendrograms_record_the_digests_of_their_units(tree_map: Path):
+    from metacooler.schema import link_end_digest
+
+    with h5py.File(tree_map, "r") as f:
+        assert json.loads(f["dendrograms"].attrs["digests"]) == {
+            end: link_end_digest(f, end) for end in ("contigs", "genomes")
+        }
+    assert MetaCooler(tree_map).unmatched_groups == {}
+
+
+def test_dendrograms_whose_genomes_changed_are_not_shown(
+    tree_map: Path, caplog: pytest.LogCaptureFixture
+):
+    _rename_genome(tree_map, "MAG_A", "MAG_Z")
+    validate(tree_map, full=True)  # not refused
+    mc = MetaCooler(tree_map)
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        assert mc.dendrograms == []
+    assert mc.dendrogram() is None
+    assert mc.dendrogram("MAG_Z") is None
+    assert mc.dendrogram_parameters is None
+    assert mc.unmatched_groups == {"dendrograms": ["genomes"]}
+    assert "/dendrograms (the genomes changed)" in caplog.text
+
+
+def test_dendrograms_without_digests_are_read_as_before(tree_map: Path):
+    """metacooler 0.6 wrote no digests: the group is checked and shown."""
+    with h5py.File(tree_map, "r+") as f:
+        del f["dendrograms"].attrs["digests"]
+    validate(tree_map, full=True)
+    assert MetaCooler(tree_map).dendrograms
+
+
+def test_a_malformed_dendrograms_digest_is_refused(tree_map: Path):
+    with h5py.File(tree_map, "r+") as f:
+        f["dendrograms"].attrs["digests"] = json.dumps({"contigs": "x"})
+    with pytest.raises(MetaCoolerFormatError, match="must hold a non-empty text"):
+        validate(tree_map, full=False)
+
+
+@pytest.mark.parametrize("inplace", [False, True], ids=["new-file", "in-place"])
+def test_a_writer_that_renumbers_drops_dendrograms_that_no_longer_match(
+    tree_map: Path, inplace: bool, caplog: pytest.LogCaptureFixture
+):
+    _rename_genome(tree_map, "MAG_A", "MAG_Z")
+    out = tree_map if inplace else tree_map.with_name("out.metacool")
+    assignment = {
+        contig: "MAG_Z" if genome == "MAG_A" else genome
+        for contig, genome in ASSIGNMENT.items()
+    }
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(
+            tree_map,
+            assignment,
+            None if inplace else out,
+            inplace=inplace,
+            layout="genome-then-alpha",
+        )
+    assert "Dropped /dendrograms: the genomes changed" in caplog.text
+    mc = MetaCooler(out)
+    assert mc.dendrograms == [] and mc.unmatched_groups == {}
+
+
+def test_a_rebinning_drops_dendrograms_that_no_longer_match(
+    tree_map: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    _rename_genome(tree_map, "MAG_A", "MAG_Z")
+    out = tmp_path / "coarse.metacool"
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        binnify(tree_map, out, 1_000)
+    assert "Dropped /dendrograms" in caplog.text
+    assert MetaCooler(out).dendrograms == []
+
+
+def test_a_renumbering_records_the_digests_of_the_map_written(tree_map: Path):
+    from metacooler.schema import link_end_digest
+
+    out = tree_map.with_name("out.metacool")
+    reassign(tree_map, ASSIGNMENT, out, layout="genome-then-alpha")
+    with h5py.File(out, "r") as f:
+        assert json.loads(f["dendrograms"].attrs["digests"]) == {
+            end: link_end_digest(f, end) for end in ("contigs", "genomes")
+        }
+    assert MetaCooler(out).dendrograms

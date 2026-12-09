@@ -412,6 +412,19 @@ def test_clusters_by_name_and_by_filter(clustered, tmp_path, caplog):
         )
 
 
+def test_filters_read_the_statistics_dump_prints(clustered, tmp_path):
+    """A filter reads the statistics that ``dump`` ends a table with, which
+    the map does not store: the N50 of each genome (MAG_A's 4000, MAG_B's
+    2000) and of each cluster (F1's 4000, F2's 2000)."""
+    path, assembly = clustered
+    kept = write_fasta(path, assembly, tmp_path / "g", filters=["genomes.n50 > 3000"])
+    assert list(kept) == ["MAG_A"]
+    kept = write_fasta(
+        path, assembly, tmp_path / "c", round="final", filters=["clusters.n50 >= 4000"]
+    )
+    assert list(kept) == ["F1"]
+
+
 def test_a_round_refuses_what_it_does_not_read(clustered, tmp_path):
     path, assembly = clustered
     with pytest.raises(FilterError, match=r"filter them with 'clusters.<column>'"):

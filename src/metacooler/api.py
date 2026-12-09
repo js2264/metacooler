@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import copy
+import logging
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Generic, TypeVar, cast, overload
 
@@ -22,12 +24,28 @@ from metacooler.schema import (
     DEFAULT_CHUNKSIZE,
     DENDROGRAMS_GROUP,
     GENOME_GROUPED_ORDERINGS,
+    LINK_END_CONTIGS,
+    LINK_END_GENOMES,
+    LINK_TABLE_COLUMNS,
+    LINK_UNRESOLVED,
+    LINKS_GROUP,
+    MARKERS_GROUP,
     NO_GENOME,
+    SCAFFOLDS_GROUP,
+    TAXONOMY_GROUP,
     _decode_table_group,
     _decode_text,
+    aggregate_names,
     cluster_rounds,
+    contig_aggregates,
     dendrogram_attributes,
+    link_end_round,
+    link_end_words,
+    link_set_attributes,
+    ordered_columns,
     read_table,
+    unmatched_groups,
+    unmatched_words,
 )
 from metacooler.schema import (
     validate as _validate,
@@ -37,8 +55,13 @@ if TYPE_CHECKING:
     from typing import Literal
 
     from metacooler.dendrogram import Dendrogram
+    from metacooler.io.columns import GenomeCheck
+    from metacooler.io.markers import Markers, _Stored
+    from metacooler.io.scaffolds import Scaffolds
 
 T = TypeVar("T")
+
+logger = logging.getLogger("metacooler")
 
 
 class _cached(Generic[T]):  # lowercase: a decorator, as cached_property is
@@ -539,24 +562,103 @@ class MetaCooler:
         once; every read of it checks first that the map's file was not
         replaced or written since the map was opened
         (:class:`~metacooler.MapChangedError` if it was).  The table has at
-        least the columns ``name`` (str), ``length`` (int), and ``n_contigs``
-        (int).
+        least the columns ``name`` (str), ``length`` (int), ``n_contigs``
+        (int) and ``n_bins`` (int), and metacooler's columns come first, in
+        the order docs/format.md gives them.
+
+        The table is checked against the contigs each genome holds now
+        (see docs/format.md#fingerprints): the sizes are counted from
+        ``/contigs``, and a genome whose row was written for other contigs
+        (:attr:`stale_genomes`) has its results and QC columns empty, with
+        a warning, rather than values that no longer describe it. Its
+        :attr:`labels` are kept.
 
         Returns:
             DataFrame indexed 0 … n_genomes-1 with one row per genome.
         """
-        return self._genomes_table
+        return self._genomes_checked.table
+
+    @property
+    def stale_genomes(self) -> list[str]:
+        """The genomes whose ``/genomes`` row was written for other contigs
+        than they hold now: its fingerprint is not the fingerprint of their
+        contigs (or, in a map that stores none, its contig or base count is
+        not theirs).
+
+        Their results and QC columns are empty in :attr:`genomes`: a writer
+        that changed their contigs without blanking them, as metacooler's
+        writers do, left values that no longer describe them (see
+        docs/format.md#fingerprints).
+
+        Returns:
+            Their names, in table order; empty when every row holds.
+        """
+        checked = self._genomes_checked
+        names = checked.table["name"].to_numpy(dtype=object)
+        return [str(name) for name in names[checked.stale]]
+
+    @property
+    def labels(self) -> list[str]:
+        """The labels of ``/genomes``: its columns that name the genomes
+        rather than describe their contigs (a sample, a colour, a note), which
+        no change of a genome's contigs empties. Every other column a tool or
+        a user added is a result, which ``reassign`` empties for a genome whose
+        contigs it changes (see docs/format.md#results-and-labels).
+        ``annotate --label`` marks them.
+
+        Returns:
+            Their names, in table order; empty when the map has none.
+        """
+        return list(self._labels)
 
     @_cached
-    def _genomes_table(self) -> pd.DataFrame:
+    def _labels(self) -> tuple[str, ...]:
+        from metacooler.io.columns import label_columns
+
+        with self.open() as grp:
+            return tuple(label_columns(grp["genomes"]))
+
+    @_cached
+    def _genomes_checked(self) -> GenomeCheck:
+        from metacooler.io.columns import check_genomes, named
+
         key = (
             self._group_path.lstrip("/") + "/genomes"
             if self._group_path != "/"
             else "genomes"
         )
-        table = read_table(self._store, key)
+        stored = read_table(self._store, key)
         self._check_unchanged()
-        return table
+        with self.open() as grp:
+            lengths = grp["contigs"]["length"][()]
+        checked = check_genomes(
+            stored,
+            contig_names=self._contig_names_raw,
+            genome_ids=self._contig_genome_ids,
+            contig_lengths=lengths,
+            contig_bins=np.diff(self._chrom_offset),
+            labels=self._labels,
+        )
+        names = checked.table["name"].to_numpy(dtype=object)
+        if checked.resized.any():
+            logger.warning(
+                "%s: the sizes /genomes stores for %d genome(s) are not what "
+                "their contigs count (%s); they are counted from /contigs.",
+                self.uri,
+                int(checked.resized.sum()),
+                named(names[checked.resized].tolist()),
+            )
+        if checked.stale.any():
+            logger.warning(
+                "%s: %d genome(s) hold other contigs than their /genomes row "
+                "was written for (%s): their results and QC columns are not "
+                "shown. Compute them again, or run 'metacooler qc --store' "
+                "for the QC columns.",
+                self.uri,
+                int(checked.stale.sum()),
+                named(names[checked.stale].tolist()),
+            )
+        return checked
 
     @property
     def contigs(self) -> pd.DataFrame:
@@ -581,7 +683,7 @@ class MetaCooler:
         )
         table = read_table(self._store, key)
         self._check_unchanged()
-        return table
+        return table[ordered_columns("contigs", table.columns)]
 
     # ------------------------------------------------------------------
     # Clustering rounds (see docs/format.md#clusters)
@@ -603,7 +705,7 @@ class MetaCooler:
     @_cached
     def _cluster_rounds(self) -> list[dict]:
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
                 return []
             return cluster_rounds(grp[CLUSTERS_GROUP])
 
@@ -616,7 +718,7 @@ class MetaCooler:
         """
         columns = ["round", "name", "parent_round", "parent", "n_contigs", "length"]
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
                 return pd.DataFrame(columns=columns)
             table = _decode_table_group(grp[CLUSTERS_GROUP]["table"])
         round_names = np.array([r["name"] for r in self.cluster_rounds], dtype=object)
@@ -669,6 +771,35 @@ class MetaCooler:
     def _all_clusters(self) -> pd.DataFrame:
         return self._clusters_of(None)
 
+    @property
+    def genome_round(self) -> str | None:
+        """The clustering round whose clusters are the map's genomes, if one
+        is.
+
+        The last round that holds one cluster per genome with contigs
+        (``__unbinned__`` is none), with exactly its contigs, whatever the
+        clusters are called. Computed from ``/contigs/genome_id`` each time a
+        map is opened, never stored, it follows a ``reassign``: one from a
+        table records the genomes it makes as a curation round, which it then
+        is, and ``reassign --round NAME`` makes it ``NAME``. Read once and
+        kept, and checked on every read as :attr:`genomes` is.
+
+        Returns:
+            The round's name; ``None`` when no round is the genomes (the map
+            has no ``/clusters``, or its genomes are made of several rounds,
+            or of none).
+        """
+        return self._genome_round
+
+    @_cached
+    def _genome_round(self) -> str | None:
+        from metacooler.io.clusters import genome_round
+
+        with self.open() as grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
+                return None
+            return genome_round(grp)
+
     def _clusters_of(self, rows: np.ndarray | None) -> pd.DataFrame:
         """:attr:`clusters`, of the clusters *rows* only (``None``: every one),
         their genome column computed from their own members alone."""
@@ -697,7 +828,7 @@ class MetaCooler:
         )
         out = np.full(len(rows), None, dtype=object)
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp or not len(rows):
+            if not self._shows(grp, CLUSTERS_GROUP) or not len(rows):
                 return out
             offsets = grp[CLUSTERS_GROUP]["indexes"]["cluster_offset"][()]
             offsets = np.asarray(offsets, dtype=np.int64)
@@ -757,7 +888,7 @@ class MetaCooler:
         if round is not None:
             self._check_round(round)
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
                 return self._name_memberships(_NO_ROWS, _NO_ROWS)
             group = grp[CLUSTERS_GROUP]
             lo, hi = 0, len(group["members"]["cluster_id"])
@@ -845,7 +976,7 @@ class MetaCooler:
         """
         ids = np.asarray(contig_ids, dtype=np.int64)
         with self.open() as grp:
-            if CLUSTERS_GROUP not in grp:
+            if not self._shows(grp, CLUSTERS_GROUP):
                 return _NO_ROWS, np.zeros(len(ids), dtype=np.int64)
             indexes = grp[CLUSTERS_GROUP]["indexes"]
             bounds = _read_rows(
@@ -899,7 +1030,7 @@ class MetaCooler:
         from metacooler.io.dendrograms import read_dendrograms
 
         with self.open() as grp:
-            if DENDROGRAMS_GROUP not in grp:
+            if not self._shows(grp, DENDROGRAMS_GROUP):
                 return ()
             return tuple(
                 read_dendrograms(
@@ -936,7 +1067,7 @@ class MetaCooler:
             )
         row = NO_GENOME if genome is None else self._genome_id(str(genome))
         with self.open() as grp:
-            if DENDROGRAMS_GROUP not in grp:
+            if not self._shows(grp, DENDROGRAMS_GROUP):
                 return None
             group = grp[DENDROGRAMS_GROUP]
             found = np.flatnonzero(group["table"]["genome"][()] == row)
@@ -961,10 +1092,505 @@ class MetaCooler:
             ``depends_on``: what they were computed from.
         """
         with self.open() as grp:
-            if DENDROGRAMS_GROUP not in grp:
+            if not self._shows(grp, DENDROGRAMS_GROUP):
                 return None
             parameters, depends = dendrogram_attributes(grp[DENDROGRAMS_GROUP])
         return {**parameters, "depends_on": depends}
+
+    # ------------------------------------------------------------------
+    # Groups that no longer match the map (see docs/format.md#digests)
+    # ------------------------------------------------------------------
+
+    @property
+    def unmatched_groups(self) -> dict[str, list[str]]:
+        """What the map holds but does not show, since it no longer matches
+        the map's units: each link set, and ``/clusters``, ``/dendrograms``,
+        ``/scaffolds`` and ``/markers``, whose recorded digests are not the
+        map's.
+
+        A writer that knows nothing of such a group -- metacooler 0.6 or
+        earlier, another tool -- kept it as it was while it renamed, moved or
+        reordered the genomes, contigs or clusters its ids are rows of: they
+        would name other units. The readers do as if the map did not hold it
+        (:attr:`link_sets`, :attr:`clusters`, :attr:`dendrograms`,
+        :attr:`scaffolds`, :attr:`markers`, ...), and say so once; ``metacooler check`` names
+        it; the writers that carry or renumber it drop it. Write it again
+        with the tool that wrote it.
+
+        Returns:
+            By path (``links/<name>``, ``clusters``, ``dendrograms``,
+            ``scaffolds``, ``markers``), what changed: ``genomes``, ``contigs`` or
+            ``clusters/<round>``. Empty when everything matches.
+        """
+        return copy.deepcopy(self._unmatched)
+
+    @_cached
+    def _unmatched(self) -> dict[str, list[str]]:
+        with self.open() as grp:
+            unmatched = unmatched_groups(grp)
+        if unmatched:
+            logger.warning(
+                "%s holds %s: kept as they were while their units changed, so "
+                "their ids no longer name what they named. They are not shown; "
+                "write them again with the tools that wrote them.",
+                self.uri,
+                unmatched_words(unmatched),
+            )
+        return unmatched
+
+    def _shows(self, grp: h5py.Group, path: str) -> bool:
+        """Whether the map *grp* holds *path* and shows it: it still matches
+        the map's units (:attr:`unmatched_groups`)."""
+        return path in grp and path not in self._unmatched
+
+    # ------------------------------------------------------------------
+    # Link sets (see docs/format.md#links)
+    # ------------------------------------------------------------------
+
+    @property
+    def link_sets(self) -> dict[str, dict]:
+        """The map's link sets, by name: what each links, and how it was found.
+
+        Each is a dict with ``ends``, what the sources and the targets of its
+        links are (``genomes``, ``contigs`` or ``clusters/<round>``, the
+        clusters of a round), ``directed``, ``n_links``, ``columns`` (its own
+        columns, after ``source`` and ``target``), ``depends_on`` (what its
+        links were found from), ``parameters`` (how) and ``unresolved``: the
+        units of its source end (of its one end, undirected) whose links an
+        edit dropped -- a ``reassign`` that changed their genomes' contigs, or
+        their contacts --, by name, which the set says nothing of; empty for a
+        whole set. Read once and kept, and checked on every read as
+        :attr:`genomes` is.
+
+        Returns:
+            One entry per set, by name; empty when the map has no ``/links``.
+        """
+        return copy.deepcopy(self._link_sets)
+
+    @_cached
+    def _link_sets(self) -> dict[str, dict]:
+        with self.open() as grp:
+            node = grp.get(LINKS_GROUP)
+            if node is None:
+                return {}
+            out = {}
+            for name in node:
+                if not self._shows(grp, f"{LINKS_GROUP}/{name}"):
+                    continue
+                attributes = link_set_attributes(node[name])
+                table = node[name]["table"]
+                unresolved = node[name].get(LINK_UNRESOLVED)
+                rows = (
+                    np.zeros(0, np.int64)
+                    if unresolved is None
+                    else np.asarray(unresolved[()]).astype(np.int64)
+                )
+                out[name] = {
+                    "ends": attributes.ends,
+                    "directed": attributes.directed,
+                    "n_links": len(table["source"]),
+                    "columns": [c for c in table if c not in LINK_TABLE_COLUMNS],
+                    "depends_on": list(attributes.depends_on),
+                    "parameters": attributes.parameters,
+                    "unresolved": [
+                        str(unit)
+                        for unit in self._link_end_names(attributes.ends[0])[rows]
+                    ],
+                }
+            return out
+
+    def links(self, name: str) -> pd.DataFrame:
+        """The links of one set, the units they join named.
+
+        Args:
+            name: The set's name (see :attr:`link_sets`).
+
+        Returns:
+            DataFrame with ``source`` and ``target``, the names of the two
+            units each link joins (genomes, contigs or clusters of a round, as
+            the set's ``ends`` say), then the set's own columns: one row per
+            link, sorted by source, then target, in the order of the map's
+            rows (a round's clusters in their order). The set says nothing of
+            its ``unresolved`` units (:attr:`link_sets`), which a warning
+            names, once.
+
+        Raises:
+            KeyError: If the map has no link set *name*, or does not show it:
+                the units it links changed since it was written
+                (:attr:`unmatched_groups`).
+        """
+        sets = self._link_sets
+        if name not in sets:
+            path = f"{LINKS_GROUP}/{name}"
+            if path in self._unmatched:
+                raise KeyError(
+                    f"The link set {name!r} of {self.uri} is not shown: "
+                    f"{unmatched_words({path: self._unmatched[path]})} since it "
+                    "was written, so its ids no longer name what they named. "
+                    "Find its links again with the tool that wrote them."
+                )
+            raise KeyError(
+                f"{name!r} is not a link set of {self.uri}; its link sets: "
+                f"{', '.join(sets) or 'none'}."
+            )
+        unresolved = sets[name]["unresolved"]
+        if unresolved and name not in self._unresolved_said:
+            self._unresolved_said.add(name)
+            logger.warning(
+                "The link set %r of %s says nothing of %d of its %s, whose links "
+                "an edit dropped: %s. Find them again with the tool that wrote "
+                "them.",
+                name,
+                self.uri,
+                len(unresolved),
+                link_end_words(sets[name]["ends"][0]),
+                ", ".join(unresolved[:10]) + (", ..." if len(unresolved) > 10 else ""),
+            )
+        with self.open() as grp:
+            node = grp[LINKS_GROUP][name]
+            attributes = link_set_attributes(node)
+            table = _decode_table_group(node["table"])
+        out = pd.DataFrame(
+            {
+                column: self._link_end_names(end)[table[column].to_numpy(np.int64)]
+                for column, end in zip(LINK_TABLE_COLUMNS, attributes.ends, strict=True)
+            }
+        )
+        return pd.concat([out, table.drop(columns=list(LINK_TABLE_COLUMNS))], axis=1)
+
+    # ------------------------------------------------------------------
+    # Scaffolds (see docs/format.md#scaffolds)
+    # ------------------------------------------------------------------
+
+    @property
+    def scaffolds(self) -> Scaffolds | None:
+        """The scaffolds of the map's genomes, or ``None`` without them.
+
+        A tool that scaffolds the genomes (metaTOR's ``scaffold``) stores them
+        with :func:`metacooler.write_scaffolds`; ``metacooler scaffolds add``
+        stores those of an AGP file. A :class:`~metacooler.Scaffolds`: the
+        scaffolds (``sequences``), the pieces of contigs they are made of, in
+        order (``pieces``), the place of each contig in them (``contigs``, its
+        ``rank`` the order to draw a genome's contigs in), a summary of each
+        genome with the tool's own columns (``genomes``), and what they were
+        found from (``depends_on``) and how (``parameters``). Read once and
+        kept, and checked on every read as :attr:`genomes` is.
+
+        Scaffolds whose genomes or contigs changed since they were written
+        (:attr:`unmatched_groups`) are not shown: ``None``, with a warning.
+        """
+        kept = self._scaffolds
+        return None if kept is None else copy.deepcopy(kept)
+
+    @_cached
+    def _scaffolds(self) -> Scaffolds | None:
+        from metacooler.io.scaffolds import read_scaffolds
+
+        with self.open() as grp:
+            if not self._shows(grp, SCAFFOLDS_GROUP):
+                return None
+            return read_scaffolds(
+                grp,
+                genome_names=self.genomes["name"].to_numpy(dtype=object),
+                contig_names=self._contig_name_strings,
+            )
+
+    # ------------------------------------------------------------------
+    # Marker genes, and the statistics of groups of contigs (see
+    # docs/format.md#markers)
+    # ------------------------------------------------------------------
+
+    @property
+    def markers(self) -> Markers | None:
+        """The marker genes found on the map's contigs, or ``None`` without
+        them.
+
+        A tool that finds them (metaTOR's ``markers``) stores them with
+        :func:`metacooler.write_markers`; ``metacooler markers add`` stores
+        those of tables. A :class:`~metacooler.Markers`: the markers of each
+        set, and their weights (``sets``), the markers found on each contig
+        (``hits``), how the genes of each contig were called (``contigs``),
+        how each set makes a quality (``formulas``) and how they were found
+        (``parameters``). Read once and kept, and checked on every read as
+        :attr:`genomes` is. They make the quality of any group of contigs:
+        :meth:`genome_stats`, :meth:`cluster_stats`, :meth:`group_stats`.
+
+        Markers whose contigs changed since they were written
+        (:attr:`unmatched_groups`) are not shown: ``None``, with a warning.
+        """
+        kept = self._markers
+        return None if kept is None else copy.deepcopy(kept)
+
+    @_cached
+    def _markers(self) -> Markers | None:
+        from metacooler.io.markers import read_markers
+
+        with self.open() as grp:
+            if not self._shows(grp, MARKERS_GROUP):
+                return None
+            return read_markers(grp, self._contig_name_strings)
+
+    @_cached
+    def _stored_markers(self) -> _Stored | None:
+        from metacooler.io.markers import stored_markers
+
+        with self.open() as grp:
+            if not self._shows(grp, MARKERS_GROUP):
+                return None
+            return stored_markers(grp)
+
+    @property
+    def aggregates(self) -> dict[str, list[str]]:
+        """The ``/contigs`` columns metacooler aggregates per genome and per
+        cluster, with how: ``mean`` (weighted by length) or ``sum``, and
+        ``share`` (of the map's total), by column (see
+        docs/format.md#aggregates). ``annotate --aggregate`` declares them;
+        :meth:`genome_stats`, :meth:`cluster_stats` and :meth:`group_stats`
+        compute them. Read once and kept, and checked on every read as
+        :attr:`genomes` is.
+
+        Returns:
+            The kinds of each column, in table order; empty without any.
+        """
+        return copy.deepcopy(self._aggregates)
+
+    @_cached
+    def _aggregates(self) -> dict[str, list[str]]:
+        with self.open() as grp:
+            return contig_aggregates(grp["contigs"])
+
+    def _stat_names(self) -> list[str]:
+        """The statistics :meth:`genome_stats` computes, in order: those of
+        the lengths, those of the markers when the map shows markers, and the
+        aggregates."""
+        from metacooler.stats import LENGTH_COLUMNS, MARKER_COLUMNS
+
+        return [
+            *LENGTH_COLUMNS,
+            *(MARKER_COLUMNS if self._stored_markers is not None else ()),
+            *(
+                name
+                for column, kinds in self._aggregates.items()
+                for name in aggregate_names(column, kinds)
+            ),
+        ]
+
+    def _stats_of(
+        self, group: np.ndarray, contig: np.ndarray, n_groups: int
+    ) -> pd.DataFrame:
+        """The statistics of groups of contigs given by their members (the
+        group and the contig row of each, a contig once in a group): the
+        length statistics, the marker ones when the map shows markers, and
+        the aggregates of the contig columns that have some."""
+        from metacooler.stats import aggregate_stats, length_stats
+
+        aggregates = self._aggregates
+        with self.open() as grp:
+            lengths = grp["contigs"]["length"][()]
+            values = {column: grp["contigs"][column][()] for column in aggregates}
+        parts = [length_stats(group, contig, n_groups, lengths)]
+        stored = self._stored_markers
+        if stored is not None:
+            parts.append(self._marker_stats_of(group, contig, n_groups, stored))
+        if aggregates:
+            parts.append(
+                aggregate_stats(group, contig, n_groups, lengths, values, aggregates)
+            )
+        return pd.concat(parts, axis=1) if len(parts) > 1 else parts[0]
+
+    def _marker_stats_of(
+        self, group: np.ndarray, contig: np.ndarray, n_groups: int, stored: _Stored
+    ) -> pd.DataFrame:
+        """The marker statistics of groups of contigs (see :meth:`_stats_of`)."""
+        from metacooler.stats import marker_stats
+
+        hits = pd.DataFrame(
+            {
+                "contig_id": stored.contig,
+                "marker_id": stored.marker,
+                "count": stored.count,
+            }
+        )
+        return marker_stats(
+            group,
+            contig,
+            n_groups,
+            hits,
+            stored.marker_set,
+            stored.weight,
+            stored.set_names,
+            stored.n_genes,
+            stored.called_in,
+        )
+
+    def genome_stats(self) -> pd.DataFrame:
+        """The statistics of each genome, computed from its contigs as they
+        are now: never stored, so never out of date.
+
+        ``n50``, ``l50``, ``n90`` and ``l90``, from the lengths of its
+        contigs; and, when the map shows marker genes (:attr:`markers`), the
+        quality they make (see :mod:`metacooler.stats`): ``marker_set``, the
+        set kept (the highest weighted completeness, the first set on a tie),
+        ``present_markers``, ``completeness``, ``redundancy``,
+        ``weighted_completeness`` and ``weighted_redundancy`` in it,
+        ``n_genes``, the genes called on its contigs (``-1`` when one's is
+        unknown), and ``markers_exact``, whether its contigs were called
+        together, as one genome, with no other contig: its quality is then the
+        one the tool found. Then the aggregates of the contig columns that have
+        some (:attr:`aggregates`): a column's mean (weighted by length) or
+        sum, named as the column, and ``<column>_share``, the genome's share
+        of the map's total, in percent.
+
+        Read once and kept, and checked on every read as :attr:`genomes` is.
+
+        Returns:
+            One row per genome, in the order of :attr:`genomes`: ``genome``,
+            its name, then the statistics.
+        """
+        return self._genome_stats.copy()
+
+    @_cached
+    def _genome_stats(self) -> pd.DataFrame:
+        genome_ids = self._contig_genome_ids
+        names = self.genomes["name"].to_numpy(dtype=object)
+        out = self._stats_of(
+            genome_ids, np.arange(len(genome_ids), dtype=np.int64), len(names)
+        )
+        out.insert(0, "genome", names)
+        return out
+
+    def cluster_stats(self, round: str | None = None) -> pd.DataFrame:
+        """The statistics of each cluster of the clustering rounds, as
+        :meth:`genome_stats` gives those of the genomes, from its members.
+
+        Args:
+            round: The name of one round, for its clusters only; ``None`` for
+                every round.
+
+        Returns:
+            One row per cluster, in the order of :attr:`clusters`: ``round``
+            and ``cluster``, its name, then the statistics; empty, with those
+            two columns, when the map has no ``/clusters``.
+
+        Raises:
+            KeyError: If *round* is not a round of the map.
+        """
+        if round is not None:
+            self._check_round(round)
+        table = self._cluster_table
+        rows = (
+            np.arange(len(table))
+            if round is None
+            else np.flatnonzero(table["round"].to_numpy() == round)
+        )
+        with self.open() as grp:
+            if not self._shows(grp, CLUSTERS_GROUP) or not len(rows):
+                return pd.DataFrame(columns=["round", "cluster"])
+            group = grp[CLUSTERS_GROUP]
+            offsets = group["indexes"]["cluster_offset"]
+            lo, hi = int(offsets[rows[0]]), int(offsets[rows[-1] + 1])
+            cluster_ids = group["members"]["cluster_id"][lo:hi].astype(np.int64)
+            contig_ids = group["members"]["contig_id"][lo:hi].astype(np.int64)
+        out = self._stats_of(cluster_ids - rows[0], contig_ids, len(rows))
+        out.insert(0, "round", table["round"].to_numpy(dtype=object)[rows])
+        out.insert(1, "cluster", table["name"].to_numpy(dtype=object)[rows])
+        return out.set_axis(rows)
+
+    def group_stats(self, groups: Mapping[str, Iterable[str]]) -> pd.DataFrame:
+        """The statistics of groups of contigs of one's own (a curated bin, a
+        merge of two genomes), as :meth:`genome_stats` gives those of the
+        genomes.
+
+        Args:
+            groups: The contigs of each group, by name; a contig may be in
+                several groups, and is counted once in each.
+
+        Returns:
+            One row per group, in the order given: ``group``, its name, then
+            the statistics.
+
+        Raises:
+            KeyError: If a contig is not a contig of the map.
+        """
+        names = [str(name) for name in groups]
+        members = [list(dict.fromkeys(str(c) for c in groups[name])) for name in groups]
+        sizes = np.array([len(contigs) for contigs in members], dtype=np.int64)
+        every = [contig for contigs in members for contig in contigs]
+        contig = self._contig_ids_of(every) if every else np.zeros(0, dtype=np.int64)
+        group = np.repeat(np.arange(len(names), dtype=np.int64), sizes)
+        out = self._stats_of(group, np.asarray(contig, dtype=np.int64), len(names))
+        out.insert(0, "group", np.array(names, dtype=object))
+        return out
+
+    # ------------------------------------------------------------------
+    # Taxonomy (see docs/format.md#taxonomy)
+    # ------------------------------------------------------------------
+
+    @property
+    def taxonomy(self) -> pd.DataFrame | None:
+        """The lineages of the map's genomes, or ``None`` without them.
+
+        A tool that classifies genomes stores them with
+        :func:`metacooler.write_taxonomy`; ``metacooler taxonomy add`` stores
+        those of GTDB-Tk's and geNomad's tables. One row per genome
+        classified, in the order of :attr:`genomes`: ``genome``, its name;
+        the taxon at each rank, ``domain``, ``realm``, ``kingdom``,
+        ``phylum``, ``class``, ``order``, ``family``, ``genus`` and
+        ``species`` (empty where the tool assigned none); and the ``tool``
+        that found it, its ``version`` and its ``database``. Read once and
+        kept, and checked on every read as :attr:`genomes` is.
+
+        A lineage describes the contigs the genome held when it was
+        classified: that of a genome whose contigs changed since, which a
+        tool other than metacooler moved, is not shown, with a warning
+        (``metacooler check`` names those genomes).
+        """
+        kept = self._taxonomy
+        return None if kept is None else kept.copy()
+
+    @_cached
+    def _taxonomy(self) -> pd.DataFrame | None:
+        from metacooler.fingerprints import genome_fingerprints
+        from metacooler.io.columns import named
+        from metacooler.io.taxonomy import read_taxonomy
+
+        names = self.genomes["name"].to_numpy(dtype=object)
+        with self.open() as grp:
+            if not isinstance(grp.get(TAXONOMY_GROUP), h5py.Group):
+                return None
+            frame, stale = read_taxonomy(
+                grp,
+                names,
+                genome_fingerprints(
+                    self._contig_names_raw, self._contig_genome_ids, len(names)
+                ),
+            )
+        if stale:
+            logger.warning(
+                "%s: the lineage of %d genome(s) is not shown: it was found for "
+                "other contigs than they hold now (%s). Classify them again.",
+                self.uri,
+                len(stale),
+                named(stale),
+            )
+        return frame
+
+    @_cached
+    def _unresolved_said(self) -> set[str]:
+        """The link sets whose unresolved units :meth:`links` named."""
+        return set()
+
+    def _link_end_names(self, end: str) -> np.ndarray:
+        """The names of the units an end of a link set numbers, by id, as
+        ``str`` objects."""
+        if end == LINK_END_GENOMES:
+            return self.genomes["name"].to_numpy(dtype=object)
+        if end == LINK_END_CONTIGS:
+            return self._contig_name_strings
+        table = self._cluster_table
+        return table["name"].to_numpy(dtype=object)[
+            (table["round"] == link_end_round(end)).to_numpy()
+        ]
 
     @_cached
     def _contig_name_strings(self) -> np.ndarray:
@@ -1084,12 +1710,38 @@ class MetaCooler:
 
     @_cached
     def _genome_grouped(self) -> bool:
-        """Whether ``genome_offset`` delimits each genome's contig block."""
+        """Whether ``genome_offset`` delimits each genome's contig block.
+
+        So the contig ordering says, but a map whose contigs are not laid out
+        genome by genome, or whose ``genome_offset`` does not delimit them --
+        written by a tool that changed ``/contigs/genome_id`` alone -- is read
+        as one in a custom order, with a warning: the genomes' contigs are
+        then found by their ``genome_id``.
+        """
         with self.open() as grp:
             ordering = grp.attrs.get("contig-ordering")
         if isinstance(ordering, bytes):
             ordering = ordering.decode()
-        return ordering in GENOME_GROUPED_ORDERINGS
+        if ordering not in GENOME_GROUPED_ORDERINGS:
+            return False
+        ids = self._contig_genome_ids
+        n_genomes = len(self._genome_offset) - 1
+        counts = np.bincount(ids, minlength=max(n_genomes, 0))
+        delimited = (
+            bool((ids[1:] >= ids[:-1]).all())
+            and len(counts) == n_genomes
+            and np.array_equal(self._genome_offset[1:], np.cumsum(counts))
+            and self._genome_offset[0] == 0
+        )
+        if not delimited:
+            logger.warning(
+                "%s: its contig ordering is %r, but its contigs are not laid "
+                "out genome by genome as indexes/genome_offset says; it is read "
+                "as a map in a custom order.",
+                self.uri,
+                ordering,
+            )
+        return delimited
 
     def _genome_id(self, genome: str) -> int:
         gid = self._genome_ids.get(genome)

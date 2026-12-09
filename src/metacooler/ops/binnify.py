@@ -19,8 +19,8 @@ from metacooler.io._utils import (
     resolve_count_dtype,
     to_upper_triangle,
 )
+from metacooler.io.columns import is_own_genome_column
 from metacooler.qc import (
-    is_qc_column,
     strip_contig_qc_columns,
     strip_qc_columns,
     strip_qc_metadata,
@@ -660,7 +660,6 @@ def _tile_per_genome_ligated(
         )
 
     # Output "contigs" are the ligated genomes (one contig per genome).
-    reserved = {"name", "length", "n_contigs", "n_bins"}
     out_contigs = pd.DataFrame(
         {
             "name": genomes["name"].values[keep],
@@ -670,10 +669,11 @@ def _tile_per_genome_ligated(
     )
     # Extra /genomes columns describe the ligated sequences too; keep them so
     # this branch does not silently drop columns the contig branch preserves --
-    # but not the QC ones, the source's per-genome counts: in /contigs they
-    # would pass for user metadata that no writer strips.
+    # but not metacooler's own, the source's per-genome sizes, fingerprints
+    # and QC counts: in /contigs they would pass for user metadata that no
+    # writer strips.
     for col in genomes.columns:
-        if col not in reserved and not is_qc_column("genomes", col):
+        if not is_own_genome_column(col):
             out_contigs[col] = genomes[col].values[keep]
 
     out_genomes = genomes.iloc[keep].copy().reset_index(drop=True)
@@ -812,22 +812,42 @@ def _write_rebinned_metacool(
     # group the source's contigs, are dropped. The dendrograms go with the
     # rounds, and need the source's contacts between contigs, which a
     # re-binning by contig keeps but a balancing weight's are not: no weight
-    # is carried.
+    # is carried. So do the link sets and the scaffolds. The marker genes are
+    # of the contigs alone: carried with them. The lineages of the genomes are
+    # of their sequences, which both keep. The labels of /genomes
+    # (metacooler.io.columns) name the same genomes: they are marked again; so
+    # are the aggregates of the contig columns, binned by contig.
     if source_uri:
         from metacooler.io.clusters import copy_clusters
+        from metacooler.io.columns import label_columns, mark_aggregates, mark_labels
         from metacooler.io.dendrograms import (
             carry_dendrograms,
             stale_dendrograms,
             warn_dendrograms_not_carried,
         )
+        from metacooler.io.links import carry_links, warn_links_not_carried
+        from metacooler.io.markers import carry_markers, warn_markers_not_carried
+        from metacooler.io.scaffolds import (
+            carry_scaffolds,
+            warn_scaffolds_not_carried,
+        )
+        from metacooler.io.taxonomy import carry_taxonomy
         from metacooler.io.weights import weight_columns
+        from metacooler.schema import (
+            LINKS_GROUP,
+            MARKERS_GROUP,
+            SCAFFOLDS_GROUP,
+            contig_aggregates,
+        )
         from metacooler.uri import parse_uri
 
         source_path, source_group = parse_uri(str(source_uri))
         key = source_group.strip("/")
         with h5py.File(source_path, "r") as fs, h5py.File(output, "r+") as f:
             source = fs[key] if key else fs
+            mark_labels(f["genomes"], label_columns(source["genomes"]))
             if level == "contig":
+                mark_aggregates(f["contigs"], contig_aggregates(source["contigs"]))
                 copy_clusters(source, f)
             elif CLUSTERS_GROUP in source:
                 logger.warning(
@@ -848,6 +868,30 @@ def _write_rebinned_metacool(
                     if balanced
                     else "binned by genome, it has none of its contigs",
                 )
+            if level == "contig":
+                carry_links(source, f, weights=weight_columns(source["bins"]))
+            elif LINKS_GROUP in source:
+                warn_links_not_carried(
+                    source_uri,
+                    output,
+                    list(source[LINKS_GROUP]),
+                    "binned by genome, it has none of its contigs",
+                )
+            if level == "contig":
+                carry_scaffolds(source, f, weights=weight_columns(source["bins"]))
+            elif SCAFFOLDS_GROUP in source:
+                warn_scaffolds_not_carried(
+                    source_uri, output, "binned by genome, it has none of its contigs"
+                )
+            if level == "contig":
+                carry_markers(source, f)
+            elif MARKERS_GROUP in source:
+                warn_markers_not_carried(
+                    source_uri, output, "binned by genome, it has none of its contigs"
+                )
+            # Binned by genome, each genome is one contig of the same sequence:
+            # its lineage holds, carried by name.
+            carry_taxonomy(source, f, by_name=level == "genome")
 
     validate(output)
     logger.info("Written rebinned metacool to %s", output)

@@ -29,6 +29,7 @@ TYPE_CHECKING = False
 if TYPE_CHECKING:
     from metacooler.api import MetaCooler
     from metacooler.dendrogram import Dendrogram
+    from metacooler.fingerprints import genome_fingerprints
     from metacooler.io.annotate import annotate
     from metacooler.io.clusters import drop_clusters, write_clusters
     from metacooler.io.collect import collect
@@ -38,6 +39,8 @@ if TYPE_CHECKING:
     from metacooler.io.extract import extract
     from metacooler.io.fasta import write_fasta
     from metacooler.io.flatten import flatten
+    from metacooler.io.links import drop_links, write_links
+    from metacooler.io.markers import Markers, drop_markers, write_markers
     from metacooler.io.merge import merge
     from metacooler.io.mmetacool import (
         add_entry,
@@ -51,6 +54,13 @@ if TYPE_CHECKING:
     from metacooler.io.network import network
     from metacooler.io.reassign import reassign
     from metacooler.io.report import read_report, write_report
+    from metacooler.io.scaffolds import (
+        Scaffolds,
+        drop_scaffolds,
+        export_scaffolds,
+        read_agp,
+        write_scaffolds,
+    )
     from metacooler.io.staging import (
         MapChangedError,
         MapLockedError,
@@ -58,6 +68,7 @@ if TYPE_CHECKING:
         lock,
         staged_edit,
     )
+    from metacooler.io.taxonomy import drop_taxonomy, read_lineages, write_taxonomy
     from metacooler.io.weights import read_weights, store_weights
     from metacooler.ops.aggregate import aggregate
     from metacooler.ops.binnify import binnify
@@ -97,6 +108,23 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     "write_dendrograms",
     "drop_dendrograms",
     "Dendrogram",
+    # links between units of a map (sets stored in /links)
+    "write_links",
+    "drop_links",
+    # the scaffolds of the genomes (stored in /scaffolds)
+    "write_scaffolds",
+    "drop_scaffolds",
+    "export_scaffolds",
+    "read_agp",
+    "Scaffolds",
+    # the marker genes found on the contigs (stored in /markers)
+    "write_markers",
+    "drop_markers",
+    "Markers",
+    # the lineages of the genomes (stored in /taxonomy)
+    "write_taxonomy",
+    "drop_taxonomy",
+    "read_lineages",
     "extract",
     "write_fasta",
     "flatten",
@@ -125,6 +153,7 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     "write_report",
     "read_report",
     # format
+    "genome_fingerprints",
     "is_metacooler",
     "is_mmetacooler",
     "validate",
@@ -199,6 +228,58 @@ def __getattr__(name: str) -> object:
         from metacooler.dendrogram import Dendrogram as _Dendrogram
 
         return _Dendrogram
+    if name == "write_links":
+        from metacooler.io.links import write_links as _write_links
+
+        return _write_links
+    if name == "drop_links":
+        from metacooler.io.links import drop_links as _drop_links
+
+        return _drop_links
+    if name == "write_scaffolds":
+        from metacooler.io.scaffolds import write_scaffolds as _write_scaffolds
+
+        return _write_scaffolds
+    if name == "drop_scaffolds":
+        from metacooler.io.scaffolds import drop_scaffolds as _drop_scaffolds
+
+        return _drop_scaffolds
+    if name == "export_scaffolds":
+        from metacooler.io.scaffolds import export_scaffolds as _export_scaffolds
+
+        return _export_scaffolds
+    if name == "read_agp":
+        from metacooler.io.scaffolds import read_agp as _read_agp
+
+        return _read_agp
+    if name == "Scaffolds":
+        from metacooler.io.scaffolds import Scaffolds as _Scaffolds
+
+        return _Scaffolds
+    if name == "write_markers":
+        from metacooler.io.markers import write_markers as _write_markers
+
+        return _write_markers
+    if name == "drop_markers":
+        from metacooler.io.markers import drop_markers as _drop_markers
+
+        return _drop_markers
+    if name == "Markers":
+        from metacooler.io.markers import Markers as _Markers
+
+        return _Markers
+    if name == "write_taxonomy":
+        from metacooler.io.taxonomy import write_taxonomy as _write_taxonomy
+
+        return _write_taxonomy
+    if name == "drop_taxonomy":
+        from metacooler.io.taxonomy import drop_taxonomy as _drop_taxonomy
+
+        return _drop_taxonomy
+    if name == "read_lineages":
+        from metacooler.io.taxonomy import read_lineages as _read_lineages
+
+        return _read_lineages
     if name == "annotate":
         from metacooler.io.annotate import annotate as _annotate
 
@@ -287,6 +368,12 @@ def __getattr__(name: str) -> object:
         from metacooler.ops.ps import plot_ps as _plot_ps
 
         return _plot_ps
+    if name == "genome_fingerprints":
+        from metacooler.fingerprints import (
+            genome_fingerprints as _genome_fingerprints,
+        )
+
+        return _genome_fingerprints
     if name == "validate":
         from metacooler.schema import validate as _validate
 

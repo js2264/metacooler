@@ -113,6 +113,40 @@ if TYPE_CHECKING:
     ),
 )
 @click.option(
+    "--label",
+    "labels",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    metavar="COLUMN",
+    help=(
+        "Make these [cyan]/genomes[/cyan] columns labels (comma-separated or "
+        "repeated; [cyan]<name>[/cyan] or [cyan]genomes.<name>[/cyan]): what "
+        "you call the genomes, a sample or a note, which "
+        "[cyan]reassign[/cyan] keeps when a genome's contigs change. Every "
+        "other column is a result, computed from the genome's contigs, which "
+        "it empties then. See docs/format.md, Results and labels."
+    ),
+)
+@click.option(
+    "--aggregate",
+    "aggregates",
+    type=str,
+    multiple=True,
+    callback=lambda ctx, param, value: _aggregates(value),
+    metavar="COLUMN=HOW",
+    help=(
+        "Aggregate a [cyan]/contigs[/cyan] column per genome and per cluster, "
+        "on read (repeatable): [cyan]gc=mean[/cyan], its mean weighted by "
+        "length; [cyan]sites=sum[/cyan], its sum; [cyan]depth=mean,share[/cyan], "
+        "and the share of the map's total (a depth's is the relative "
+        "abundance); [cyan]gc=none[/cyan] stops. [cyan]dump[/cyan], "
+        "[cyan]--filter[/cyan] and [cyan]summary[/cyan] read them. A column "
+        "keeps them when its values are replaced. See docs/format.md, "
+        "Aggregates."
+    ),
+)
+@click.option(
     "-o",
     "--output",
     type=click.Path(path_type=Path),
@@ -145,6 +179,8 @@ def cmd_annotate(
     replace: bool,
     missing: Literal["keep", "na"],
     unmatched: Literal["warn", "ignore", "error"],
+    labels: list[str],
+    aggregates: dict[str, list[str]],
     output: Path | None,
     inplace: bool,
     force: bool,
@@ -174,9 +210,16 @@ def cmd_annotate(
             "Missing option '-o' / '--output'. Pass an output path, or "
             "--inplace to edit the input file."
         )
-    if genomes_table is None and contigs_table is None and not drop:
-        raise click.UsageError("Nothing to do: pass --genomes, --contigs, or --drop.")
-
+    if (
+        genomes_table is None
+        and contigs_table is None
+        and not drop
+        and not labels
+        and not aggregates
+    ):
+        raise click.UsageError(
+            "Nothing to do: pass --genomes, --contigs, --drop, --label or --aggregate."
+        )
     check_output(
         output,
         force,
@@ -199,4 +242,23 @@ def cmd_annotate(
         inplace=inplace,
         metadata={"commands": [reconstruct_command()]},
         force=force,
+        labels=labels or None,
+        aggregates=aggregates or None,
     )
+
+
+def _aggregates(values: tuple[str, ...]) -> dict[str, list[str]]:
+    """The ``--aggregate COLUMN=HOW`` options, by column: the kinds HOW
+    names, comma-separated; none for ``none``."""
+    out: dict[str, list[str]] = {}
+    for value in values:
+        column, equals, how = value.partition("=")
+        if not equals or not column.strip() or not how.strip():
+            raise click.BadParameter(
+                f"{value!r}: give COLUMN=HOW, HOW a comma-separated list of mean, "
+                "sum and share, or none.",
+                param_hint="--aggregate",
+            )
+        kinds = [kind.strip() for kind in how.split(",") if kind.strip()]
+        out[column.strip()] = [] if kinds == ["none"] else kinds
+    return out

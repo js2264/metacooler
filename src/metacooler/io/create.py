@@ -122,7 +122,8 @@ _PAIRS_READ_BLOCK_MAX_BYTES = 128 * 1024**2  # 128 MiB (~1.2 M pairs)
 # columns metacooler writes, and the keys ``dump`` names the tables by
 # (``genome``, ``contig``; see io._utils.contigs_view).
 _GENOMES_RESERVED_COLUMNS = frozenset(
-    {"name", "length", "n_contigs", "n_bins", "genome"} | set(QC_GENOME_COLUMNS)
+    {"name", "length", "n_contigs", "n_bins", "fingerprint", "genome"}
+    | set(QC_GENOME_COLUMNS)
 )
 _CONTIGS_RESERVED_COLUMNS = frozenset(
     {"name", "length", "genome_id", "contig", "genome"} | set(QC_CONTIG_COLUMNS)

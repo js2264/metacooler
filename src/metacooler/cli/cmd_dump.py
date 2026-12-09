@@ -46,6 +46,11 @@ def _given(ctx, name: str) -> bool:
             "indexes",
             "clusters",
             "members",
+            "links",
+            "scaffolds",
+            "pieces",
+            "markers",
+            "taxonomy",
             "all",
         ]
     ),
@@ -54,8 +59,14 @@ def _given(ctx, name: str) -> bool:
     help=(
         "Which table to dump ('chroms', 'bins', 'contigs', 'genomes', 'pixels', "
         "'indexes'), or the clustering rounds: 'clusters', one row per cluster, "
-        "and 'members', one row per contig of a cluster. Use 'all' to dump "
-        "every table."
+        "and 'members', one row per contig of a cluster; 'links', one row "
+        "per link of a link set; the scaffolds of the genomes: 'scaffolds', "
+        "one row per scaffold, and 'pieces', one row per piece of a contig in "
+        "one; 'markers', one row per marker gene found on a contig; or "
+        "'taxonomy', one row per genome classified, with its lineage. "
+        "'genomes' and 'clusters' end with the statistics computed of each "
+        "(N50, and the marker quality of a map with markers). Use 'all' to "
+        "dump every table."
     ),
 )
 @click.option(
@@ -230,6 +241,11 @@ def dump(
                 "indexes",
                 "clusters",
                 "members",
+                "links",
+                "scaffolds",
+                "pieces",
+                "markers",
+                "taxonomy",
                 "all",
             ],
             table,

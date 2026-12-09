@@ -816,10 +816,16 @@ def test_opening_a_map_checks_the_structure_only(clustered: Path):
 # ---------------------------------------------------------------------------
 
 
+def _without(members: pd.DataFrame, round: str) -> pd.DataFrame:
+    """The memberships of every round but *round*."""
+    return members[members["round"] != round].reset_index(drop=True)
+
+
 @pytest.mark.parametrize("inplace", [False, True], ids=["new-file", "in-place"])
 def test_a_relabelling_keeps_the_clusters(clustered: Path, inplace: bool):
     """A guard: the relabel path copies the map as stored, or edits it in
-    place, so it kept the group before it was part of the format."""
+    place, so it kept the group before it was part of the format; next to
+    it, the curation round of the new genomes."""
     before = _by_name(MetaCooler(clustered))
     out = clustered if inplace else clustered.with_name("out.metacool")
     reassign(
@@ -829,7 +835,15 @@ def test_a_relabelling_keeps_the_clusters(clustered: Path, inplace: bool):
         inplace=inplace,
         layout="keep",
     )
-    pd.testing.assert_frame_equal(_by_name(MetaCooler(out)), before)
+    mc = MetaCooler(out)
+    pd.testing.assert_frame_equal(_without(_by_name(mc), "curation_1"), before)
+    assert [r["name"] for r in mc.cluster_rounds] == [
+        "overlapping",
+        "recursive",
+        "final",
+        "curation_1",
+    ]
+    assert mc.genome_round == "curation_1"
     validate(out, full=True)
 
 
@@ -845,13 +859,17 @@ def test_a_regrouping_renumbers_the_members(clustered: Path):
     )
     mc = MetaCooler(out)
     assert mc.contigs["name"].tolist() != list(LENGTHS)  # the rows did move
-    pd.testing.assert_frame_equal(_by_name(mc), before)
+    pd.testing.assert_frame_equal(_without(_by_name(mc), "curation_1"), before)
     pd.testing.assert_frame_equal(
-        mc.clusters.drop(columns="genome"),
+        mc.clusters.drop(columns="genome").iloc[:5],
         MetaCooler(clustered).clusters.drop(columns="genome"),
     )
-    # The genome a cluster is follows the new assignment: MAG_A is {c3} now.
-    assert _genomes_of(mc.clusters) == ["-", "-", "-", "MAG_A", "-"]
+    # The genome a cluster is follows the new assignment: MAG_A is {c3} now;
+    # and the curation round recorded is the genomes.
+    assert _genomes_of(mc.clusters) == [
+        *["-", "-", "-", "MAG_A", "-"],
+        *["MAG_A", "MAG_B", "MAG_Z"],
+    ]
     validate(out, full=True)
 
 
@@ -1149,15 +1167,25 @@ def test_the_genome_a_cluster_is_follows_a_reassignment(clustered: Path):
     assert _genomes_of(MetaCooler(to_round).clusters) == ["O1", "O2", "-", "-", "-"]
     by_hand = clustered.with_name("by_hand.metacool")
     reassign(clustered, {"c2": "MAG_B"}, by_hand)  # MAG_A is {c1} now
-    assert MetaCooler(by_hand).clusters["genome"].isna().all()
+    clusters = MetaCooler(by_hand).clusters
+    assert clusters.loc[clusters["round"] != "curation_1", "genome"].isna().all()
+    assert _genomes_of(clusters[clusters["round"] == "curation_1"]) == [
+        "MAG_A",
+        "MAG_B",
+    ]
 
 
 def test_unbinned_contigs_are_no_genome(clustered: Path):
     """A cluster of exactly the unbinned contigs is no genome."""
     _one_round(clustered, {"K": ["c1", "c2"], "U": ["c3", "c4"]})
     out = clustered.with_name("out.metacool")
-    reassign(clustered, {"c3": "NA", "c4": "NA"}, out)
+    reassign(clustered, {"c3": "NA", "c4": "NA"}, out, record=False)
     assert _genomes_of(MetaCooler(out).clusters) == ["MAG_A", "-"]
+    # Nor is it the genomes: the round recorded holds MAG_A alone.
+    reassign(clustered, {"c3": "NA", "c4": "NA"}, out, force=True)
+    mc = MetaCooler(out)
+    assert _genomes_of(mc.clusters) == ["MAG_A", "-", "MAG_A"]
+    assert mc.genome_round == "curation_1"
 
 
 def test_the_genome_of_clusters_without_contigs(clustered: Path, tmp_path: Path):
@@ -1371,18 +1399,23 @@ def test_the_genomes_a_round_leaves_in_place_keep_their_metadata(
     columns, as any reassignment carries them; the round's clusters bring
     theirs."""
     table = tmp_path / "genomes.tsv"
-    table.write_text("genome_name\tcompl\nMAG_A\t90\nMAG_B\t80\n")
-    annotate(clustered, genomes_table=table, inplace=True)
+    table.write_text("genome_name\tcompl\tsample\nMAG_A\t90\tgut\nMAG_B\t80\tgut\n")
+    annotate(clustered, genomes_table=table, labels=["sample"], inplace=True)
     out = tmp_path / "out.metacool"
     with caplog.at_level(logging.WARNING, logger="metacooler"):
         reassign(clustered, output=out, round="recursive", missing="keep")
     genomes = MetaCooler(out).genomes.set_index("name")
-    assert genomes.loc["MAG_B", "compl"] == 80
     assert genomes.loc["O1_1", "completeness"] == 60.0
     assert np.isnan(genomes.loc["MAG_B", "completeness"])
     assert "keep the contigs that round 'recursive' does not hold" in caplog.text
-    # MAG_B lost c3 to O1_2: its carried value is named as computed elsewhere.
-    assert "contig set changed: MAG_B" in caplog.text
+    # MAG_B lost c3 to O1_2: its result, computed from its old contigs, is
+    # emptied; its label is kept.
+    assert np.isnan(genomes.loc["MAG_B", "compl"])
+    assert genomes.loc["MAG_B", "sample"] == "gut"
+    assert (
+        "Emptied the result(s) compl of 1 genome(s) whose contigs changed: 'MAG_B'"
+        in (caplog.text)
+    )
 
 
 def test_a_round_takes_no_table_format(clustered: Path):
@@ -1416,6 +1449,345 @@ def test_reassign_round_from_the_cli(clustered: Path, tmp_path: Path):
         )
         assert result.exit_code != 0
         assert message in flat(result.output)
+
+
+# ---------------------------------------------------------------------------
+# Curation rounds: reassign records the genomes it makes, a tool's run keeps
+# them; rounds added to a map's, or dropped from it
+# ---------------------------------------------------------------------------
+
+
+def _names(mc: MetaCooler) -> list[str]:
+    return [str(entry["name"]) for entry in mc.cluster_rounds]
+
+
+def _vamb(**kwargs) -> tuple[list, pd.DataFrame, pd.DataFrame]:
+    """A round of another binner, ``vamb``: the map's genomes."""
+    return (
+        [{"name": "vamb", "tool": "vamb", **kwargs}],
+        pd.DataFrame({"round": "vamb", "name": ["V1", "V2"], "score": [1, 2]}),
+        pd.DataFrame(
+            {
+                "round": "vamb",
+                "cluster": ["V1", "V1", "V2", "V2"],
+                "contig": ["c1", "c2", "c3", "c4"],
+            }
+        ),
+    )
+
+
+def test_a_reassignment_records_the_genomes_as_a_curation_round(
+    clustered: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    table = tmp_path / "curated.tsv"
+    table.write_text("contig_name\tgenome_name\nc2\tMAG_B\nc4\tMAG_C\n")
+    out = tmp_path / "out.metacool"
+    with caplog.at_level(logging.INFO, logger="metacooler"):
+        reassign(clustered, table, out)
+    assert "Recorded the genomes as the curation round 'curation_1'" in caplog.text
+    mc = MetaCooler(out)
+    assert mc.cluster_rounds[-1] == {
+        "name": "curation_1",
+        "tool": "metacooler reassign",
+        "version": metacooler.__version__,
+        "curation": True,
+        "parameters": {"table": str(table), "round": None, "missing": "keep"},
+    }
+    curated = {"MAG_A": ["c1"], "MAG_B": ["c2", "c3"], "MAG_C": ["c4"]}
+    members = mc.cluster_members("curation_1")
+    assert {
+        str(name): sorted(group["contig"]) for name, group in members.groupby("cluster")
+    } == curated
+    assert mc.genome_round == "curation_1"
+    validate(out, full=True)
+
+    # The next one follows it; the first comes back with --round, which
+    # records no round: the genomes are one already.
+    again = tmp_path / "again.metacool"
+    reassign(out, {"c4": "MAG_B"}, again)
+    assert _names(MetaCooler(again))[-2:] == ["curation_1", "curation_2"]
+    assert MetaCooler(again).genome_round == "curation_2"
+    back = tmp_path / "back.metacool"
+    reassign(again, output=back, round="curation_1")
+    mc = MetaCooler(back)
+    assert _genomes_by_name(mc) == curated
+    assert _names(mc)[-1] == "curation_2"
+    assert mc.genome_round == "curation_1"
+    validate(back, full=True)
+
+
+def test_the_genome_round(clustered: Path, tmp_path: Path):
+    """No round of the fixture is the genomes; one that is, the last one."""
+    assert MetaCooler(clustered).genome_round is None
+    assert MetaCooler(_map(tmp_path / "plain.metacool")).genome_round is None
+    write_clusters(clustered, *_vamb(), replace=False)
+    assert MetaCooler(clustered).genome_round == "vamb"
+    write_clusters(
+        clustered,
+        ["same"],
+        pd.DataFrame({"round": "same", "name": ["A", "B"]}),
+        pd.DataFrame(
+            {
+                "round": "same",
+                "cluster": ["A", "A", "B", "B"],
+                "contig": ["c1", "c2", "c3", "c4"],
+            }
+        ),
+        replace=False,
+    )
+    assert MetaCooler(clustered).genome_round == "same"
+    # A round of a cluster too few, or of an empty cluster, is not.
+    reassign(clustered, {"c4": "MAG_C"}, inplace=True, record=False)
+    assert MetaCooler(clustered).genome_round is None
+    _one_round(clustered, {"A": ["c1", "c2"], "B": ["c3"], "E": []})
+    assert MetaCooler(clustered).genome_round is None
+    _one_round(clustered, {"A": ["c1", "c2"], "B": ["c3"], "C": ["c4"]})
+    assert MetaCooler(clustered).genome_round == "r"
+    # Nor is any, of a map whose contigs are all unbinned.
+    unbinned = clustered.with_name("unbinned.metacool")
+    reassign(clustered, {"c1": "NA"}, unbinned, missing="unbinned", record=False)
+    assert MetaCooler(unbinned).genome_round is None
+    _unmatch(clustered)
+    assert MetaCooler(clustered).genome_round is None
+
+
+def test_what_records_no_round(
+    clustered: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    out = tmp_path / "out.metacool"
+    # Nothing moved.
+    reassign(clustered, dict(ASSIGNMENT), out)
+    assert _names(MetaCooler(out)) == _names(MetaCooler(clustered))
+    # Asked not to.
+    reassign(clustered, {"c4": "MAG_C"}, out, force=True, record=False)
+    assert "curation_1" not in _names(MetaCooler(out))
+    # A round made the genomes.
+    reassign(clustered, output=out, round="overlapping", force=True)
+    assert _names(MetaCooler(out)) == _names(MetaCooler(clustered))
+    assert MetaCooler(out).genome_round == "overlapping"
+    # Every contig went to __unbinned__.
+    with caplog.at_level(logging.INFO, logger="metacooler"):
+        reassign(
+            clustered, {"c1": "NA"}, out, force=True, missing="unbinned", record="x"
+        )
+    assert "every contig is in __unbinned__" in caplog.text
+    assert "x" not in _names(MetaCooler(out))
+
+
+def test_a_round_that_keeps_genomes_in_place_records_one(clustered: Path):
+    """With missing='keep', the genomes are the round's clusters and the
+    genomes it does not replace: no round of the map."""
+    out = clustered.with_name("out.metacool")
+    reassign(clustered, output=out, round="recursive", missing="keep")
+    mc = MetaCooler(out)
+    assert mc.genome_round == "curation_1"
+    assert mc.cluster_rounds[-1]["parameters"] == {
+        "table": "",
+        "round": "recursive",
+        "missing": "keep",
+    }
+
+
+def test_a_named_round_is_recorded_whatever(clustered: Path, tmp_path: Path):
+    out = tmp_path / "out.metacool"
+    reassign(clustered, dict(ASSIGNMENT), out, record="snapshot")
+    mc = MetaCooler(out)
+    assert _names(mc)[-1] == "snapshot"
+    assert mc.genome_round == "snapshot"
+    # Recorded again under its name, it replaces the curation round.
+    reassign(out, {"c4": "MAG_C"}, inplace=True, record="snapshot")
+    mc = MetaCooler(out)
+    assert _names(mc).count("snapshot") == 1
+    assert mc.genome_round == "snapshot"
+    assert set(mc.cluster_members("snapshot")["cluster"]) == {"MAG_A", "MAG_B", "MAG_C"}
+    # Not a tool's round, and not what is no round name.
+    for name, message in (
+        ("final", "'final' is a clustering round .* not a curation round"),
+        ("", "Every round needs a name"),
+        ("é", "Round names must be ASCII"),
+    ):
+        with pytest.raises(ValueError, match=message):
+            reassign(clustered, {"c4": "MAG_C"}, tmp_path / "x.metacool", record=name)
+    with pytest.raises(ValueError, match="record is True, False or the name"):
+        reassign(clustered, {"c4": "MAG_C"}, tmp_path / "x.metacool", record=1)  # ty: ignore[invalid-argument-type]
+    assert not (tmp_path / "x.metacool").exists()
+
+
+def test_a_relabelled_entry_records_its_round(tmp_path: Path):
+    collection = tmp_path / "maps.mmetacool"
+    create_mmetacool(collection, {"rep1": _map(tmp_path / "map.metacool")})
+    uri = f"{collection}::entries/rep1"
+    reassign(uri, {"c4": "MAG_C"}, inplace=True, layout="keep")
+    mc = MetaCooler(uri)
+    assert _names(mc) == ["curation_1"]
+    assert mc.genome_round == "curation_1"
+
+
+def test_a_tools_run_keeps_the_curation_rounds(clustered: Path):
+    """write_clusters replaces the rounds of the tool's last run, but the
+    curation rounds, which go first, and the link sets that depend on them."""
+    reassign(clustered, {"c2": "MAG_B"}, inplace=True)
+    metacooler.write_links(
+        clustered,
+        "near",
+        pd.DataFrame({"source": ["MAG_A"], "target": ["MAG_B"], "share": [0.5]}),
+        ends=["clusters/curation_1", "clusters/curation_1"],
+        directed=False,
+    )
+    curated = _by_name(MetaCooler(clustered)).query("round == 'curation_1'")
+    write_clusters(clustered, ROUNDS, CLUSTERS, MEMBERS)  # the tool's next run
+    mc = MetaCooler(clustered)
+    assert _names(mc) == ["curation_1", "overlapping", "recursive", "final"]
+    pd.testing.assert_frame_equal(
+        _by_name(mc).query("round == 'curation_1'").reset_index(drop=True),
+        curated.reset_index(drop=True),
+    )
+    assert mc.genome_round == "curation_1"
+    assert list(mc.link_sets) == ["near"]
+    # A run that names it replaces it, as it does any round.
+    write_clusters(
+        clustered, ["curation_1"], CLUSTERS.iloc[:0].assign(round=[]), MEMBERS.iloc[:0]
+    )
+    assert _names(MetaCooler(clustered)) == ["curation_1"]
+    validate(clustered, full=True)
+
+
+def test_rounds_added_to_the_maps(clustered: Path, caplog: pytest.LogCaptureFixture):
+    before = MetaCooler(clustered).clusters
+    with caplog.at_level(logging.INFO, logger="metacooler"):
+        write_clusters(clustered, *_vamb(), replace=False)
+    assert "Wrote 2 cluster(s) in 1 round(s)" in caplog.text
+    assert "next to the 3 round(s) it kept" in caplog.text
+    mc = MetaCooler(clustered)
+    assert _names(mc) == ["overlapping", "recursive", "final", "vamb"]
+    clusters = mc.clusters
+    # The rounds kept are as they were, parents and columns; a column of one
+    # round alone is missing in the others.
+    pd.testing.assert_frame_equal(
+        clusters.iloc[:5].drop(columns="score"), before, check_dtype=False
+    )
+    assert clusters["score"].iloc[:5].isna().all()
+    assert clusters["score"].iloc[5:].tolist() == [1, 2]
+    assert clusters["lineage"].iloc[5:].tolist() == ["", ""]
+    # One of the same name is replaced.
+    write_clusters(clustered, *_vamb(version="2"), replace=False)
+    assert MetaCooler(clustered).cluster_rounds[-1] == {
+        "name": "vamb",
+        "tool": "vamb",
+        "version": "2",
+    }
+    validate(clustered, full=True)
+
+
+def test_a_kept_round_loses_the_parents_that_go(
+    clustered: Path, caplog: pytest.LogCaptureFixture
+):
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        write_clusters(
+            clustered,
+            ["overlapping"],
+            pd.DataFrame({"round": ["overlapping"], "name": ["O1"]}),
+            pd.DataFrame(
+                {"round": ["overlapping"], "cluster": ["O1"], "contig": ["c1"]}
+            ),
+            replace=False,
+        )
+    assert (
+        "Left out the parents of 2 cluster(s), of round(s) that are kept, split "
+        "from clusters of round(s) that go: recursive from overlapping"
+    ) in caplog.text
+    mc = MetaCooler(clustered)
+    assert _names(mc) == ["recursive", "final", "overlapping"]
+    parents = mc.clusters.set_index(["round", "name"])["parent"]
+    assert pd.isna(parents[("recursive", "O1_1")])
+    assert parents[("final", "F1")] == "O1_1"
+    validate(clustered, full=True)
+
+
+def test_an_added_round_may_split_the_clusters_of_a_kept_one(clustered: Path):
+    write_clusters(
+        clustered,
+        ["split"],
+        pd.DataFrame(
+            {
+                "round": "split",
+                "name": ["S1", "S2"],
+                "parent_round": "final",
+                "parent": "F1",
+            }
+        ),
+        pd.DataFrame(
+            {"round": "split", "cluster": ["S1", "S2"], "contig": ["c1", "c2"]}
+        ),
+        replace=False,
+    )
+    clusters = MetaCooler(clustered).clusters.set_index(["round", "name"])
+    assert clusters.loc[("split", "S1"), "parent_round"] == "final"
+    assert clusters.loc[("split", "S2"), "parent"] == "F1"
+
+
+def test_drop_some_rounds(clustered: Path, caplog: pytest.LogCaptureFixture):
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        assert drop_clusters(clustered, ["overlapping"]) is True
+    assert "recursive from overlapping" in caplog.text
+    mc = MetaCooler(clustered)
+    assert _names(mc) == ["recursive", "final"]
+    assert mc.clusters["parent"].iloc[:2].isna().all()
+    validate(clustered, full=True)
+    assert drop_clusters(clustered, []) is False
+    with pytest.raises(KeyError, match=r"Not clustering rounds of .*'nope'"):
+        drop_clusters(clustered, ["nope"])
+    assert drop_clusters(clustered, ["recursive", "final"]) is True
+    assert MetaCooler(clustered).cluster_rounds == []
+    with h5py.File(clustered, "r") as f:
+        assert "clusters" not in f
+    with pytest.raises(KeyError, match="has no clustering rounds"):
+        drop_clusters(clustered, ["final"])
+    validate(clustered, full=True)
+
+
+def test_reassign_records_from_the_cli(clustered: Path, tmp_path: Path):
+    runner = CliRunner()
+    table = tmp_path / "contigs.tsv"
+    table.write_text("contig_name\tgenome_name\nc4\tMAG_C\n")
+    out = tmp_path / "out.metacool"
+    base = ["reassign", str(clustered), "--contigs", str(table), "-o", str(out)]
+    result = runner.invoke(cli, [*base, "--record-as", "manual"])
+    assert result.exit_code == 0, result.output
+    assert _names(MetaCooler(out))[-1] == "manual"
+    result = runner.invoke(cli, [*base, "--force", "--no-record"])
+    assert result.exit_code == 0, result.output
+    assert _names(MetaCooler(out)) == ["overlapping", "recursive", "final"]
+    result = runner.invoke(cli, [*base, "--force", "--no-record", "--record-as", "x"])
+    assert result.exit_code != 0
+    assert "Pass one or the other" in flat(result.output)
+    help_text = flat(runner.invoke(cli, ["reassign", "--help"]).output)
+    assert "The new genomes are recorded as a curation round" in help_text
+    assert "Move contigs between genomes, from a table or a clustering round" in flat(
+        runner.invoke(cli, ["--help"]).output
+    )
+
+
+def test_dropping_a_round_drops_the_link_sets_on_it(
+    clustered: Path, caplog: pytest.LogCaptureFixture
+):
+    metacooler.write_links(
+        clustered,
+        "within",
+        pd.DataFrame({"source": ["O1"], "target": ["O2"]}),
+        ends=["clusters/overlapping", "clusters/overlapping"],
+        directed=False,
+    )
+    metacooler.write_links(
+        clustered,
+        "kept",
+        pd.DataFrame({"source": ["F1"], "target": ["F1"]}),
+        ends=["clusters/final", "clusters/final"],
+    )
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        drop_clusters(clustered, ["overlapping"])
+    assert "Dropped the link set 'within'" in caplog.text
+    assert list(MetaCooler(clustered).link_sets) == ["kept"]
 
 
 # ---------------------------------------------------------------------------
@@ -1528,3 +1900,123 @@ def test_a_membership_given_twice_is_refused_wherever_it_comes_from():
             np.array([1, 1]),
             np.array([10, 20]),
         )
+
+
+# ---------------------------------------------------------------------------
+# The digest of the contigs (docs/format.md#digests)
+# ---------------------------------------------------------------------------
+
+
+def _unmatch(path: Path) -> None:
+    """Record another digest of the contigs, as if a writer that knows
+    nothing of /clusters had renamed or reordered them since."""
+    with h5py.File(path, "r+") as f:
+        f["clusters"].attrs["digests"] = json.dumps({"contigs": "0" * 64})
+
+
+def test_the_clusters_record_the_digest_of_the_contigs(clustered: Path):
+    from metacooler.schema import link_end_digest
+
+    with h5py.File(clustered, "r") as f:
+        assert json.loads(f["clusters"].attrs["digests"]) == {
+            "contigs": link_end_digest(f, "contigs")
+        }
+    assert MetaCooler(clustered).unmatched_groups == {}
+
+
+def test_clusters_whose_contigs_changed_are_not_shown(
+    clustered: Path, caplog: pytest.LogCaptureFixture
+):
+    _unmatch(clustered)
+    validate(clustered, full=True)  # not refused
+    mc = MetaCooler(clustered)
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        assert mc.cluster_rounds == []
+        assert mc.clusters.empty
+        assert mc.cluster_members().empty
+        assert mc.contig_clusters(["c1"]).empty
+    assert mc.unmatched_groups == {"clusters": ["contigs"]}
+    assert "/clusters (the contigs changed)" in caplog.text
+    rows = {row.name: row for row in metacooler.check(clustered)}
+    assert not rows["group ids"].ok
+
+
+def test_clusters_of_another_number_of_contigs_are_not_refused(clustered: Path):
+    """A writer that adds a contig leaves /clusters indexing one fewer: with
+    its digest, the group no longer matches the map, and is not shown."""
+    with h5py.File(clustered, "r+") as f:
+        offsets = f["clusters/indexes/contig_offset"][()]
+        del f["clusters/indexes/contig_offset"]
+        f["clusters/indexes"].create_dataset(
+            "contig_offset", data=np.append(offsets, offsets[-1])
+        )
+        f["clusters"].attrs["digests"] = json.dumps({"contigs": "0" * 64})
+    validate(clustered, full=True)
+    assert MetaCooler(clustered).cluster_rounds == []
+    # Without a digest, it is refused as before.
+    with h5py.File(clustered, "r+") as f:
+        del f["clusters"].attrs["digests"]
+    with pytest.raises(MetaCoolerFormatError, match="contig_offset"):
+        validate(clustered, full=False)
+
+
+def test_clusters_without_a_digest_are_read_as_before(clustered: Path):
+    """metacooler 0.6 wrote no digest: the group is checked and shown."""
+    with h5py.File(clustered, "r+") as f:
+        del f["clusters"].attrs["digests"]
+    validate(clustered, full=True)
+    mc = MetaCooler(clustered)
+    assert mc.unmatched_groups == {}
+    assert len(mc.clusters) == 5
+
+
+def test_a_malformed_clusters_digest_is_refused(clustered: Path):
+    with h5py.File(clustered, "r+") as f:
+        f["clusters"].attrs["digests"] = json.dumps({"genomes": "x"})
+    with pytest.raises(MetaCoolerFormatError, match="must hold a non-empty text"):
+        validate(clustered, full=False)
+
+
+def test_a_writer_drops_clusters_that_no_longer_match(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    source = _map(tmp_path / "map.metacool", binsize=500)
+    write_clusters(source, ROUNDS, CLUSTERS, MEMBERS)
+    _unmatch(source)
+    out = tmp_path / "coarse.metacool"
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        binnify(source, out, 1_000)
+    assert "Dropped /clusters: the contigs changed" in caplog.text
+    assert "(metaTOR)" in caplog.text
+    assert MetaCooler(out).cluster_rounds == []
+
+
+def test_a_regrouping_records_the_digest_of_the_new_contigs(clustered: Path):
+    out = clustered.with_name("out.metacool")
+    reassign(
+        clustered,
+        {"c1": "MAG_Z", "c2": "MAG_B", "c3": "MAG_A", "c4": "MAG_Z"},
+        out,
+        layout="genome-then-length",
+    )
+    from metacooler.schema import link_end_digest
+
+    with h5py.File(out, "r") as f:
+        assert json.loads(f["clusters"].attrs["digests"]) == {
+            "contigs": link_end_digest(f, "contigs")
+        }
+    assert MetaCooler(out).unmatched_groups == {}
+
+
+def test_copy_clusters_drops_a_group_that_no_longer_matches(
+    clustered: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    _unmatch(clustered)
+    with (
+        h5py.File(clustered, "r") as src,
+        h5py.File(tmp_path / "scratch.h5", "w") as dst,
+    ):
+        with caplog.at_level(logging.WARNING, logger="metacooler"):
+            assert copy_clusters(src, dst) is False
+        assert "clusters" not in dst
+    assert "Dropped /clusters" in caplog.text

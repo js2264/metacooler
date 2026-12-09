@@ -130,6 +130,13 @@ metacooler's own, each in full in [docs/internals.md](docs/internals.md):
 - **A normalization is a weight column of `/bins`**, stored by `store_weights`
   with its `depends_on`; a writer that changes what a weight depends on drops it
   ([#normalizations](docs/internals.md#normalizations)).
+- **Results and labels:** a column a tool or a user adds to `/genomes` is a
+  result unless `annotate --label` makes it a label; a writer that changes a
+  genome's contigs empties its results, and every writer of `/genomes` stores
+  the fingerprint of each genome's contigs (`with_fingerprints`, or
+  `refresh_genomes` for one that edits the table where it is) and marks again
+  the labels it carries (`io/columns.py`,
+  [#results-and-labels](docs/internals.md#results-and-labels)).
 - **An edit in place** takes the map's lock before its first read and writes a
   staged copy that replaces the map only once validated (`io/staging`); never
   `h5py.File(map, "r+")`. A writer of a new output goes through

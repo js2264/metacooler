@@ -15,11 +15,16 @@ What it guarantees:
   column added here holds what the same table would have given ``create``,
   and a ``--filter`` written against it means the same thing either way.
 - **Only metadata moves.**  Rows are matched by name onto the stored order and
-  never added, removed or reordered; derived columns (``name``, ``length``,
-  ``genome_id``, ``n_contigs``, ``n_bins``, ``qc_*``) are never written; bins,
-  pixels and indexes are not read.  The edit is O(n_contigs); writing it costs
-  a copy of the file (the output, or in place the staged copy that replaces
-  the map).
+  never added, removed or reordered; metacooler's own columns (``name``,
+  ``length``, ``genome_id``, ``n_contigs``, ``n_bins``, ``qc_*``) are never
+  written; bins, pixels and indexes are not read.  The edit is O(n_contigs);
+  writing it costs a copy of the file (the output, or in place the staged copy
+  that replaces the map).
+- **Results and labels.**  A ``/genomes`` column is a *result*, computed
+  from the genome's contigs, unless *labels* names it: a *label*, which names
+  the genome and survives a change of its contigs (see
+  :mod:`metacooler.io.columns`).  A column keeps what it is when its values
+  are replaced.
 - **Nothing half-written.**  Every table is checked -- names, column clashes,
   ASCII in ``/contigs`` -- before anything is written; a table is rebuilt in a
   scratch group and swapped into place; the map is validated afterwards.  In
@@ -56,6 +61,13 @@ from metacooler.io._utils import (
     write_metadata,
 )
 from metacooler.io.colspec import CONTIG_METADATA_FORMAT_DEFAULT, GENOMES_FORMAT_DEFAULT
+from metacooler.io.columns import (
+    is_label,
+    is_own_genome_column,
+    mark_aggregates,
+    mark_labels,
+    refresh_genomes,
+)
 from metacooler.io.staging import (
     check_unchanged,
     copy_fresh,
@@ -66,17 +78,20 @@ from metacooler.io.staging import (
 from metacooler.io.weights import drop_stale_weights
 from metacooler.qc import is_qc_column
 from metacooler.schema import (
+    AGGREGATE_ATTR,
     MetaCoolerFormatError,
+    check_aggregates,
     format_ascii_violations,
     is_mmetacooler,
     list_metacoolers,
     non_ascii_values,
+    ordered_columns,
     validate,
 )
 from metacooler.uri import parse_uri
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from metacooler.api import MetaCooler
 
@@ -105,6 +120,14 @@ class _TableEdit:
         added: Columns that did not exist, in table order.
         replaced: Existing columns whose values change.
         unchanged: Existing columns given the values they already hold.
+        labelled: Existing columns, as stored, that the run makes labels
+            without changing their values (see :mod:`metacooler.io.columns`).
+        labels: The columns the run makes labels, as stored: those it writes
+            and those of *labelled*.
+        aggregates: The aggregates the run declares, by ``/contigs`` column
+            (see docs/format.md#aggregates); none removes the column's.
+        aggregated: Existing columns whose aggregates the run changes without
+            changing their values.
         dropped: Columns removed.
         matched: How many rows of the user table matched a row of the map.
     """
@@ -114,13 +137,23 @@ class _TableEdit:
     added: list[str] = dataclasses.field(default_factory=list)
     replaced: list[str] = dataclasses.field(default_factory=list)
     unchanged: list[str] = dataclasses.field(default_factory=list)
+    labelled: list[str] = dataclasses.field(default_factory=list)
+    labels: list[str] = dataclasses.field(default_factory=list)
+    aggregates: dict[str, list[str]] = dataclasses.field(default_factory=dict)
+    aggregated: list[str] = dataclasses.field(default_factory=list)
     dropped: list[str] = dataclasses.field(default_factory=list)
     matched: int = 0
 
     @property
     def changed(self) -> bool:
         """Whether the table is rewritten at all."""
-        return bool(self.added or self.replaced or self.dropped)
+        return bool(
+            self.added
+            or self.replaced
+            or self.labelled
+            or self.aggregated
+            or self.dropped
+        )
 
 
 @dataclasses.dataclass
@@ -166,6 +199,8 @@ def annotate(
     metadata: dict | None = None,
     force: bool = False,
     keep_partial: bool = True,
+    labels: Sequence[str] | None = None,
+    aggregates: Mapping[str, Sequence[str]] | None = None,
 ) -> None:
     """Add, replace or drop metadata columns of ``/genomes`` and ``/contigs``.
 
@@ -213,12 +248,31 @@ def annotate(
             the run (``KeyboardInterrupt`` included), and logs that at INFO.
             The output path itself is never written by a failed run.  With
             *inplace*, a failure always removes the staged copy.
+        labels: ``/genomes`` columns to make *labels*: what a user calls the
+            genomes (a sample, a colour, a note), which no change of a
+            genome's contigs makes wrong, so that ``reassign`` keeps them
+            where it empties the *results* of a genome whose contigs it
+            changes (see :mod:`metacooler.io.columns`). Each is a column the
+            genomes table gives or the map holds (``genomes.<name>`` or
+            ``<name>``). Every other column added is a result; a column keeps
+            what it is when its values are replaced, and stays a label until
+            it is dropped.
+        aggregates: How to aggregate ``/contigs`` columns per genome and per
+            cluster, on read (see docs/format.md#aggregates), by column
+            (``<name>`` or ``contigs.<name>``, one the contigs table gives or
+            the map holds, of numbers): ``["mean"]`` (weighted by length) or
+            ``["sum"]``, with ``"share"`` for the share of the map's total
+            too; an empty list removes the column's. A column keeps its
+            aggregates when its values are replaced.
 
     Raises:
         ValueError: On inconsistent arguments, a table that matches nothing (or,
             under ``unmatched="error"``, a row that does), a column the tables
-            would change without *replace*, a derived column in *drop*, or a
-            contig table contradicting the genome assignment.
+            would change without *replace*, one of metacooler's own columns
+            in *drop*, a contig table contradicting the genome assignment, a
+            label that is no column of ``/genomes``, or an aggregate of what
+            is no column of numbers of ``/contigs``, or not what
+            :func:`metacooler.schema.check_aggregates` takes.
         MetaCoolerFormatError: If a ``/contigs`` column would hold non-ASCII
             text (cooler could no longer open the map).
         FileNotFoundError: If the map or a table does not exist.
@@ -243,9 +297,18 @@ def annotate(
         )
     wanted = _qualified_names(columns, "columns")
     dropping = _qualified_names(drop, "drop")
-    if genomes_table is None and contigs_table is None and not dropping:
+    labelling = _label_names(labels)
+    aggregating = _aggregate_names(aggregates)
+    if (
+        genomes_table is None
+        and contigs_table is None
+        and not dropping
+        and not labelling
+        and not aggregating
+    ):
         raise ValueError(
-            "Nothing to do: give a genomes table, a contigs table, or columns to drop."
+            "Nothing to do: give a genomes table, a contigs table, columns to "
+            "drop, labels, or aggregates."
         )
     _check_drops(dropping, wanted)
     for table, given in (("genomes", genomes_table), ("contigs", contigs_table)):
@@ -308,6 +371,8 @@ def annotate(
                     missing=missing,
                     unmatched=unmatched,
                     unmatched_rows=unmatched_rows,
+                    labels=labelling,
+                    aggregates=aggregating,
                 )
             )
         _check_plans(edits, genomes_table, contigs_table, dropping, unmatched_rows)
@@ -318,6 +383,12 @@ def annotate(
             "replace": replace,
             "missing": missing,
         }
+        if labelling:
+            history["labels"] = list(labelling)
+        if aggregating:
+            history["aggregates"] = {
+                f"contigs.{column}": kinds for column, kinds in aggregating.items()
+            }
         if inplace:
             _write_in_place(file_path, edits, metadata, history, planned)
             return
@@ -345,6 +416,64 @@ def annotate(
     logger.info("Annotated map written to %s", target)
 
 
+def _label_names(labels: Sequence[str] | None) -> list[str]:
+    """The columns *labels* names, as ``/genomes`` stores them: a
+    ``genomes.<name>`` is ``<name>``, without repeats, in the order given.
+
+    Raises:
+        ValueError: If one names a ``/contigs`` column, which is never a
+            label, or one of metacooler's own columns.
+    """
+    if labels is None:
+        return []
+    if isinstance(labels, str):
+        labels = [labels]
+    names = []
+    for label in labels:
+        table, dot, column = str(label).partition(".")
+        if dot and table == "contigs":
+            raise ValueError(
+                f"{label!r} is a /contigs column: only a /genomes column is a "
+                "label (a contig's values hold of it whatever genome it is in)."
+            )
+        names.append(column if dot and table == "genomes" else str(label))
+    own = [name for name in names if is_own_genome_column(name)]
+    if own:
+        raise ValueError(
+            f"{', '.join(map(repr, own))}: metacooler keeps these columns of "
+            "/genomes itself; they are neither results nor labels."
+        )
+    return list(dict.fromkeys(names))
+
+
+def _aggregate_names(
+    aggregates: Mapping[str, Sequence[str]] | None,
+) -> dict[str, list[str]]:
+    """The aggregates *aggregates* declares, by ``/contigs`` column as
+    stored: a ``contigs.<name>`` is ``<name>``; each checked, but for none,
+    which removes the column's.
+
+    Raises:
+        ValueError: If one names a ``/genomes`` column, whose values are of
+            genomes already, or is not what
+            :func:`metacooler.schema.check_aggregates` takes.
+    """
+    out: dict[str, list[str]] = {}
+    for name, kinds in (aggregates or {}).items():
+        table, dot, column = str(name).partition(".")
+        if dot and table == "genomes":
+            raise ValueError(
+                f"{name!r} is a /genomes column: metacooler aggregates the "
+                "columns of /contigs, per genome."
+            )
+        column = column if dot and table == "contigs" else str(name)
+        if isinstance(kinds, str):
+            kinds = [kinds]
+        out[column] = list(kinds)
+    declared = check_aggregates({c: k for c, k in out.items() if k})
+    return {column: declared.get(column, []) for column in out}
+
+
 def _qualified_names(names: Sequence[str] | None, what: str) -> dict[str, list[str]]:
     """Split ``table.column`` names by table, refusing an unknown table."""
     out: dict[str, list[str]] = {}
@@ -360,7 +489,8 @@ def _qualified_names(names: Sequence[str] | None, what: str) -> dict[str, list[s
 
 
 def _check_drops(dropping: dict[str, list[str]], wanted: dict[str, list[str]]) -> None:
-    """Refuse to drop a derived column, or one also asked for in *columns*."""
+    """Refuse to drop one of metacooler's own columns, or one also asked for
+    in *columns*."""
     from metacooler.io.create import (
         _CONTIGS_RESERVED_COLUMNS,
         _GENOMES_RESERVED_COLUMNS,
@@ -371,9 +501,9 @@ def _check_drops(dropping: dict[str, list[str]], wanted: dict[str, list[str]]) -
         "contigs": _CONTIGS_RESERVED_COLUMNS,
     }
     for table, names in dropping.items():
-        derived = [n for n in names if n in protected[table] or is_qc_column(table, n)]
-        if derived:
-            keys = [n for n in derived if n in ("contig", "genome")]
+        own = [n for n in names if n in protected[table] or is_qc_column(table, n)]
+        if own:
+            keys = [n for n in own if n in ("contig", "genome")]
             hint = (
                 f" A column called {', '.join(map(repr, keys))} that a map "
                 "written before these names were reserved stores is dropped by "
@@ -383,7 +513,7 @@ def _check_drops(dropping: dict[str, list[str]], wanted: dict[str, list[str]]) -
                 else ""
             )
             raise ValueError(
-                f"Cannot drop {', '.join(f'{table}.{n}' for n in derived)}: "
+                f"Cannot drop {', '.join(f'{table}.{n}' for n in own)}: "
                 "metacooler derives these columns. The genome assignment "
                 "changes with 'metacooler reassign', and the qc_* columns with "
                 f"'metacooler qc --store'.{hint}"
@@ -510,6 +640,8 @@ def _plan_map(
     missing: Missing,
     unmatched: Unmatched,
     unmatched_rows: list[str],
+    labels: Sequence[str] = (),
+    aggregates: Mapping[str, list[str]] | None = None,
 ) -> _MapEdit:
     """Work out, without writing, what annotating does to one map."""
     from metacooler.io.collect import _resolve_contig_metadata
@@ -599,7 +731,98 @@ def _plan_map(
                 table_edit.dropped.append(name)
             else:
                 edit.absent_drops.append(f"{table}.{column}")
+    _plan_labels(mc, edit, labels)
+    _plan_aggregates(mc, edit, aggregates or {})
     return edit
+
+
+def _plan_aggregates(
+    mc: MetaCooler, edit: _MapEdit, aggregates: Mapping[str, list[str]]
+) -> None:
+    """Which aggregates of ``/contigs`` columns of the map *mc* the run
+    declares (see :func:`annotate`), checked against its columns once edited,
+    and with the aggregates it keeps.
+
+    Raises:
+        ValueError: If an aggregate is of no column of numbers of ``/contigs``
+            once edited, or the map's would then clash (naming the map, for a
+            collection's entry).
+    """
+    if not aggregates:
+        return
+    table_edit = edit.tables.setdefault("contigs", _TableEdit(table="contigs"))
+    held = mc.aggregates
+    with mc.open() as grp:
+        stored = grp["contigs"]
+        kinds_of = {name: stored[name].dtype.kind for name in stored}
+    for column in table_edit.added + table_edit.replaced:
+        kinds_of[column] = np.asarray(table_edit.values[column]).dtype.kind
+    where = f"{mc.uri}: " if edit.group.strip("/") else ""
+    after = {
+        **{c: k for c, k in held.items() if c not in table_edit.dropped},
+    }
+    for column, kinds in aggregates.items():
+        kind = None if column in table_edit.dropped else kinds_of.get(column)
+        if kind is None:
+            raise ValueError(
+                f"{where}cannot aggregate {column!r}: no such column of /contigs, "
+                "nor of the contigs table."
+            )
+        if kinds and kind not in "biuf":
+            raise ValueError(
+                f"{where}cannot aggregate {column!r}: it does not hold numbers."
+            )
+        if kinds:
+            after[column] = kinds
+        else:
+            after.pop(column, None)
+        if held.get(column, []) != kinds:
+            table_edit.aggregates[column] = kinds
+            if column not in table_edit.values:
+                table_edit.aggregated.append(column)
+    try:
+        check_aggregates(after)
+    except ValueError as exc:
+        raise ValueError(f"{where}{exc}") from exc
+
+
+def _plan_labels(mc: MetaCooler, edit: _MapEdit, labels: Sequence[str]) -> None:
+    """Which ``/genomes`` columns of the map *mc* the run makes labels: those
+    of *labels*, checked against its columns once edited (see
+    :func:`annotate`).
+
+    Raises:
+        ValueError: If a label is no column of ``/genomes`` once edited
+            (naming the map, for a collection's entry).
+    """
+    if not labels:
+        return
+    genomes = mc.genomes
+    table_edit = edit.tables.setdefault("genomes", _TableEdit(table="genomes"))
+    stored_as = _stored_names(genomes, "genomes")
+    written = {*table_edit.added, *table_edit.replaced}
+    after = {
+        *(c for c in genomes.columns if c not in table_edit.dropped),
+        *table_edit.added,
+    }
+    held = set(mc.labels)
+    absent = []
+    for label in labels:
+        name = stored_as.get(label, label)
+        if name not in after or is_own_genome_column(name):
+            absent.append(label)
+            continue
+        table_edit.labels.append(name)
+        if name not in written and name not in held:
+            table_edit.labelled.append(name)
+    if absent:
+        columns = [c for c in genomes.columns if not is_own_genome_column(c)]
+        where = f"{mc.uri}: " if edit.group.strip("/") else ""
+        raise ValueError(
+            f"{where}cannot make {', '.join(map(repr, absent))} a label: no such "
+            "column of /genomes, nor of the genomes table. Its columns: "
+            f"{', '.join(map(repr, columns)) or 'none'}."
+        )
 
 
 def _report_genomes(
@@ -891,15 +1114,27 @@ def _write_map(
             grp.move(f"{_SCRATCH}/{table_edit.table}", table_edit.table)
         if _SCRATCH in grp:
             del grp[_SCRATCH]
+        genome_edit = edit.tables.get("genomes")
+        if genome_edit is not None and genome_edit.changed:
+            # The values given describe the contigs each genome holds now: a
+            # row written for others has its other results emptied, so that
+            # the fingerprint written next to them does not make them look
+            # true.
+            refresh_genomes(grp, fresh=genome_edit.values)
         contig_edit = edit.tables.get("contigs")
-        if contig_edit is not None and contig_edit.changed:
+        changed_contigs = (
+            []
+            if contig_edit is None
+            else [*contig_edit.added, *contig_edit.replaced, *contig_edit.dropped]
+        )
+        if changed_contigs:
             # A normalization that read one of these columns (a coverage, a
-            # site count) no longer describes the table.
-            changed = [*contig_edit.added, *contig_edit.replaced, *contig_edit.dropped]
+            # site count) no longer describes the table, nor what was found
+            # from it.
             drop_stale_weights(
                 grp["bins"],
-                contig_columns=changed,
-                why=f"the /contigs column(s) {', '.join(changed)}",
+                contig_columns=changed_contigs,
+                why=f"the /contigs column(s) {', '.join(changed_contigs)}",
             )
         _record(grp, edit, metadata, history)
     _log_edit(edit)
@@ -908,25 +1143,34 @@ def _write_map(
 def _build_table(grp: h5py.Group, edit: _TableEdit) -> None:
     """Build one table with its edit applied, in the scratch group.
 
-    Untouched columns are copied as they are -- dtype, chunking and filters
-    included -- and the column order is kept, a replaced column staying where
-    it was and added ones going last.  The table is never visible half-built:
-    the caller swaps it into place only once every changed table is built.
+    Untouched columns are copied as they are -- dtype, chunking, filters and
+    attributes included.  The columns are listed as a map lists them
+    (:func:`~metacooler.schema.ordered_columns`): metacooler's first, then the
+    others in their order, a replaced column staying where it was and added
+    ones going last.  A replaced label stays a label, and the columns the run
+    makes labels become ones.  The table is never visible half-built: the
+    caller swaps it into place only once every changed table is built.
     """
     old = grp[edit.table]
     scratch = grp.require_group(_SCRATCH)
     new = scratch.create_group(edit.table, track_order=True)
     for key, value in old.attrs.items():
         new.attrs[key] = value
-    for column in old:
-        if column in edit.dropped:
-            continue
-        if column in edit.values:
-            write_column(new, column, edit.values[column])
-        else:
+    kept = [column for column in old if column not in edit.dropped]
+    added = [column for column in edit.added if column not in kept]
+    for column in ordered_columns(edit.table, [*kept, *added]):
+        if column not in edit.values:
             old.copy(column, new, name=column)
-    for column in edit.added:
+            continue
         write_column(new, column, edit.values[column])
+        if column in old and edit.table == "genomes" and is_label(old[column]):
+            mark_labels(new, [column])
+        if column in old and AGGREGATE_ATTR in old[column].attrs:
+            # A column's aggregates say what it is, which new values keep.
+            new[column].attrs[AGGREGATE_ATTR] = old[column].attrs[AGGREGATE_ATTR]
+    if edit.table == "genomes":
+        mark_labels(new, edit.labels)
+    mark_aggregates(new, edit.aggregates)
 
 
 def _record(
@@ -948,6 +1192,20 @@ def _record(
             for table_edit in edit.tables.values()
             for column in getattr(table_edit, kind)
         ]
+    labelled = [
+        f"{table_edit.table}.{column}"
+        for table_edit in edit.tables.values()
+        for column in table_edit.labels
+    ]
+    if labelled:
+        entry["labels"] = labelled
+    aggregated = {
+        f"{table_edit.table}.{column}": kinds
+        for table_edit in edit.tables.values()
+        for column, kinds in table_edit.aggregates.items()
+    }
+    if aggregated:
+        entry["aggregates"] = aggregated
     append_history(current, "annotate", [entry])
     write_metadata(grp, current)
 
@@ -955,7 +1213,7 @@ def _record(
 def _log_edit(edit: _MapEdit) -> None:
     """Say what was written to one map."""
     parts = []
-    for kind in ("added", "replaced", "dropped"):
+    for kind in ("added", "replaced", "labelled", "aggregated", "dropped"):
         names = [
             f"{t.table}.{c}" for t in edit.tables.values() for c in getattr(t, kind)
         ]

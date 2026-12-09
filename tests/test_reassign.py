@@ -28,6 +28,7 @@ from numpy.testing import assert_array_equal
 
 from metacooler.api import MetaCooler
 from metacooler.cli.main import cli
+from metacooler.io.annotate import annotate
 from metacooler.io.reassign import CUSTOM_ORDERING, reassign
 from metacooler.qc import QC_CONTIG_COLUMNS
 from metacooler.schema import Layout, validate
@@ -670,17 +671,56 @@ def test_contig_metadata_survives_a_reassignment(
     assert int(contigs.at["contig_C", "coverage"]) == 31
 
 
-def test_genome_metadata_is_carried_over_for_surviving_genomes(
+def _empty(value: object) -> bool:
+    """Whether a value read back is empty: a column whose every value was
+    emptied is read as numbers, ``NaN``; a text column holds ``""``."""
+    return bool(pd.isna(value)) or value == ""
+
+
+def test_the_results_of_a_genome_whose_contigs_change_are_emptied(
+    tmp_path: Path, annotated_metacooler: Path, caplog: pytest.LogCaptureFixture
+):
+    """phylum and quality were found of MAG_1's and MAG_2's contigs: once
+    contig_A moves from one to the other, they describe neither."""
+    out = tmp_path / "out.metacool"
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        reassign(
+            annotated_metacooler, _table(tmp_path / "t.tsv", {"contig_A": "MAG_2"}), out
+        )
+
+    genomes = MetaCooler(out).genomes.set_index("name")
+    assert _empty(genomes.at["MAG_1", "phylum"])
+    assert _empty(genomes.at["MAG_2", "quality"])
+    assert "Emptied the result(s) quality, phylum of 2 genome(s)" in caplog.text
+
+
+def test_a_label_survives_a_change_of_contigs(
     tmp_path: Path, annotated_metacooler: Path
 ):
+    annotate(annotated_metacooler, labels=["phylum"], inplace=True)
     out = tmp_path / "out.metacool"
     reassign(
         annotated_metacooler, _table(tmp_path / "t.tsv", {"contig_A": "MAG_2"}), out
     )
 
+    mc = MetaCooler(out)
+    genomes = mc.genomes.set_index("name")
+    assert genomes.at["MAG_1", "phylum"] == "Bacteroidetes"
+    assert _empty(genomes.at["MAG_2", "quality"])
+    assert mc.labels == ["phylum"]
+
+
+def test_the_results_of_a_genome_that_keeps_its_contigs_are_kept(
+    tmp_path: Path, annotated_metacooler: Path
+):
+    """A table that moves nothing changes no genome's contigs."""
+    out = tmp_path / "out.metacool"
+    reassign(
+        annotated_metacooler, _table(tmp_path / "t.tsv", {"contig_A": "MAG_1"}), out
+    )
+
     genomes = MetaCooler(out).genomes.set_index("name")
     assert genomes.at["MAG_1", "phylum"] == "Bacteroidetes"
-    assert genomes.at["MAG_2", "quality"] == "medium_quality"
 
 
 def test_a_genomes_table_replaces_the_carried_metadata(

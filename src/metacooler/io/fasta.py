@@ -63,6 +63,7 @@ from metacooler.io._utils import (
     clusters_filter_frame,
     contigs_filter_frame,
     genomes_filter_frame,
+    with_filtered_stats,
 )
 from metacooler.io.staging import _umask
 from metacooler.qc import UNBINNED_GENOME, unbinned_genome_id
@@ -376,7 +377,12 @@ def _genome_groups(
     )
     table = mc.genomes
     genome_names = table["name"].to_numpy(dtype=object)
-    by_genome = genomes_filter_frame(table)
+    by_genome = with_filtered_stats(
+        genomes_filter_frame(table),
+        lambda: mc.genome_stats().drop(columns="genome"),
+        parsed,
+        "genomes",
+    )
     by_contig = contigs_filter_frame(contigs, table["name"])
     keep_genome = filter_mask(by_genome, parsed, table="genomes")
     if genomes:
@@ -459,7 +465,12 @@ def _round_groups(
     every = mc.clusters
     table = every[every["round"].to_numpy(dtype=object) == round]
     cluster_names = table["name"].to_numpy(dtype=object)
-    by_cluster = clusters_filter_frame(table)
+    by_cluster = with_filtered_stats(
+        clusters_filter_frame(table),
+        lambda: mc.cluster_stats(round).drop(columns=["round", "cluster"]),
+        parsed,
+        "clusters",
+    )
     by_contig = contigs_filter_frame(contigs, mc.genomes["name"])
     keep_cluster = filter_mask(by_cluster, parsed, table="clusters")
     if clusters:

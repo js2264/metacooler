@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Iterator
 from pathlib import Path
@@ -19,10 +20,19 @@ from metacooler.io._utils import (
     resolve_contig_selection,
 )
 from metacooler.io.weights import read_weights
-from metacooler.schema import CLUSTER_DUMP_KEYS, DENSE_MATRIX_BIN_LIMIT
+from metacooler.schema import (
+    CLUSTER_DUMP_KEYS,
+    DENSE_MATRIX_BIN_LIMIT,
+    LINK_END_CONTIGS,
+    LINK_END_GENOMES,
+    LINK_TABLE_COLUMNS,
+    link_end_round,
+)
 
 if TYPE_CHECKING:
     from typing import Literal
+
+logger = logging.getLogger("metacooler")
 
 
 def _pixel_weights(chunk: pd.DataFrame, weights: np.ndarray) -> np.ndarray:
@@ -98,6 +108,176 @@ def _selected_pixels(
     yield from mc._iter_pixel_rows(rows, keep if selective else None)
 
 
+def _selected_units(mc: MetaCooler, end: str, contig_ids: set[int]) -> set[str]:
+    """The names of the units of an end of a link set that hold one of
+    *contig_ids*: their genomes, those contigs, or the clusters of the round
+    that hold one."""
+    ids = np.array(sorted(contig_ids), dtype=np.int64)
+    if end == LINK_END_GENOMES:
+        genome_ids = np.unique(mc.contigs["genome_id"].to_numpy(np.int64)[ids])
+        return set(mc.genomes["name"].to_numpy(dtype=object)[genome_ids])
+    if end == LINK_END_CONTIGS:
+        return set(mc._contig_names(ids))
+    cluster_ids, _ = mc._memberships_of(ids)
+    table = mc._cluster_table
+    in_round = table["round"].to_numpy(dtype=object)[cluster_ids] == link_end_round(end)
+    return set(table["name"].to_numpy(dtype=object)[cluster_ids[in_round]])
+
+
+def _links_view(mc: MetaCooler, contig_ids: set[int] | None) -> pd.DataFrame:
+    """Every link of every link set of the map, after the name of its set:
+    for a selection of contigs, those with an end that holds one."""
+    frames = []
+    for name, entry in mc.link_sets.items():
+        df = mc.links(name)
+        if contig_ids is not None:
+            keep = np.zeros(len(df), dtype=bool)
+            for column, end in zip(LINK_TABLE_COLUMNS, entry["ends"], strict=True):
+                units = _selected_units(mc, end, contig_ids)
+                keep |= df[column].isin(units).to_numpy(dtype=bool)
+            df = df[keep]
+        df.insert(0, "set", name)
+        frames.append(df)
+    if not frames:
+        return pd.DataFrame(columns=["set", *LINK_TABLE_COLUMNS])
+    if len(frames) > 1:
+        # A column one set lacks is missing in the rows of the others: its
+        # integers and booleans stay integers and booleans.
+        frames = [_nullable(df) for df in frames]
+    return pd.concat(frames, ignore_index=True)
+
+
+def _scaffolds_view(
+    mc: MetaCooler, table: str, contig_ids: set[int] | None
+) -> pd.DataFrame:
+    """The scaffolds of the map, one row per scaffold (*table* ``scaffolds``)
+    or per piece (``pieces``): for a selection of contigs, the scaffolds that
+    hold one, or the pieces of one. Empty, with its header, without
+    scaffolds."""
+    from metacooler.io.scaffolds import PIECE_COLUMNS, SCAFFOLD_DUMP_COLUMNS
+
+    scaffolds = mc.scaffolds
+    if scaffolds is None:
+        columns = SCAFFOLD_DUMP_COLUMNS if table == "scaffolds" else PIECE_COLUMNS
+        return pd.DataFrame(columns=list(columns))
+    pieces = scaffolds.pieces
+    sequences = scaffolds.sequences.rename(columns={"name": "scaffold"})
+    if contig_ids is not None:
+        selected = mc._contig_names(np.array(sorted(contig_ids), dtype=np.int64))
+        held = pieces["contig"].isin(set(selected)).to_numpy(dtype=bool)
+        if table == "pieces":
+            return pieces[held].reset_index(drop=True)
+        kept = sequences["scaffold"].isin(set(pieces["scaffold"][held]))
+        return sequences[kept.to_numpy(dtype=bool)].reset_index(drop=True)
+    return pieces if table == "pieces" else sequences
+
+
+def _markers_view(mc: MetaCooler, contig_ids: set[int] | None) -> pd.DataFrame:
+    """The marker genes found on the map's contigs, one row per marker found
+    on a contig (:attr:`metacooler.Markers.hits`): for a selection of
+    contigs, those found on one. Empty, with its header, without markers."""
+    from metacooler.io.markers import HIT_COLUMNS
+
+    markers = mc.markers
+    if markers is None:
+        return pd.DataFrame(columns=list(HIT_COLUMNS))
+    hits = markers.hits
+    if contig_ids is not None:
+        selected = mc._contig_names(np.array(sorted(contig_ids), dtype=np.int64))
+        held = hits["contig"].isin(set(selected)).to_numpy(dtype=bool)
+        hits = hits[held].reset_index(drop=True)
+    return hits
+
+
+def _taxonomy_view(mc: MetaCooler, contig_ids: set[int] | None) -> pd.DataFrame:
+    """The lineages of the map's genomes, one row per genome classified
+    (:attr:`metacooler.MetaCooler.taxonomy`): for a selection of contigs,
+    those of the genomes that hold one. Empty, with its header, without
+    lineages."""
+    from metacooler.io.taxonomy import TAXONOMY_COLUMNS
+
+    lineages = mc.taxonomy
+    if lineages is None:
+        return pd.DataFrame(columns=list(TAXONOMY_COLUMNS))
+    if contig_ids is not None:
+        held = mc.contigs.loc[sorted(contig_ids), "genome_id"].to_numpy(np.int64)
+        names = set(mc.genomes["name"].to_numpy(dtype=object)[held].tolist())
+        lineages = lineages[lineages["genome"].isin(names)].reset_index(drop=True)
+    return lineages
+
+
+def _with_stats(view: pd.DataFrame, stats: pd.DataFrame, what: str) -> pd.DataFrame:
+    """*view*, its rows' statistics appended (:meth:`MetaCooler.genome_stats`,
+    :meth:`MetaCooler.cluster_stats`, indexed as *view*'s table): but those
+    of the name of a column *view* holds, which is shown as stored, and
+    said."""
+    clash = [column for column in stats.columns if column in view.columns]
+    if clash:
+        logger.info(
+            "%s stores column(s) named as the statistics dump computes (%s): "
+            "the stored ones are shown.",
+            what,
+            ", ".join(clash),
+        )
+    return view.join(stats.drop(columns=clash))
+
+
+def _cluster_stats(mc: MetaCooler) -> pd.DataFrame:
+    """The statistics of every cluster (:meth:`MetaCooler.cluster_stats`),
+    indexed by cluster id, as :attr:`MetaCooler.clusters`, without the
+    ``round`` and ``cluster`` keys."""
+    return mc.cluster_stats().drop(columns=["round", "cluster"])
+
+
+def computed_columns(mc: MetaCooler) -> dict[str, list[str]]:
+    """The columns that ``dump`` computes for the tables of a map each time it
+    reads it, which the map does not store, by the path of the table they
+    end: ``tree`` lists them.
+
+    ``genomes``, the statistics of :meth:`MetaCooler.genome_stats` (those of
+    the markers when the map shows markers); ``clusters/table``, the genome
+    whose contigs each cluster holds and the same statistics, when the map
+    shows clustering rounds; ``scaffolds/sequences``, the length and the
+    pieces of each scaffold, when it shows scaffolds. A statistic named as a
+    stored column is left out, as ``dump`` shows the stored one.
+
+    Args:
+        mc: The map.
+
+    Returns:
+        The names, in the order ``dump`` writes them, by table; a table that
+        computes none is left out.
+    """
+    from metacooler.schema import CLUSTER_GENOME_COLUMN
+
+    stats = mc._stat_names()
+    stored = set(genomes_view(mc.genomes).columns)
+    out = {"genomes": [column for column in stats if column not in stored]}
+    if mc.cluster_rounds:
+        stored = set(mc.clusters.columns) - {CLUSTER_GENOME_COLUMN}
+        out["clusters/table"] = [
+            CLUSTER_GENOME_COLUMN,
+            *(column for column in stats if column not in stored),
+        ]
+    if mc.scaffolds is not None:
+        out["scaffolds/sequences"] = ["length", "n_pieces"]
+    return {table: columns for table, columns in out.items() if columns}
+
+
+def _nullable(df: pd.DataFrame) -> pd.DataFrame:
+    """*df*, its integer and boolean columns as pandas' nullable types, which
+    hold a missing value as one (NumPy's make it a float, or an object)."""
+    out = df.copy()
+    for column in out.columns:
+        dtype = out[column].dtype
+        if dtype.kind in "iu":
+            nullable = f"{'UInt' if dtype.kind == 'u' else 'Int'}{dtype.itemsize * 8}"
+            out[column] = out[column].astype(nullable)
+        elif dtype.kind == "b":
+            out[column] = out[column].astype("boolean")
+    return out
+
+
 def dump_table(
     uri: str | Path,
     table: Literal[
@@ -109,6 +289,11 @@ def dump_table(
         "indexes",
         "clusters",
         "members",
+        "links",
+        "scaffolds",
+        "pieces",
+        "markers",
+        "taxonomy",
         "all",
     ],
     genomes: list[str] | None = None,
@@ -130,6 +315,32 @@ def dump_table(
     Args:
         uri: Path to the metacool file.
         table: Which table to dump. Use ``"all"`` to dump all tables.
+            ``"links"`` dumps every link of every link set (``/links``), after
+            the name of its set (``set``): ``source`` and ``target``, the
+            units it joins, then the set's own columns; a genome, contig or
+            filter selection keeps the links with an end that holds a
+            selected contig (its genome, the contig, or a cluster).
+            ``"scaffolds"`` dumps the scaffolds of the genomes
+            (``/scaffolds``), one row per scaffold: ``scaffold``, ``genome``,
+            ``length``, ``n_pieces`` and ``circular``; ``"pieces"`` one row
+            per piece of a contig, scaffold by scaffold, in order along each
+            (see :attr:`metacooler.Scaffolds.pieces`). A selection keeps the
+            scaffolds that hold a selected contig, and the pieces of one.
+            ``"markers"`` dumps the marker genes found on the contigs
+            (``/markers``), one row per marker found on a contig: ``contig``,
+            ``set``, ``marker`` and ``count`` (see
+            :attr:`metacooler.Markers.hits`); a selection keeps those of a
+            selected contig. ``"taxonomy"`` dumps the lineages of the genomes
+            (``/taxonomy``), one row per genome classified: ``genome``, the
+            taxon at each rank, then the ``tool``, ``version`` and
+            ``database`` that found it (see
+            :attr:`metacooler.MetaCooler.taxonomy`); a selection keeps those
+            of the genomes that hold a selected contig. ``"genomes"`` and
+            ``"clusters"`` end with the
+            statistics computed of each genome or cluster
+            (:meth:`metacooler.MetaCooler.genome_stats`,
+            :meth:`~metacooler.MetaCooler.cluster_stats`), but one named as a
+            stored column, which is shown as stored.
         genomes: Multiple genome filter.
         contigs: Multiple contig filter.
         filters: ``--filter`` expressions (see :mod:`metacooler.filters`), e.g.
@@ -183,6 +394,14 @@ def dump_table(
         tables = ("genomes", "contigs", "bins", "pixels", "indexes")
         if mc.cluster_rounds:
             tables += ("clusters", "members")
+        if mc.link_sets:
+            tables += ("links",)
+        if mc.scaffolds is not None:
+            tables += ("scaffolds", "pieces")
+        if mc.markers is not None:
+            tables += ("markers",)
+        if mc.taxonomy is not None:
+            tables += ("taxonomy",)
         # Guard every destination up front so a clash on the last table does
         # not leave the first four already overwritten.
         for tbl in tables:
@@ -238,7 +457,11 @@ def dump_table(
         if selected_contig_ids is not None:
             df = df.loc[df.index.isin(selected_contig_ids)]
     elif table == "genomes":
-        df = genomes_view(mc.genomes)
+        df = _with_stats(
+            genomes_view(mc.genomes),
+            mc.genome_stats().drop(columns="genome"),
+            f"/genomes of {uri}",
+        )
         if selected_contig_ids is not None:
             sel_genome_ids = set(mc.contigs.loc[list(selected_contig_ids), "genome_id"])
             df = df.loc[df.index.isin(sel_genome_ids)]
@@ -249,6 +472,8 @@ def dump_table(
         if selected_contig_ids is None:
             df = mc.cluster_members() if table == "members" else mc.clusters
             df = df.rename(columns=CLUSTER_DUMP_KEYS)
+            if table == "clusters":
+                df = _with_stats(df, _cluster_stats(mc), f"/clusters of {uri}")
         else:
             contig_ids = np.array(sorted(selected_contig_ids), dtype=np.int64)
             cluster_ids, counts = mc._memberships_of(contig_ids)
@@ -260,6 +485,15 @@ def dump_table(
             else:
                 df = mc._clusters_of(np.unique(cluster_ids))
                 df = df.rename(columns=CLUSTER_DUMP_KEYS)
+                df = _with_stats(df, _cluster_stats(mc), f"/clusters of {uri}")
+    elif table == "links":
+        df = _links_view(mc, selected_contig_ids)
+    elif table in ("scaffolds", "pieces"):
+        df = _scaffolds_view(mc, table, selected_contig_ids)
+    elif table == "markers":
+        df = _markers_view(mc, selected_contig_ids)
+    elif table == "taxonomy":
+        df = _taxonomy_view(mc, selected_contig_ids)
     elif table == "pixels":
         weights = read_weights(mc, balance) if balance is not None else None
         # Pre-compute filter parameters that are independent of chunk

@@ -349,10 +349,19 @@ def _apply_filters(
         filter_mask,
         parse_filters,
     )
-    from metacooler.io._utils import contigs_filter_frame, genomes_filter_frame
+    from metacooler.io._utils import (
+        contigs_filter_frame,
+        genomes_filter_frame,
+        with_filtered_stats,
+    )
 
     parsed = parse_filters(filters)
-    genomes_df = genomes_filter_frame(mc.genomes)
+    genomes_df = with_filtered_stats(
+        genomes_filter_frame(mc.genomes),
+        lambda: mc.genome_stats().drop(columns="genome"),
+        parsed,
+        "genomes",
+    )
     contigs_df = contigs_filter_frame(mc.contigs, mc.genomes["name"])
     kept_genomes = set(
         genomes_df.loc[filter_mask(genomes_df, parsed, table="genomes"), "name"]

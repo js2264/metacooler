@@ -153,6 +153,17 @@ def _qc(
                 tally.contig_table(contigs["name"].to_numpy()),
                 group_path=mc._group_path,
             )
+            # The QC columns describe the contigs each genome holds now; a
+            # row written for others has its results emptied, so that the
+            # fingerprint written next to them does not make them look true.
+            import h5py
+
+            from metacooler.io.columns import refresh_genomes
+            from metacooler.qc import QC_GENOME_COLUMNS
+
+            with h5py.File(staged, "r+") as f:
+                key = mc._group_path.strip("/")
+                refresh_genomes(f[key] if key else f, fresh=QC_GENOME_COLUMNS)
         logger.info(
             "Stored QC block and per-genome and per-contig columns in %s", mc.uri
         )

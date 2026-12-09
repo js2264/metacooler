@@ -26,11 +26,17 @@ from metacooler.io._utils import (
     write_metadata,
 )
 from metacooler.io.clusters import clusters_digest, copy_clusters
+from metacooler.io.columns import refresh_genomes
+from metacooler.io.links import carry_links, contact_free_sets, links_digest
+from metacooler.io.markers import carry_markers, markers_digest
+from metacooler.io.scaffolds import carry_scaffolds, scaffolds_digest
 from metacooler.io.staging import (
     MapChangedError,
     check_inputs_unchanged,
     input_states,
 )
+from metacooler.io.taxonomy import carry_taxonomy, taxonomy_digest
+from metacooler.io.weights import weight_columns
 from metacooler.qc import (
     QC_CATEGORIES,
     QC_CONTIG_COLUMNS,
@@ -648,6 +654,29 @@ def _n_pixels(uri: str) -> int:
         return len(f["pixels"]["bin1_id"])
 
 
+def _copy_table_without_qc(fsrc: h5py.Group, fdst: h5py.Group, table: str) -> None:
+    """Copy the table *table* (``genomes`` or ``contigs``) of the map *fsrc*
+    into *fdst*, in place of any there, but its QC columns
+    (:func:`~metacooler.qc.is_qc_column`).
+
+    Column by column, into a group that lists its columns in the order they
+    are copied, as metacooler's writers make it, rather than whole and then
+    trimmed: with HDF5 1.12 (h5py 3.8 and 3.9), deleting columns from a group
+    just copied whole, six columns or more left, makes the next copy of a
+    group fail ("can't insert duplicate key") and leaves the library in a
+    state that crashes a later write.
+    """
+    source = fsrc[table]
+    if table in fdst:
+        del fdst[table]
+    target = fdst.create_group(table, track_order=True)
+    for key, value in source.attrs.items():
+        target.attrs[key] = value
+    for column in source:
+        if not is_qc_column(table, column):
+            source.copy(column, target, name=column)
+
+
 def _write_empty_merge(
     first: str,
     output: str,
@@ -775,8 +804,13 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         metadata_digests = _metadata_digests(f0)
         clusters_digest_first = clusters_digest(f0)
         # The merged map sums the contacts of its inputs: no input's
-        # dendrograms are its own.
+        # dendrograms are its own, nor the link sets found from them.
         dendrograms_first = DENDROGRAMS_GROUP in f0
+        weights_first = weight_columns(f0["bins"])
+        links_first = links_digest(f0, contact_free_sets(f0, weights_first))
+        scaffolds_first = scaffolds_digest(f0, weights_first)
+        markers_first = markers_digest(f0)
+        taxonomy_first = taxonomy_digest(f0)
         # ``contig-ordering`` may be absent or explicitly null; normalise both
         # sides of the comparison so a missing attribute does not later become
         # ``f.attrs[...] = None``, which h5py rejects with a raw TypeError.
@@ -840,6 +874,39 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
                     first,
                     first,
                 )
+            weights = weight_columns(f["bins"])
+            if links_digest(f, contact_free_sets(f, weights)) != links_first:
+                logger.warning(
+                    "%s has other link sets than %s that were not found from its "
+                    "contacts (or none): the merged map keeps those of %s.",
+                    inp,
+                    first,
+                    first,
+                )
+            if scaffolds_digest(f, weights) != scaffolds_first:
+                logger.warning(
+                    "%s has other scaffolds than %s that were not found from its "
+                    "contacts (or none): the merged map keeps those of %s.",
+                    inp,
+                    first,
+                    first,
+                )
+            if markers_digest(f) != markers_first:
+                logger.warning(
+                    "%s has other marker genes than %s (or none): the merged map "
+                    "keeps those of %s.",
+                    inp,
+                    first,
+                    first,
+                )
+            if taxonomy_digest(f) != taxonomy_first:
+                logger.warning(
+                    "%s has other lineages of the genomes than %s (or none): the "
+                    "merged map keeps those of %s.",
+                    inp,
+                    first,
+                    first,
+                )
             differences = _metadata_differences(metadata_digests, _metadata_digests(f))
             if differences:
                 logger.warning(
@@ -889,20 +956,12 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         # table is the sum of every input, so counts copied from one of them
         # would understate it while looking authoritative. The summed ones, if
         # the inputs' add up, are stored below.
-        if "genomes" in fdst:
-            del fdst["genomes"]
-        fdst.copy(fsrc["genomes"], "genomes")
-        for key in [k for k in fdst["genomes"] if is_qc_column("genomes", k)]:
-            del fdst["genomes"][key]
+        _copy_table_without_qc(fsrc, fdst, "genomes")
 
         # Copy contigs (overwrites the chroms-compatible one), minus their two
         # QC columns for the same reason as the genomes' -- only those: any
         # other qc_* column there is a user's contig metadata.
-        if "contigs" in fdst:
-            del fdst["contigs"]
-        fdst.copy(fsrc["contigs"], "contigs")
-        for key in [k for k in fdst["contigs"] if is_qc_column("contigs", k)]:
-            del fdst["contigs"][key]
+        _copy_table_without_qc(fsrc, fdst, "contigs")
 
         # Soft link chroms -> contigs
         if "chroms" in fdst:
@@ -913,9 +972,21 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         if "genome_offset" in fdst["indexes"]:
             del fdst["indexes"]["genome_offset"]
         fdst["indexes"].copy(fsrc["indexes"]["genome_offset"], "genome_offset")
+        # /genomes as a reader reads it: a row written for other contigs than
+        # its genome holds (by a tool other than metacooler) has its results
+        # emptied and its fingerprint written again.
+        refresh_genomes(fdst)
 
         # The clustering rounds, as metadata: the first input's.
         copy_clusters(fsrc, fdst)
+        # Its link sets too, but those found from its contacts, or a weight.
+        carry_links(fsrc, fdst, pixels=True, weights=weight_columns(fsrc["bins"]))
+        # And its scaffolds, on the same terms.
+        carry_scaffolds(fsrc, fdst, pixels=True, weights=weight_columns(fsrc["bins"]))
+        # And its marker genes, which are of the contigs alone, and the
+        # lineages of its genomes, which are the same genomes.
+        carry_markers(fsrc, fdst)
+        carry_taxonomy(fsrc, fdst)
 
         # Strip cooler's enum dtype from bins/chrom — cooler.merge_coolers()
         # always writes bins/chrom as an HDF5 enum type, which is inconsistent

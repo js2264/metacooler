@@ -141,22 +141,25 @@ class TestAggregateSelection:
     def test_a_genome_too_long_for_a_cooler_can_be_left_out(
         self, tmp_path: Path, tiny_metacooler: Path
     ):
-        """The error names the selection, which leaves the genome out."""
+        """The error names the selection, which leaves the genome out. A
+        genome is as long as its contigs, which metacooler counts its length
+        from: MAG_1's two contigs are made 1.5 Gbp each."""
         f = tmp_path / "big.metacool"
         shutil.copy(tiny_metacooler, f)
         with h5py.File(f, "a") as h:
-            lengths = h["genomes"]["length"][:]
-            lengths[0] = 2_700_000_000
-            h["genomes"]["length"][...] = lengths
+            lengths = h["contigs"]["length"][:]
+            lengths[h["contigs"]["genome_id"][:] == 1] = 1_500_000_000
+            h["contigs"]["length"][...] = lengths
         mc = MetaCooler(f, validate=False)
         with pytest.raises(ValueError, match=r"leave them out with .*--filter"):
             _write_aggregated_cool(mc, tmp_path / "all.cool", level="genome")
-        others = np.flatnonzero(mc.contigs["genome_id"].to_numpy() != 0)
+        others = np.flatnonzero(mc.contigs["genome_id"].to_numpy() != 1)
         _write_aggregated_cool(
             mc, tmp_path / "rest.cool", level="genome", contig_ids=others
         )
         rest = cooler.Cooler(str(tmp_path / "rest.cool")).chroms()[:]
-        assert rest["name"].tolist() == mc.genomes["name"].tolist()[1:]
+        names = mc.genomes["name"].tolist()
+        assert rest["name"].tolist() == [names[0], names[2]]
 
     @pytest.mark.parametrize(
         ("selection", "error", "message"),

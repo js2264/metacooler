@@ -9,6 +9,165 @@ may break the interface, a patch release never does.
 
 ### Added
 
+- **Link sets: links between a map's genomes, contigs and clusters, stored in
+  the map.** A tool that finds links between the units of a map — the
+  genomes that host a mobile element, a cluster of a clustering round
+  (metaTOR's `host`), pairs of genomes, contigs and the clusters they touch —
+  stores each set it finds with `metacooler.write_links(MAP, NAME, LINKS,
+  ends=...)`, in a new optional group, `/links`: one row per link, its two
+  units as rows of `/genomes`, `/contigs` or of a round of `/clusters`, and
+  the tool's own columns (a signal, a share, a flag), directed or not.
+  `MetaCooler.link_sets` lists them, `MetaCooler.links(NAME)` reads one back
+  with its units named, `metacooler dump -t links` prints them (and `-t all`
+  writes `<prefix>.links.tsv`), and `metacooler.drop_links` removes them.
+  Each set records what it was found from, and every command that edits a map
+  keeps it true: `reassign` renumbers a set with its genomes and contigs and
+  drops, with a warning naming the tool that found it, a set of genomes once
+  a contig changes genome; `write_clusters` keeps a set of a round it writes
+  again with the same clusters, and drops one of a round it changes;
+  `annotate`, `normalize`, `store_weights` and `drop_clusters` drop a set only
+  when they change what it was found from; `binnify --level contig` and
+  `zoomify` carry the sets; `merge` keeps those not found from the contacts.
+  A set records what its ids were rows of, so one that an earlier metacooler
+  kept as it was while it moved the units is not shown instead of naming
+  other units (see below). A map without the group is read and written as
+  before. See [the format](format.md#links).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Results and labels: `reassign` no longer carries a value computed from a
+  genome's old contigs.** A column added to `/genomes` is a result of the
+  genome's contigs (a completeness, a contamination, a classification) unless
+  `metacooler annotate --label COLUMN` (`annotate(labels=[...])`) makes it a
+  label, which names the genome (a sample, a note) and carries the HDF5
+  attribute `label`. When `reassign` changes the contigs of a genome, it
+  empties that genome's results (`NaN`, or an empty text) and keeps its
+  labels, with a warning naming the genomes; a genome renamed or renumbered
+  keeps every value. Before, it kept them all, completeness and contamination
+  computed for other contigs included. `MetaCooler.labels` lists the labels.
+  See [the format](format.md#results-and-labels).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Fingerprints: each `/genomes` row says which contigs it was written
+  for.** A new column, `/genomes/fingerprint` (`uint64`), holds the XOR of a
+  hash of the names of the genome's contigs
+  (`metacooler.genome_fingerprints`). Every writer stores it; a reader
+  (`MetaCooler.genomes`, `dump`, `show`) counts `length`, `n_contigs` and
+  `n_bins` from `/contigs`, and does not show the results and QC columns of a
+  row written for other contigs than its genome holds — a tool other than
+  metacooler moved a contig — with a warning; `MetaCooler.stale_genomes` names
+  those genomes and `metacooler check` reports them (`genome rows`). The next
+  `annotate`, `qc --store` or `merge` writes the table as it is read. A map
+  without fingerprints is checked by its sizes. A genome-grouped map whose
+  contigs are not laid out genome by genome is read as a map in a custom
+  order, with a warning, rather than with wrong genome blocks. See
+  [the format](format.md#fingerprints).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **metacooler's columns come first.** `/genomes` lists `name`, `length`,
+  `n_contigs`, `n_bins`, `fingerprint` and the QC columns before any other,
+  and `/contigs` `name`, `length`, `genome_id` and its QC columns, on disk and
+  as read, whatever order an older map holds them in; `qc --store` no longer
+  appends its columns after a user's.
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Scaffolds: the scaffolds of a map's genomes, stored in the map.** A tool
+  that scaffolds the genomes of a map — metaTOR's `scaffold`, which orders
+  and orients the contigs of each MAG from their contacts — stores them with
+  `metacooler.write_scaffolds(MAP, PIECES, circular=..., genomes=...)`, in a
+  new optional group, `/scaffolds`: the scaffolds of each genome, circular
+  or not, the pieces of its contigs each joins, in order and oriented, with
+  the gaps between them, as an AGP file lays them out, and the tool's own
+  table of the genomes (a status, a reason a genome was skipped). `metacooler
+  scaffolds add MAP --agp FILE` stores those of an AGP file
+  (`metacooler.read_agp`), `metacooler scaffolds export` writes them as AGP,
+  or as FASTA from the assembly (`metacooler.export_scaffolds`), and
+  `metacooler scaffolds drop` (`metacooler.drop_scaffolds`) removes them.
+  `MetaCooler.scaffolds` reads them back, with each scaffold's length, each
+  contig's rank along the scaffolds of its genome — the order to draw its
+  contigs in — and each genome's number of scaffolds, their length, N50,
+  largest and circular ones; `metacooler dump -t scaffolds` and `-t pieces`
+  print them (and `-t all` writes `<prefix>.scaffolds.tsv` and
+  `<prefix>.pieces.tsv`). The group records what the scaffolds were found
+  from, and every command that edits a map keeps it true: `reassign` keeps
+  the scaffolds of each genome that keeps its contigs, renumbered, and drops,
+  with a warning naming the tool that found them, those of a genome that
+  loses or gains a contig; `annotate`, `normalize`, `store_weights` and
+  `merge` drop them only when they change what they were found from;
+  `binnify --level contig` and `zoomify` carry them. Scaffolds whose genomes
+  or contigs an earlier metacooler moved are not shown instead of naming
+  other contigs (see below). A map without the group is read and written as
+  before. See [the format](format.md#scaffolds).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Marker genes, and the quality of any group of contigs computed from
+  them.** A tool that finds the marker genes of the contigs — metaTOR's
+  `markers`, which finds them as miComplete does — stores them with
+  `metacooler.write_markers(MAP, SETS, HITS, genes=...)` in a new optional
+  group, `/markers`: the markers of each marker set and their weights, the
+  markers found on each contig and their copies, and how the genes of each
+  contig were called; `metacooler markers add MAP --sets --hits [--genes]`
+  stores those that tables list, `metacooler markers drop` (`drop_markers`)
+  removes them, `MetaCooler.markers` reads them back,
+  `metacooler dump -t markers` prints them and `metacooler tree` lists them.
+  Stored by contig, they make the
+  quality of every genome, every cluster and any group of contigs, computed
+  each time it is read and never stored, so that it follows every
+  `reassign`: `MetaCooler.genome_stats()`, `cluster_stats(round)` and
+  `group_stats(groups)` give miComplete's completeness, redundancy and their
+  weighted forms in the set of the highest weighted completeness, the genes
+  called, and whether the quality is the one the tool found, with the N50,
+  L50, N90 and L90 of each group's contigs, which a map without markers gets
+  too. `metacooler dump -t genomes` and `-t clusters` now end with these
+  columns (a stored column of the same name is printed instead), and a dump
+  read back as a table of the genomes drops them. `reassign`, `binnify
+  --level contig`, `zoomify` and `merge` carry the markers with the contigs.
+  A map without the group is read and written as before. See
+  [the format](format.md#markers).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **Taxonomy: the lineage of each genome, stored in the map.** A tool that
+  classifies genomes stores the lineage it finds for each — the taxon at each
+  rank, `domain`, `realm`, `kingdom`, `phylum`, `class`, `order`, `family`,
+  `genus` and `species` — with `metacooler.write_taxonomy(MAP, LINEAGES,
+  tool=..., version=..., database=...)`, in a new optional group,
+  `/taxonomy`: one lineage per genome, a MAG or a mobile element alike, with
+  the tool, version and database that found it. `metacooler taxonomy add MAP
+  TABLE... -f gtdbtk|genomad|table` stores those of GTDB-Tk's summaries, of
+  geNomad's virus summaries (which classify contigs: a genome takes the
+  deepest lineage its contigs all agree on) or of any two-column table
+  (`metacooler.read_lineages`); `metacooler taxonomy drop` (`drop_taxonomy`)
+  removes them, `MetaCooler.taxonomy` reads them back, `metacooler dump -t
+  taxonomy` prints them (and `-t all` writes `<prefix>.taxonomy.tsv`) and
+  `metacooler tree` lists them. Each lineage records the fingerprint of the
+  contigs it was found for: `reassign`, `binnify`, `zoomify` and `merge`
+  carry it to the genome that holds them, renamed or renumbered, and drop it,
+  with a warning, when a contig enters or leaves the genome; a lineage whose
+  contigs another tool moved is not shown, and `metacooler check` reports it
+  (`genome rows`). A map without the group is read and written as before. See
+  [the format](format.md#taxonomy).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **A group whose units changed is not shown, rather than refused or read
+  wrong.** `/clusters` now records the digest of the contigs it names, and
+  `/dendrograms` those of the contigs and the genomes, as the link sets and
+  the scaffolds do. When a tool that knows nothing of such a group — an
+  earlier metacooler, a script — renames, moves or reorders those units and
+  keeps the group as it was, its ids name other units: the readers
+  (`MetaCooler.link_sets`, `clusters`, `dendrograms`, `scaffolds`, `dump`)
+  now do as if the map did not hold it, with one warning, and
+  `MetaCooler.unmatched_groups` lists it; `validate()` no longer refuses the
+  map, and `metacooler check` names the group (`group ids`). `binnify`,
+  `merge` and `reassign` drop it rather than carry it with fresh digests,
+  and `write_clusters` drops such a link set rather than renumber it; every
+  other writer keeps it, still not shown. A group written by metacooler 0.6
+  records no digest and is read as before. See
+  [the format](format.md#digests).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **`tree` shows a map's tables as `dump` shows them.** It leaves out
+  `/genomes/fingerprint`, which only metacooler reads, and ends `/genomes`,
+  `/clusters/table` and `/scaffolds/sequences` with the columns that `dump`
+  computes for them each time it reads the map, in italics:
+  `* n50, l50, n90, l90, … (computed on read)`.
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- **`--filter` reads the statistics that `dump` prints**, which the map
+  does not store: `--filter "genomes.completeness >= 0.9"`,
+  `"genomes.n50 > 50kb"`, and `"clusters.n50 >= 1Mb"` with `fasta --round`,
+  as `dump -t genomes` and `-t clusters` end with them. A stored column of
+  the same name is read instead, as `dump` shows it.
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 - **`network`, `aggregate` and `dendrogram` take a selection: `--genomes`,
   `--contigs` and `--filter`**, as `dump`, `extract`, `ps` and `show` do
   (`genomes=`, `contigs=`, `filters=` from Python). Each then works on the
@@ -32,9 +191,108 @@ may break the interface, a patch release never does.
   when the genomes are clustered, so that an `annotate` replacing it drops
   them. See [Filtering with `--filter`](cli.md#filter).
   ([#47](https://github.com/js2264/metacooler/pull/47))
+- **`reassign` records the curation in the map: each reassignment that moves
+  a contig stores the genomes it made as a curation round of `/clusters`**,
+  `curation_1`, `curation_2`, …, one cluster per genome with its contigs,
+  marked `"curation": true`, with the table or round it came from
+  (`--record-as NAME` names it, `--no-record` records none; `record=` from
+  Python). `dump -t clusters` compares each step with the binning, and
+  `reassign --round curation_1` brings one back. A binning tool that writes
+  its run's rounds again with `write_clusters` — `metator pipeline` on the
+  curated map — replaces its own rounds and keeps the curation rounds, first;
+  `write_clusters(..., replace=False)` adds rounds to the map's instead, and
+  `drop_clusters(MAP, rounds=[...])` removes some. `MetaCooler.genome_round`
+  names the round the genomes are, computed on read: no pointer is stored. A
+  round kept whose clusters were split from those of a round that goes loses
+  those parents, with a warning. See
+  [the format](format.md#curation-rounds).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
+- **`metacooler clusters add|drop` and `metacooler links add|drop`: clustering
+  rounds and link sets from tables.** `clusters add MAP --round NAME` adds a
+  round from a contig-to-bin table (`--contigs`, read as `reassign` reads one,
+  with its aliases: `vamb`, `semibin`, `dastool`, …) or a members table
+  (`--members`, which `dump -t members` writes), with the clusters' own
+  columns (`--clusters`: completeness, parents, …), as a curation round that a
+  binner's next run keeps; `clusters drop MAP ROUND...` (or `--all`) removes
+  rounds. `links add MAP NAME --table T --ends SOURCE,TARGET` adds a link set
+  (`--columns`, `--undirected`, `--depends-on`, `--tool`); `links drop`
+  removes sets. Each refuses a name the map holds unless `--replace`. From
+  Python: `metacooler.io.clusters.read_round` and
+  `metacooler.io.links.read_links_table` read the tables. See
+  [the commands](cli.md#results).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
+- **Aggregates: a genome's and a cluster's GC content, depth and relative
+  abundance, computed from the columns of its contigs.** A `/contigs` column
+  of numbers may say how metacooler aggregates it, in its HDF5 attribute
+  `aggregate`: `mean`, weighted by length (a GC content, a depth), or `sum`
+  (a count of sites), and `share`, the group's share of the map's total, in
+  percent (of length × depth: its relative abundance). `annotate --aggregate
+  gc=mean --aggregate depth=mean,share` (`annotate(aggregates={...})`)
+  declares them, `MetaCooler.aggregates` reads them back, and
+  `genome_stats()`, `cluster_stats()` and `group_stats()` end with them
+  (`gc`, `depth`, `depth_share`), as `dump -t genomes` and `-t clusters` do;
+  `--filter "genomes.gc > 0.6"` reads them and `tree` lists them. Computed
+  from the contigs each time the map is read, they follow a `reassign`.
+  A column keeps its aggregates when `annotate` replaces its values, and the
+  writers that write `/contigs` anew declare them again; `validate()` checks
+  them. Before, only metaTOR's own readers computed a genome's GC content and
+  abundance. See [the format](format.md#aggregates).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
+- **`metacooler summary`: what a map holds, a line for each part.** Its
+  assembly (length, contigs, N50), contacts and genomes — how much of the
+  assembly they hold, what is unbinned, and the clustering round they are —;
+  then, marked `✔` or `✗`, its clustering rounds (curation rounds starred),
+  link sets, dendrograms, scaffolds, marker genes (the genomes ≥90 % complete
+  and ≤5 % redundant, and ≥50 % and ≤10 %), lineages, aggregates, weights and
+  QC block, with the command that adds a part it lacks; a group that no
+  longer matches the map is marked `!`. `--json` prints it as JSON
+  (`metacooler.ops.summary.summarize`). See [the command](cli.md#summary).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
+### Changed
+
+- **The help groups the commands that store results in a map**: *Edit an
+  existing map* holds `reassign`, `annotate`, `normalize` and `metadata`, and
+  a new group, *Store results in a map*, holds `clusters`, `links`,
+  `dendrogram`, `scaffolds`, `markers` and `taxonomy`; the command reference
+  follows. ([#46](https://github.com/js2264/metacooler/pull/46))
+- **`reassign` keeps the dendrograms and the links that still hold.** It
+  dropped every dendrogram, and every link set found from the assignment, once
+  a contig changed genome. It now keeps the dendrograms of the genomes that
+  keep their contigs (that of the genomes when each of its genomes does, and
+  no genome is made that it would not place), and,
+  of a link set, each link whose two units the reassignment does not touch: a
+  mobile element in contact with neither the genomes that changed nor their
+  contigs keeps its hosts (metaTOR's `host`). The set records the sources it
+  then says nothing of — those touched, and those that lost a link — in a new
+  optional dataset, `/links/<name>/unresolved`, which
+  `MetaCooler.link_sets[NAME]["unresolved"]` names, and `MetaCooler.links`
+  in a warning (`__unbinned__` is no genome: its contigs making a genome
+  whole are a genome made, not a genome renamed); a set not found from the
+  contacts whose targets changed, or
+  left without a link, is dropped as before. A genome renamed keeps its
+  contigs, and with them its dendrograms and links, which it lost before.
+  The contacts of the contigs touched are read in one pass over the pixels,
+  only when a set found from the contacts needs them. See
+  [the format](format.md#links-reassign).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+- `reassign`'s help says what it does: "Move contigs between genomes, from a
+  table or a clustering round; the contacts are kept as they are." It read
+  "without re-binning contacts", where binning meant making MAGs.
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 
 ### Fixed
 
+- `merge` no longer fails with HDF5 1.12 (h5py 3.8 and 3.9) when `/genomes`
+  holds its QC columns and six other columns or more. It copied the table
+  whole, then deleted the QC columns of the copy, and HDF5 1.12 then failed
+  to copy `/contigs` ("can't insert duplicate key"), leaving the library in
+  a state that crashed the next write. It now copies both tables column by
+  column, without their QC columns.
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 - **`attrs` shows an array or a boolean attribute as YAML's list or boolean**,
   not as a serialized numpy object: the dendrograms' and the normalizations'
   `depends_on`, `normcc`'s `covariates` and `coefficients`, and the weights'

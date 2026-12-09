@@ -501,7 +501,7 @@ def test_store_weights_refuses_a_taken_name_and_a_wrong_length(mapfile: Path):
         ({"depends_on": ["pixel"]}, "got 'pixel'"),
         (
             {"depends_on": ["contigs/coverage"]},
-            "Stored /contigs columns: name, length, cov, RS, qc_",
+            "Stored /contigs columns: name, length, qc_.*, cov, RS",
         ),
         ({"depends_on": ["contigs/genome_id"]}, "not 'contigs/genome_id'"),
     ],
