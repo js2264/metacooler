@@ -243,9 +243,10 @@ def _lineages(lineages: pd.DataFrame) -> pd.DataFrame:
             else ""
         )
     ranks = frame[list(TAXONOMY_RANKS)]
-    foreign = ~ranks.map(str.isascii)
-    if foreign.to_numpy().any():
-        row, column = np.argwhere(foreign.to_numpy())[0]
+    # Column by column: DataFrame.map is pandas 2.1's, and the floor is 2.0.
+    foreign = ~ranks.apply(lambda rank: rank.map(str.isascii)).to_numpy(dtype=bool)
+    if foreign.any():
+        row, column = np.argwhere(foreign)[0]
         raise ValueError(
             f"The {TAXONOMY_RANKS[column]} of {frame['genome'].iloc[row]!r}, "
             f"{ranks.iat[row, column]!r}, is not ASCII: a map stores ASCII names."
