@@ -50,19 +50,14 @@ def sequences() -> None:
     type=_ASSEMBLY,
     required=True,
     help=(
-        "The assembly the map was made from: FASTA, plain or gzip-compressed, "
-        "or a pipe ([cyan]<(zcat ...)[/cyan]). Every contig of the map must be "
-        "in it, once, with as many bases as its length in the map; it may hold "
-        "others, which are not stored."
+        "The assembly the map was made from (FASTA, plain or gzip-compressed, "
+        "or a pipe)."
     ),
 )
 @click.option(
     "--md5-only",
     is_flag=True,
-    help=(
-        "Store the md5 of each contig's bases alone, not the bases: a few "
-        "bytes per contig, which name the assembly without holding it."
-    ),
+    help="Store only the md5s of the contigs, not their sequences.",
 )
 @_TEMP_DIR
 @verbose_option
@@ -123,10 +118,7 @@ def sequences_drop(metacool_path: str, verbose: bool, quiet: bool) -> None:
     "--fasta",
     type=_ASSEMBLY,
     default=None,
-    help=(
-        "Check this assembly against the map instead: each contig of the map "
-        "must be in it, with the bases whose md5 the map records."
-    ),
+    help="Check this assembly against the map instead.",
 )
 @_TEMP_DIR
 @verbose_option
@@ -192,10 +184,7 @@ def sequences_check(
     "--output",
     type=click.Path(dir_okay=False, path_type=Path),
     required=True,
-    help=(
-        "The file to write: FASTA, or UCSC's 2bit for a [cyan].2bit[/cyan] "
-        "name (see [cyan]--format[/cyan])."
-    ),
+    help="The file to write.",
 )
 @click.option(
     "--format",
@@ -203,9 +192,7 @@ def sequences_check(
     type=click.Choice(["fasta", "2bit"]),
     default=None,
     help=(
-        "The format to write: FASTA, its records named after the contigs and "
-        "wrapped at 80 columns, or 2bit. Default: 2bit for a "
-        "[cyan].2bit[/cyan] output, FASTA otherwise."
+        "fasta or 2bit. Default: 2bit for a [cyan].2bit[/cyan] output, fasta otherwise."
     ),
 )
 @click.option(
@@ -214,8 +201,7 @@ def sequences_check(
     multiple=True,
     callback=parse_comma_list,
     help=(
-        "Contig name(s) to write (comma-separated or repeated), in the order "
-        "given. Default: every contig, in map order."
+        "Contig name(s) to write (comma-separated or repeated). Default: every contig."
     ),
 )
 @click.option(

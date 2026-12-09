@@ -72,9 +72,8 @@ from metacooler.schema import DEFAULT_CHUNKSIZE
 @click.option(
     "--fasta",
     type=click.Path(exists=True, path_type=Path),
-    help="Assembly FASTA (plain or gzip-compressed): the contig lengths when "
-    "--bins is an integer or not given, rather than the pairs header, and the "
-    "sequences the map stores (see --sequences).",
+    help="Assembly FASTA (plain or gzip-compressed): the contig lengths and the "
+    "sequences the map stores.",
 )
 @click.option(
     "--assembly-name",

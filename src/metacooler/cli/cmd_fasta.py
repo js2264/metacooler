@@ -28,12 +28,8 @@ from metacooler.cli.main import MetaCoolURI, cli
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help=(
-        "The assembly the map was made from: FASTA, plain or gzip-compressed, "
-        "or a pipe ([cyan]<(zcat ...)[/cyan]). Every contig written must be in "
-        "it, once, with the map's length, and the bases the map's "
-        "[cyan]/sequences[/cyan] record, if any. Nothing is written next to "
-        "it. Default: the sequences the map stores, as their records "
-        "(the contig's name and its bases, 80 a line)."
+        "The assembly the map was made from (FASTA, plain or gzip-compressed, "
+        "or a pipe). Default: the sequences the map stores."
     ),
 )
 @click.option(

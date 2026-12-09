@@ -106,13 +106,7 @@ def shared_options(*, qc_threshold: int, qc_threshold_help: str):
             show_default=True,
             help=(
                 "Store the sequences of the contigs from [cyan]--fasta[/cyan] "
-                "in the map ([cyan]/sequences[/cyan]), so that "
-                "[cyan]metacooler fasta[/cyan], [cyan]metacooler sequences "
-                "export[/cyan] and MetaTOR need no assembly but the map: about "
-                "a quarter of a byte per base. [cyan]--no-sequences[/cyan] "
-                "stores the md5 of each contig's bases alone, which names the "
-                "assembly without holding it. Without [cyan]--fasta[/cyan], "
-                "neither."
+                "in the map, or only their md5s."
             ),
         ),
         force_option,

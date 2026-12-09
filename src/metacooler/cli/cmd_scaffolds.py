@@ -148,10 +148,8 @@ def scaffolds_drop(metacool_path: str, verbose: bool, quiet: bool) -> None:
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     default=None,
     help=(
-        "The assembly the map was made from, to write the scaffolds' sequences "
-        "from, to [cyan]-o[/cyan]: FASTA, plain or gzip-compressed, or a pipe "
-        "([cyan]<(zcat ...)[/cyan]). Every contig of a scaffold must be in it, "
-        "with the map's length. Default: the sequences the map stores."
+        "The assembly the map was made from (FASTA, plain or gzip-compressed, "
+        "or a pipe). Default: the sequences the map stores."
     ),
 )
 @click.option(
@@ -159,12 +157,7 @@ def scaffolds_drop(metacool_path: str, verbose: bool, quiet: bool) -> None:
     "--output",
     type=click.Path(dir_okay=False, path_type=Path),
     default=None,
-    help=(
-        "The FASTA file to write: one record per scaffold, its gaps as N, "
-        "wrapped at 80 columns; [cyan]\\[topology=circular][/cyan] after the "
-        "name of a circular one. From [cyan]--fasta[/cyan], or the sequences "
-        "the map stores."
-    ),
+    help="The FASTA file to write, one record per scaffold.",
 )
 @click.option(
     "--genomes",

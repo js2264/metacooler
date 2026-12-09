@@ -49,8 +49,7 @@ from metacooler.qc import DEFAULT_DISTANCE_THRESHOLD
 @click.option(
     "--fasta",
     type=click.Path(exists=True, path_type=Path),
-    help="The assembly the cool file is of (FASTA, plain or gzip-compressed), "
-    "for the sequences the map stores (see --sequences).",
+    help="Assembly FASTA (plain or gzip-compressed), whose sequences the map stores.",
 )
 @click.option(
     "--assembly-name",
