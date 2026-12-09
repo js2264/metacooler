@@ -20,6 +20,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+from _cli_output import flat
 from click.testing import CliRunner
 from test_columns import _move_behind_metacoolers_back
 from test_links import ASSIGNMENT, _map
@@ -794,7 +795,7 @@ def test_taxonomy_add_and_drop(tmp_path: Path):
         cli, ["taxonomy", "add", str(path), str(table), "-f", "table"]
     )
     assert result.exit_code != 0
-    assert "needs --tool" in result.output
+    assert "needs --tool" in flat(result.output)
     result = runner.invoke(
         cli,
         ["taxonomy", "add", str(path), str(table), "-f", "table", "--tool", "CAT"],

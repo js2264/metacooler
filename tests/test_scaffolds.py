@@ -22,6 +22,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+from _cli_output import flat
 from click.testing import CliRunner
 from test_links import ASSIGNMENT, LENGTHS, _map
 
@@ -1533,7 +1534,7 @@ def test_the_add_command_reports_a_bad_file(tmp_path: Path):
     agp.write_text("s1\t1\t100\tW\n")
     result = CliRunner().invoke(cli, ["scaffolds", "add", str(path), "--agp", str(agp)])
     assert result.exit_code != 0
-    assert "an AGP line holds 9 columns" in result.output
+    assert "an AGP line holds 9 columns" in flat(result.output)
 
 
 def test_the_drop_command(scaffolded: Path):
@@ -1571,7 +1572,7 @@ def test_the_export_command(scaffolded: Path, tmp_path: Path):
             cli, ["scaffolds", "export", str(scaffolded), *arguments]
         )
         assert result.exit_code == 2
-        assert message in result.output
+        assert message in flat(result.output)
 
 
 def test_dump_writes_the_scaffolds_and_their_pieces(scaffolded: Path):
