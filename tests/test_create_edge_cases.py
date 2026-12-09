@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from metacooler.api import MetaCooler
 from metacooler.io.create import (
     _bin_decoded,
     _build_bins,
@@ -699,7 +700,10 @@ class TestOneBinPerContig:
         from_pairs(from_table, bins=table, pairs=pairs, ps=False)
         from_pairs(from_nothing, fasta=fasta, pairs=pairs, ps=False)
 
+        # The map made from the assembly stores its sequences too.
         expected, got = _datasets(from_table), _datasets(from_nothing)
+        assert MetaCooler(from_nothing).sequences is not None
+        got = {k: v for k, v in got.items() if not k.startswith("sequences/")}
         assert expected.keys() == got.keys()
         for name in expected:
             np.testing.assert_array_equal(got[name], expected[name], err_msg=name)

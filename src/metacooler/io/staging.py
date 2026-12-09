@@ -1926,6 +1926,7 @@ def copy_fresh(
     *,
     group: str | None = None,
     metadata: Mapping[str, object] | None = None,
+    without: Iterable[str] = (),
 ) -> None:
     """Copy the HDF5 file *source* into a new file *target*, object by object.
 
@@ -1942,20 +1943,20 @@ def copy_fresh(
     the source's: a writer that changes it writes it here, once.  Copied and
     replaced after the writer has written more of the copy, a value that grew
     would leave the copied one behind as dead space.
+
+    *without* names objects left out of the copy, by their path under the
+    root copied (``sequences``, ``entries/<name>/sequences``): a writer that
+    removes or replaces one copies the rest, so that no byte of it is left in
+    *target*, as a deletion would leave it, as dead space.  A group on the way
+    to one is made with the source group's properties and attributes, and its
+    other members copied.
     """
     key = (group or "").strip("/")
     inside = f"/{key}/" if key else "/"
+    left_out = frozenset(path.strip("/") for path in without)
     with h5py.File(source, "r") as src, h5py.File(target, "w") as dst:
         root = src[key] if key else src
-        for name in root:
-            link = root.get(name, getlink=True)
-            if isinstance(link, h5py.SoftLink):
-                path = link.path
-                if key and path.startswith(inside):
-                    path = "/" + path[len(inside) :]
-                dst[name] = h5py.SoftLink(path)
-            else:
-                src.copy(root[name], dst, name=name)
+        _copy_members(root, dst, key=key, inside=inside, left_out=left_out)
         for name in root.attrs:
             if name == "metadata" and metadata is not None:
                 continue
@@ -1964,6 +1965,48 @@ def copy_fresh(
             )
         if metadata is not None:
             dst.attrs["metadata"] = json.dumps(metadata)
+
+
+def _copy_members(
+    node: h5py.Group,
+    dst: h5py.Group,
+    *,
+    key: str,
+    inside: str,
+    left_out: frozenset[str],
+    prefix: str = "",
+) -> None:
+    """Copy the members of *node* into *dst*, as :func:`copy_fresh` says:
+    those whose path (*prefix* and their name) is in *left_out* left out."""
+    for name in node:
+        path = f"{prefix}{name}"
+        if path in left_out:
+            continue
+        link = node.get(name, getlink=True)
+        if isinstance(link, h5py.SoftLink):
+            target = link.path
+            if key and target.startswith(inside):
+                target = "/" + target[len(inside) :]
+            dst[name] = h5py.SoftLink(target)
+        elif any(other.startswith(f"{path}/") for other in left_out):
+            child = node[name]
+            made = h5py.Group(
+                h5py.h5g.create(dst.id, name.encode(), gcpl=child.id.get_create_plist())
+            )
+            for attr in child.attrs:
+                made.attrs.create(
+                    attr, child.attrs[attr], dtype=child.attrs.get_id(attr).dtype
+                )
+            _copy_members(
+                child,
+                made,
+                key=key,
+                inside=inside,
+                left_out=left_out,
+                prefix=f"{path}/",
+            )
+        else:
+            node.file.copy(node[name], dst, name=name)
 
 
 def check_unchanged(

@@ -46,6 +46,7 @@ file.metacool  (HDF5)
 ├── /scaffolds  ← optional: the scaffolds of the genomes, as pieces of their contigs
 ├── /markers    ← optional: the marker genes found on the contigs
 ├── /taxonomy   ← optional: the lineages of the genomes
+├── /sequences  ← optional: the sequences of the contigs, or their md5s
 └── /chroms     → soft link to /contigs               ← cooler compat
 ```
 
@@ -940,10 +941,118 @@ write plain cooler files. metacooler 0.6.0 and earlier, which know nothing of
 this group, keep it as stored: lineages whose contigs such an edit moved are
 not shown, and those of the genomes it renumbered neither.
 
+### `/sequences` group { #sequences }
+
+Optional. The sequences of the map's contigs: the bases of each, as the
+assembly the map was made from has them, or the md5 of each alone. `create`
+stores them from the assembly it is given (`--fasta`): their bases, or with
+`--no-sequences` their md5s alone. `metacooler.write_sequences` stores them in
+a map from its assembly, and `metacooler.drop_sequences` removes them
+(`metacooler.io.sequences`; `metacooler sequences add` and `drop`). They are
+read back with `MetaCooler.sequences`, the contigs named; `metacooler fasta`
+writes the contigs of each genome or cluster from them, and `metacooler
+sequences export` writes them as one FASTA or UCSC 2bit file: a map that holds
+them needs no assembly beside it.
+
+The bases are packed four to a byte, as a `.2bit` file packs them: a quarter
+of a byte per base (44 MB for an assembly of 174 Mbp). Their md5s alone name
+the assembly without holding it, in a few bytes per contig: an assembly given
+later is checked against them (`metacooler sequences check --fasta`,
+`metacooler.check_assembly`; `metacooler fasta --fasta` refuses an assembly
+whose bases are not the map's).
+
+```
+/sequences
+├── @digests                 ← JSON object: what the rows were the contigs of
+├── contigs/                 ← one row per contig of the map
+├── packed                   ← with the bases: the bases, four to a byte
+├── nblocks/                 ← with the bases: the runs of N
+├── maskblocks/              ← with the bases: the runs of lower-case bases
+└── exceptions/              ← with the bases: every other symbol
+```
+
+**`@digests`**, a JSON object: the digest of `contigs` when the sequences were
+written, as a link set records it (see [`/links`](#links)). Sequences whose
+contigs a writer that does not know them renamed or moved are not shown,
+rather than named wrong ([Digests](#digests)).
+
+**`contigs/`**, one row per contig of the map, in its order:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `length` | `int64` | Its number of bases: the contig's `/contigs/length`. |
+| `md5` | `S32` | The md5 of its bases, upper-cased, in 32 lower-case hexadecimal digits: the `M5` of a SAM header. |
+| `offset` | `int64` | With the bases: the byte of `packed` its bases start at. |
+
+**`packed`**, `uint8`, one-dimensional: the bases of every contig, each
+contig's from a byte boundary, at its `offset`, four to a byte, the first in
+the highest two bits: T is 0, C 1, A 2 and G 3, as in a `.2bit` file. A
+position of `packed` is a base of a contig: base `i` of the contig of row `r`
+is position `4 × offset[r] + i`, the two bits of byte `p // 4` from bit
+`6 − 2 × (p mod 4)` for position `p`, so that a run or an exception does not
+move when the rows of the contigs do. A base that is none of A, C, G and T is
+packed as T, and said by a run of N or an exception; so are the positions past
+a contig's last base to its next byte boundary, which are no base. `packed` is
+stored as it is, unfiltered ([Storage filters](#storage-filters)).
+
+**`nblocks/`** and **`maskblocks/`**, the runs of N, and of lower-case bases,
+sorted by start, each past the end of the one before, and each within one
+contig (an `n` is in both):
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `start` | `int64` | Its first base: a position of `packed`. |
+| `length` | `int64` | Its number of bases: 1 or more. |
+
+**`exceptions/`**, every base that is none of A, C, G, T and N, in either
+case — an IUPAC code such as R or Y, a gap (`-`), a pad (`*`) or any other
+printable symbol — sorted by position, each once, none in a run of N:
+
+| Dataset | dtype | Description |
+|---------|-------|-------------|
+| `position` | `int64` | The base: a position of `packed`. |
+| `symbol` | `S1` | The symbol, upper-cased: printable ASCII (`!` to `~`), but none of A, C, G, T, N, a lower-case letter and `>`. A lower-case symbol is its upper-case one in a run of `maskblocks/`. |
+
+With the md5s alone, `contigs/` holds `length` and `md5`, and the group
+nothing else; with the bases, `contigs/` holds `offset` too, and the group the
+four other members. The tables hold their columns alone. A `.2bit` file has no
+exceptions: `metacooler sequences export` writes each as an N.
+
+The bases of a contig are those of its record in the assembly, every
+whitespace (spaces, tabs and line ends) removed. A contig that the assembly
+gives another number of bases than its length in the map, or a byte that is
+none of a base, N and a printable symbol, is refused: `create` then writes the
+map without sequences, with a warning. An assembly may hold other records than
+the map's contigs: only the map's are stored.
+
+The sequences are of the contigs, whatever genome they are in: every writer
+that keeps the contigs keeps them — `reassign`, which changes the genomes, as
+they are, or their rows moved when it re-groups the contigs (their bases stay
+where they are in `packed`); `binnify` by contig and `zoomify`, each level of
+which holds its own; `merge`, whose inputs share their contigs, those of the
+first input that holds their bases, or else their md5s, and it refuses inputs
+whose md5s differ — and a writer that makes other contigs drops them, with a
+warning (`binnify --level genome`). `annotate`, `normalize`, `qc`,
+`dendrogram`, `write_clusters`, `write_links`, `write_scaffolds`,
+`write_markers`, `write_taxonomy` and the `.mmetacool` entries keep them as
+stored: each entry of a collection holds its own. `collect` writes maps
+without sequences, and `extract`, `aggregate` and `flatten` write plain cooler
+files. metacooler 0.6.0 and earlier, which know nothing of this group, keep
+it as stored: sequences whose contigs such an edit renamed or moved are not
+shown ([Digests](#digests)).
+
+`write_sequences` and `drop_sequences` write the map anew beside it, the group
+left out, rather than editing it in place: an HDF5 file keeps the bytes of a
+dataset it deletes until it is repacked, and no byte of the sequences they
+replace or drop is left in the map. `validate()` checks the tables, and that
+the bases of each contig lie in `packed`; `metacooler check --deep` reads the
+bases and checks the md5 of each (its `sequences` check), as `metacooler
+sequences check` does.
+
 ### Digests { #digests }
 
-The link sets, `/clusters`, `/dendrograms`, `/scaffolds` and `/markers` name
-the map's genomes, contigs and clusters by their rows. Each records, in its `@digests`
+The link sets, `/clusters`, `/dendrograms`, `/scaffolds`, `/markers` and
+`/sequences` name the map's genomes, contigs and clusters by their rows. Each records, in its `@digests`
 attribute, the digest of what its ids were rows of when it was written —
 `genomes`, `contigs` or `clusters/<round>`, as
 `metacooler.schema.link_end_digest` computes it (see [`/links`](#links)):
@@ -955,6 +1064,7 @@ attribute, the digest of what its ids were rows of when it was written —
 | `/dendrograms` | `contigs`, `genomes` |
 | `/scaffolds` | `contigs`, `genomes` |
 | `/markers` | `contigs` |
+| `/sequences` | `contigs` |
 
 A writer that knows nothing of a group — metacooler 0.6.0 or earlier, another
 tool — may keep it as it was while it renames, moves or reorders those units:
@@ -962,8 +1072,8 @@ its ids then name other units. Such a group **no longer matches the map**, and
 it is not refused, but not shown either: blank rather than wrong.
 
 - The readers do as if the map did not hold it — `MetaCooler.link_sets`,
-  `clusters`, `cluster_rounds`, `dendrograms`, `scaffolds`, `markers` and
-  `dump` — and
+  `clusters`, `cluster_rounds`, `dendrograms`, `scaffolds`, `markers`,
+  `sequences` and `dump` — and
   say so once, in a warning; `MetaCooler.links(name)` raises a `KeyError`
   that says why. `MetaCooler.unmatched_groups` lists them, with what changed.
   A link set of a round of `/clusters` is not shown when `/clusters` is not.
@@ -977,10 +1087,10 @@ it is not refused, but not shown either: blank rather than wrong.
 
 Write such a group again with the tool that wrote it, or remove it
 (`metacooler.drop_links`, `drop_clusters`, `drop_dendrograms`,
-`drop_scaffolds`, `drop_markers`). A `/clusters` or `/dendrograms` group written by
+`drop_scaffolds`, `drop_markers`, `drop_sequences`). A `/clusters` or `/dendrograms` group written by
 metacooler 0.6.0 or earlier records no digest, and is read as it is.
 
-### Storage filters
+### Storage filters { #storage-filters }
 
 Every dataset is chunked and compressed with gzip (level 6) behind the shuffle
 filter: cooler's defaults, which it applies to `/bins` and `/pixels`, and which
@@ -989,6 +1099,11 @@ metacooler applies to the datasets it writes itself (`/genomes`, `/contigs`,
 are transparent to readers, so this is not part of the format's contract: a
 file whose metacooler tables are stored uncompressed (as every file written
 before this change is) reads and validates exactly the same.
+
+`/sequences/packed` is the exception: stored as it is, contiguous and
+unfiltered. Its bases are packed four to a byte already, and gzip would save
+3% of them, for a second per 170 Mbp written and a third of one per read of
+them all.
 
 ### Identity check
 

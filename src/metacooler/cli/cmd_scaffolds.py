@@ -151,7 +151,7 @@ def scaffolds_drop(metacool_path: str, verbose: bool, quiet: bool) -> None:
         "The assembly the map was made from, to write the scaffolds' sequences "
         "from, to [cyan]-o[/cyan]: FASTA, plain or gzip-compressed, or a pipe "
         "([cyan]<(zcat ...)[/cyan]). Every contig of a scaffold must be in it, "
-        "with the map's length."
+        "with the map's length. Default: the sequences the map stores."
     ),
 )
 @click.option(
@@ -162,7 +162,8 @@ def scaffolds_drop(metacool_path: str, verbose: bool, quiet: bool) -> None:
     help=(
         "The FASTA file to write: one record per scaffold, its gaps as N, "
         "wrapped at 80 columns; [cyan]\\[topology=circular][/cyan] after the "
-        "name of a circular one. With [cyan]--fasta[/cyan]."
+        "name of a circular one. From [cyan]--fasta[/cyan], or the sequences "
+        "the map stores."
     ),
 )
 @click.option(
@@ -204,15 +205,13 @@ def scaffolds_export(
     from metacooler.io.scaffolds import export_scaffolds
 
     setup_logging(verbose, command_name="metacooler scaffolds export", quiet=quiet)
-    if agp is None and assembly is None and output is None:
-        raise click.UsageError(
-            "Nothing to write: pass --agp, or --fasta and -o, or both."
-        )
-    if (assembly is None) != (output is None):
+    if assembly is not None and output is None:
         raise click.UsageError(
             "--fasta is the assembly to read the scaffolds' sequences from, and "
-            "-o the FASTA file to write them to: pass both."
+            "-o the FASTA file to write them to: pass -o too."
         )
+    if agp is None and output is None:
+        raise click.UsageError("Nothing to write: pass --agp, or -o, or both.")
     export_scaffolds(
         metacool_path,
         agp=agp,

@@ -21,6 +21,7 @@ are re-exported at the top level, so `metacooler.from_pairs(...)` and
 | `write_scaffolds`, `drop_scaffolds`, `export_scaffolds`, `read_agp` | `metacooler.io.scaffolds` |
 | `write_markers`, `drop_markers`, `Markers` | `metacooler.io.markers` |
 | `write_taxonomy`, `drop_taxonomy`, `read_lineages` | `metacooler.io.taxonomy` |
+| `write_sequences`, `drop_sequences`, `export_sequences`, `check_assembly`, `Sequences` | `metacooler.io.sequences` |
 | `create_mmetacool`, `add_entry`, `remove_entry`, `copy_entry`, `copy_entry_cross_file`, `move_entry`, `list_entries` | `metacooler.io.mmetacool` |
 | `is_metacooler`, `is_mmetacooler`, `validate`, `validate_mmetacooler` | `metacooler.schema` |
 | `parse_uri` | `metacooler.uri` |
@@ -38,7 +39,8 @@ Note that `network` and `dump_table` name their output parameter `out`, not
 `normalize_*` functions, `write_dendrograms`, `drop_dendrograms`,
 `compute_dendrograms` (unless `store=False`), `write_links`, `drop_links`,
 `write_scaffolds`, `drop_scaffolds`, `write_markers`, `drop_markers`,
-`write_taxonomy`, `drop_taxonomy` and the entry functions edit a
+`write_taxonomy`, `drop_taxonomy`, `write_sequences`, `drop_sequences` and the
+entry functions edit a
 file through a staged
 copy, under its lock taken before their first read, and replace it once the
 copy validates (see [In-place writes](../format.md#in-place-writes)). A caller
@@ -378,6 +380,40 @@ metacooler.write_taxonomy(
 # Or from the tool's own tables:
 lineages = metacooler.read_lineages(["gtdbtk.bac120.summary.tsv"], "gtdbtk")
 metacooler.MetaCooler("sample.metacool").taxonomy  # genome, ranks, tool, ...
+```
+
+::: metacooler.io.sequences
+    options:
+      toc_label: "Sequences"
+      heading: "Sequences"
+      members:
+        - write_sequences
+        - drop_sequences
+        - export_sequences
+        - check_assembly
+        - Sequences
+
+`write_sequences`, `drop_sequences`, `export_sequences`, `check_assembly` and
+`Sequences` are re-exported at the top level: the sequences of a map's
+contigs, which `from_pairs(fasta=...)` and `from_cool(fasta=...)` store by
+default (`sequences=False` for their md5s alone), read back with
+`MetaCooler.sequences`. A map that stores them needs no assembly beside it:
+`write_fasta(MAP, None, OUT)` writes from them (see
+[the format](../format.md#sequences)):
+
+```python
+import metacooler
+
+metacooler.write_sequences("sample.metacool", "assembly.fa.gz")
+sequences = metacooler.MetaCooler("sample.metacool").sequences
+sequences.contigs  # contig, length, md5
+sequences.fetch(["NODE_12", "NODE_3"])  # {name: bases}, as the assembly has them
+for name, bases in sequences.items():  # every contig, a batch read at a time
+    ...
+metacooler.check_assembly("sample.metacool", "other.fa")  # contigs of other bases
+metacooler.export_sequences("sample.metacool", "assembly.2bit")
+metacooler.write_fasta("sample.metacool", None, "mags")  # one FASTA per genome
+metacooler.drop_sequences("sample.metacool")
 ```
 
 ## Results and labels { #results-and-labels }

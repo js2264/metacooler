@@ -30,7 +30,7 @@ import hashlib
 import json
 import logging
 import mmap
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
@@ -1446,10 +1446,17 @@ def _selected(
     )
 
 
-def _fasta_writer(scaffolds: Scaffolds, data: bytes | mmap.mmap, records: Mapping):
+#: The bases of the contigs a batch of scaffolds' FASTA records are read
+#: from, about: a batch is of whole scaffolds.
+_BATCH_BASES = 1 << 24
+
+
+def _fasta_writer(scaffolds: Scaffolds, fetch: Callable[[list[str]], Iterable[bytes]]):
     """What writes the sequence of each scaffold of *scaffolds*, one record
-    each, its gaps as ``N``, from the assembly *data* (its *records*)."""
-    from metacooler.io.fasta import _bases, _Wrapped
+    each, its gaps as ``N``: the bases of its contigs *fetch* gives, given the
+    names of those of a batch of scaffolds (about :data:`_BATCH_BASES` of
+    them), in that order."""
+    from metacooler.io.fasta import _Wrapped
 
     def write(handle: BinaryIO) -> None:
         pieces = scaffolds.pieces
@@ -1460,25 +1467,44 @@ def _fasta_writer(scaffolds: Scaffolds, data: bytes | mmap.mmap, records: Mappin
                 strict=True,
             )
         )
+        columns = list(
+            zip(*(pieces[column].tolist() for column in PIECE_COLUMNS), strict=True)
+        )
         wrapped = _Wrapped(handle)
         current = None
-        for name, contig, start, end, orientation, gap in zip(
-            *(pieces[column].tolist() for column in PIECE_COLUMNS), strict=True
-        ):
-            if name != current:
-                wrapped.close()
-                topology = " [topology=circular]" if circular[name] else ""
-                handle.write(f">{name}{topology}\n".encode())
-                current = name
-            if gap:
-                wrapped.write(b"N" * int(gap))
-            bases = _bases(data, records[contig])[start:end]
-            if orientation == -1:
-                bases = bases.translate(_COMPLEMENT)[::-1]
-            wrapped.write(bases)
+        for batch in _scaffold_batches(columns):
+            contigs = list(dict.fromkeys(piece[1] for piece in batch))
+            bases_of = dict(zip(contigs, fetch(contigs), strict=True))
+            for name, contig, start, end, orientation, gap in batch:
+                if name != current:
+                    wrapped.close()
+                    topology = " [topology=circular]" if circular[name] else ""
+                    handle.write(f">{name}{topology}\n".encode())
+                    current = name
+                if gap:
+                    wrapped.write(b"N" * int(gap))
+                bases = bases_of[contig][start:end]
+                if orientation == -1:
+                    bases = bases.translate(_COMPLEMENT)[::-1]
+                wrapped.write(bases)
         wrapped.close()
 
     return write
+
+
+def _scaffold_batches(pieces: list[tuple]) -> list[list[tuple]]:
+    """*pieces* (rows of :data:`PIECE_COLUMNS`, a scaffold's together) cut
+    into batches of whole scaffolds of about :data:`_BATCH_BASES` bases."""
+    batches: list[list[tuple]] = []
+    first, held = 0, 0
+    for i, piece in enumerate(pieces):
+        if held >= _BATCH_BASES and piece[0] != pieces[i - 1][0]:
+            batches.append(pieces[first:i])
+            first, held = i, 0
+        held += int(piece[3]) - int(piece[2])
+    if first < len(pieces):
+        batches.append(pieces[first:])
+    return batches
 
 
 def export_scaffolds(
@@ -1506,28 +1532,31 @@ def export_scaffolds(
             and its gaps as ``N``, wrapped at 80 columns.
         assembly: The assembly the map was made from, which *fasta* reads
             the contigs from: FASTA, plain or gzip-compressed, or a pipe.
-            Every contig of a scaffold must be in it, with the map's length.
+            Every contig of a scaffold must be in it, with the map's length --
+            and with the bases whose md5s the map records, if it stores its
+            sequences (``/sequences``). ``None``: the bases the map stores.
         genomes: Write the scaffolds of these genomes alone.
         force: Overwrite an output that exists.
         temp_dir: Where to copy a gzip-compressed or piped assembly, plain.
 
     Raises:
-        ValueError: If neither output is given, *fasta* and *assembly* are
-            not given together, or the map holds no scaffolds; or the
-            assembly is not that of the map.
+        ValueError: If neither output is given, *assembly* is given without
+            *fasta*, or the map holds no scaffolds; or the assembly is not
+            that of the map; or, without *assembly*, the map stores no bases
+            of its contigs.
         KeyError: If a genome is not one of the map's.
         FileExistsError: If an output exists and *force* is False.
     """
     from metacooler.api import MetaCooler
-    from metacooler.io.fasta import _assembly, _find_records, _write_files
+    from metacooler.io.fasta import _assembly, _bases, _find_records, _write_files
 
+    if fasta is None and assembly is not None:
+        raise ValueError(
+            "assembly is what fasta, the scaffolds' sequences, is written from: "
+            "give fasta too."
+        )
     if agp is None and fasta is None:
         raise ValueError("Nothing to write: give agp, fasta, or both.")
-    if (fasta is None) != (assembly is None):
-        raise ValueError(
-            "fasta writes the scaffolds' sequences, which are read from the "
-            "assembly: give fasta and assembly together."
-        )
     if isinstance(genomes, str):
         genomes = [genomes]
     outputs = [Path(p) for p in (agp, fasta) if p is not None]
@@ -1544,6 +1573,19 @@ def export_scaffolds(
             "add, or metacooler.write_scaffolds)."
         )
     scaffolds = _selected(scaffolds, genomes, mc.genomes["name"].astype(str), str(uri))
+    sequences = mc.sequences
+    if (
+        fasta is not None
+        and assembly is None
+        and not (sequences is not None and sequences.has_bases)
+    ):
+        raise ValueError(
+            f"{mc.uri} holds "
+            + ("the md5s of its contigs alone" if sequences else "no sequences")
+            + ": give the assembly it was made from to write the scaffolds' "
+            "sequences from, or store its sequences in it first (metacooler "
+            "sequences add)."
+        )
     plan = []
     if agp is not None:
         lines = _agp(scaffolds)
@@ -1553,8 +1595,19 @@ def export_scaffolds(
             handle.write(lines.to_csv(sep="\t", header=False, index=False).encode())
 
         plan.append((Path(agp), write_agp))
-    if fasta is None or assembly is None:
+    if fasta is None:
         _write_files(plan)
+    elif assembly is None:
+        from metacooler.io.sequences import StoredBases
+
+        rows = pd.Index(mc.contigs["name"].astype(str))
+        with StoredBases(mc) as stored:
+
+            def stored_bases(contigs: list[str]) -> Iterable[bytes]:
+                return stored.bases(rows.get_indexer(contigs))
+
+            plan.append((Path(fasta), _fasta_writer(scaffolds, stored_bases)))
+            _write_files(plan)
     else:
         used = sorted(set(scaffolds.pieces["contig"]))
         lengths = mc.contigs.set_index("name")["length"][used]
@@ -1562,7 +1615,23 @@ def export_scaffolds(
         with _assembly(Path(assembly), temp) as data:
             records = _find_records(data, set(used), Path(assembly))
             _check_bases(data, records, lengths, Path(assembly), str(uri))
-            plan.append((Path(fasta), _fasta_writer(scaffolds, data, records)))
+            if sequences is not None:
+                from metacooler.io.sequences import check_records
+
+                md5 = sequences.contigs.set_index("contig")["md5"][used]
+                check_records(
+                    data,
+                    records,
+                    np.asarray(used, dtype=object),
+                    md5.to_numpy(dtype=object),
+                    Path(assembly),
+                    str(mc.uri),
+                )
+
+            def assembly_bases(contigs: list[str]) -> Iterable[bytes]:
+                return [_bases(data, records[contig]) for contig in contigs]
+
+            plan.append((Path(fasta), _fasta_writer(scaffolds, assembly_bases)))
             _write_files(plan)
     logger.info(
         "Wrote %d scaffold(s) of %d genome(s) to %s",

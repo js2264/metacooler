@@ -26,11 +26,14 @@ from metacooler.cli.main import MetaCoolURI, cli
     "--fasta",
     "assembly",
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    required=True,
+    default=None,
     help=(
         "The assembly the map was made from: FASTA, plain or gzip-compressed, "
         "or a pipe ([cyan]<(zcat ...)[/cyan]). Every contig written must be in "
-        "it, once, with the map's length. Nothing is written next to it."
+        "it, once, with the map's length, and the bases the map's "
+        "[cyan]/sequences[/cyan] record, if any. Nothing is written next to "
+        "it. Default: the sequences the map stores, as their records "
+        "(the contig's name and its bases, 80 a line)."
     ),
 )
 @click.option(
@@ -120,7 +123,7 @@ from metacooler.cli.main import MetaCoolURI, cli
 @quiet_option
 def cmd_fasta(
     metacool_path: str,
-    assembly: Path,
+    assembly: Path | None,
     output: Path,
     genomes: list[str],
     filters: list[str],
@@ -135,7 +138,8 @@ def cmd_fasta(
     quiet: bool,
 ) -> None:
     """Write the contig sequences of each genome, or of each cluster of a
-    clustering round, from the assembly the map was made from.
+    clustering round, from the sequences the map stores or the assembly it
+    was made from.
 
     \b
     By default, one file per genome, its contigs' records as they are in the
@@ -149,7 +153,10 @@ def cmd_fasta(
         raise click.UsageError("--spacer separates stitched contigs: add --stitch.")
     if single_file:
         check_output(
-            output, force, inputs=[metacool_path, assembly], defer_removal=True
+            output,
+            force,
+            inputs=[metacool_path] if assembly is None else [metacool_path, assembly],
+            defer_removal=True,
         )
     write_fasta(
         metacool_path,

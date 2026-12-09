@@ -2248,18 +2248,274 @@ def _check_taxonomy(group: h5py.Group) -> None:
         )
 
 
+# ----------------------------------------------------------------------
+# /sequences (see docs/format.md#sequences)
+# ----------------------------------------------------------------------
+#: The optional group of the sequences of a map's contigs (see
+#: docs/format.md#sequences): the length and the md5 of each contig and,
+#: unless the map holds those digests alone, its bases, four to a byte.
+SEQUENCES_GROUP = "sequences"
+#: Its table of the contigs, one row per contig of the map: the columns of
+#: every such table, and the one of a group that holds the bases.
+SEQUENCE_CONTIGS = "contigs"
+SEQUENCE_CONTIG_COLUMNS = ("length", "md5")
+SEQUENCE_OFFSET = "offset"
+#: What a group that holds the bases holds besides: the bases, packed, and
+#: what their 2-bit code cannot say -- the runs of N, the runs of lower case,
+#: and every other symbol -- each a table.
+SEQUENCE_PACKED = "packed"
+SEQUENCE_NBLOCKS = "nblocks"
+SEQUENCE_MASKBLOCKS = "maskblocks"
+SEQUENCE_EXCEPTIONS = "exceptions"
+SEQUENCE_BLOCK_COLUMNS = ("start", "length")
+SEQUENCE_EXCEPTION_COLUMNS = ("position", "symbol")
+#: The base of each 2-bit code, by code, as UCSC's ``.2bit``: T=0, C=1, A=2,
+#: G=3; a byte of ``packed`` holds four bases, the first in its high bits.
+SEQUENCE_CODES = b"TCAG"
+#: What the rows of the group are rows of, whose digest it records
+#: (:func:`link_end_digest`).
+SEQUENCE_DIGESTS = (LINK_END_CONTIGS,)
+
+
+def sequence_symbols() -> np.ndarray:
+    """Which bytes an exception of ``/sequences`` may hold, by byte value: the
+    printable ASCII symbols (``!`` to ``~``) but the bases the code packs and
+    ``N`` (``ACGTN``), a lower-case letter (the case is the mask's) and the
+    ``>`` that starts a FASTA record."""
+    allowed = np.zeros(256, dtype=bool)
+    allowed[33:127] = True
+    allowed[ord("a") : ord("z") + 1] = False
+    for symbol in b"ACGTN>":
+        allowed[symbol] = False
+    return allowed
+
+
+def has_sequence_bases(group: h5py.Group) -> bool:
+    """Whether a ``/sequences`` group holds the bases of the contigs, not the
+    digests of their sequences alone."""
+    return SEQUENCE_PACKED in group
+
+
+def _sequence_tables(group: h5py.Group) -> dict[str, tuple[str, ...]]:
+    """The tables of a ``/sequences`` group, each with its columns: those of
+    a group that holds the bases (:func:`has_sequence_bases`), or the digests
+    alone."""
+    if not has_sequence_bases(group):
+        return {SEQUENCE_CONTIGS: SEQUENCE_CONTIG_COLUMNS}
+    return {
+        SEQUENCE_CONTIGS: (*SEQUENCE_CONTIG_COLUMNS, SEQUENCE_OFFSET),
+        SEQUENCE_NBLOCKS: SEQUENCE_BLOCK_COLUMNS,
+        SEQUENCE_MASKBLOCKS: SEQUENCE_BLOCK_COLUMNS,
+        SEQUENCE_EXCEPTIONS: SEQUENCE_EXCEPTION_COLUMNS,
+    }
+
+
+def sequence_digests(group: h5py.Group) -> dict[str, str]:
+    """The ``digests`` attribute of a ``/sequences`` group, checked.
+
+    Raises:
+        MetaCoolerFormatError: If it is missing, or is not a JSON object
+            holding a non-empty text for ``contigs`` and nothing else.
+    """
+    path = f"/{SEQUENCES_GROUP}"
+    digests = recorded_digests(group, path, SEQUENCE_DIGESTS)
+    if not digests:
+        raise MetaCoolerFormatError(f"{path} has no 'digests' attribute")
+    return digests
+
+
+def _check_sequences_structure(group: h5py.Group) -> None:
+    """The O(n_columns) checks of a ``/sequences`` group (see :func:`validate`).
+
+    A table of the contigs of another size than the map's no longer matches
+    the map (its digest says so, see :func:`unmatched_groups`): it is not
+    refused.
+
+    Raises:
+        MetaCoolerFormatError: If its ``digests`` attribute is not what
+            :func:`sequence_digests` checks; it holds anything but its tables
+            and ``packed`` (the tables of the bases go with ``packed``);
+            ``packed`` is not a one-dimensional dataset; or a table is not a
+            group, lacks a column, holds one of no table of the format, or
+            columns of unequal lengths.
+    """
+    path = f"/{SEQUENCES_GROUP}"
+    sequence_digests(group)
+    tables = _sequence_tables(group)
+    members = (*tables, SEQUENCE_PACKED) if has_sequence_bases(group) else (*tables,)
+    for name in group:
+        if name not in members:
+            raise MetaCoolerFormatError(
+                f"{path}/{name} is none of the members of {path}: "
+                f"{', '.join(members)}"
+                + (
+                    ""
+                    if has_sequence_bases(group)
+                    else f" (the tables of the bases go with {path}/{SEQUENCE_PACKED})"
+                )
+            )
+    if has_sequence_bases(group):
+        packed = group[SEQUENCE_PACKED]
+        if not isinstance(packed, h5py.Dataset) or packed.ndim != 1:
+            raise MetaCoolerFormatError(
+                f"{path}/{SEQUENCE_PACKED} must be a one-dimensional dataset"
+            )
+    for name, columns in tables.items():
+        table = group.get(name)
+        if not isinstance(table, h5py.Group):
+            raise MetaCoolerFormatError(f"Missing group: {path}/{name}")
+        for column in columns:
+            if column not in table:
+                raise MetaCoolerFormatError(
+                    f"Missing column in {path}/{name}: {column}"
+                )
+        extra = [column for column in table if column not in columns]
+        if extra:
+            raise MetaCoolerFormatError(
+                f"{path}/{name} holds columns that are none of its own "
+                f"({', '.join(columns)}): {', '.join(extra)}"
+            )
+        _table_length(table, f"{SEQUENCES_GROUP}/{name}")
+
+
+def _check_sequences(group: h5py.Group, contig_lengths: np.ndarray) -> None:
+    """The full check of a ``/sequences`` group (see docs/format.md#sequences),
+    once its structure is (:func:`_check_sequences_structure`).
+
+    The digests are not computed again from the bases: ``metacooler check
+    --deep`` does (:func:`metacooler.io.sequences.sequence_problems`).
+
+    Args:
+        group: The group.
+        contig_lengths: ``/contigs/length``.
+
+    Raises:
+        MetaCoolerFormatError: If a column is not of its type; the table of
+            the contigs has not one row per contig of the map, each with its
+            length; an md5 is not 32 lower-case hexadecimal digits; the bases
+            of a contig lie outside ``packed``; a run is empty or outside
+            ``packed``, or the runs of a table are not sorted by start, each
+            past the end of the one before; or an exception is outside
+            ``packed`` or in a run of N, the exceptions are not sorted by
+            position, each once, or one holds a symbol of none of
+            :func:`sequence_symbols`.
+    """
+    path = f"/{SEQUENCES_GROUP}"
+    table = group[SEQUENCE_CONTIGS]
+    where = f"{path}/{SEQUENCE_CONTIGS}"
+    lengths = _integers(table, "length", where)
+    if len(lengths) != len(contig_lengths):
+        raise MetaCoolerFormatError(
+            f"{where} has {len(lengths)} row(s), not one per contig of /contigs "
+            f"({len(contig_lengths)})"
+        )
+    differ = lengths != np.asarray(contig_lengths, dtype=np.int64)
+    if differ.any():
+        row = _first_row(differ)
+        raise MetaCoolerFormatError(
+            f"{where}/length of row {row} is {int(lengths[row])}, and the contig's "
+            f"/contigs/length {int(contig_lengths[row])}: each is its contig's"
+        )
+    md5 = table["md5"]
+    if md5.dtype.kind != "S" or md5.dtype.itemsize != 32:
+        raise MetaCoolerFormatError(
+            f"{where}/md5 must hold 32-byte text (S32), not {md5.dtype}"
+        )
+    digits = np.frombuffer(np.ascontiguousarray(md5[()]).tobytes(), dtype=np.uint8)
+    hexadecimal = ((digits >= ord("0")) & (digits <= ord("9"))) | (
+        (digits >= ord("a")) & (digits <= ord("f"))
+    )
+    if not hexadecimal.all():
+        row = _first_row(~hexadecimal) // 32
+        raise MetaCoolerFormatError(
+            f"{where}/md5 of row {row} is not 32 lower-case hexadecimal digits"
+        )
+    if not has_sequence_bases(group):
+        return
+    packed = group[SEQUENCE_PACKED]
+    if packed.dtype != np.uint8:
+        raise MetaCoolerFormatError(
+            f"{path}/{SEQUENCE_PACKED} must hold uint8, not {packed.dtype}"
+        )
+    n_bytes = len(packed)
+    offset = _integers(table, SEQUENCE_OFFSET, where)
+    outside = (offset < 0) | (offset + (lengths + 3) // 4 > n_bytes)
+    if outside.any():
+        row = _first_row(outside)
+        raise MetaCoolerFormatError(
+            f"The bases of row {row} of {where} lie outside {path}/"
+            f"{SEQUENCE_PACKED}: from byte {int(offset[row])}, "
+            f"{int((lengths[row] + 3) // 4)} byte(s), of {n_bytes}"
+        )
+    n_positions = 4 * n_bytes
+    runs = {}
+    for name in (SEQUENCE_NBLOCKS, SEQUENCE_MASKBLOCKS):
+        blocks = group[name]
+        where = f"{path}/{name}"
+        start = _integers(blocks, "start", where)
+        length = _integers(blocks, "length", where)
+        if np.any(length < 1):
+            raise MetaCoolerFormatError(f"{where}/length must be 1 or more")
+        if start.size and (start.min() < 0 or (start + length).max() > n_positions):
+            raise MetaCoolerFormatError(
+                f"{where} holds a run outside {path}/{SEQUENCE_PACKED}: its "
+                f"positions are in [0, {n_positions})"
+            )
+        if np.any(start[1:] < start[:-1] + length[:-1]):
+            raise MetaCoolerFormatError(
+                f"{where} is not sorted by start, or two of its runs overlap"
+            )
+        runs[name] = (start, length)
+    exceptions = group[SEQUENCE_EXCEPTIONS]
+    where = f"{path}/{SEQUENCE_EXCEPTIONS}"
+    position = _integers(exceptions, "position", where)
+    if position.size and (position.min() < 0 or position.max() >= n_positions):
+        raise MetaCoolerFormatError(
+            f"{where}/position values out of range [0, {n_positions})"
+        )
+    if np.any(np.diff(position) <= 0):
+        raise MetaCoolerFormatError(
+            f"{where} is not sorted by position, or repeats one"
+        )
+    symbol = exceptions["symbol"]
+    if symbol.dtype.kind != "S" or symbol.dtype.itemsize != 1:
+        raise MetaCoolerFormatError(
+            f"{where}/symbol must hold one byte each (S1), not {symbol.dtype}"
+        )
+    values = np.frombuffer(np.ascontiguousarray(symbol[()]).tobytes(), np.uint8)
+    wrong = ~sequence_symbols()[values]
+    if wrong.any():
+        raise MetaCoolerFormatError(
+            f"{where}/symbol of row {_first_row(wrong)} is "
+            f"{bytes(values[wrong][:1])!r}: a symbol is printable ASCII, but "
+            "none of A, C, G, T, N, a lower-case letter or '>'"
+        )
+    start, length = runs[SEQUENCE_NBLOCKS]
+    if start.size and position.size:
+        # The run that starts last at or before each position, if any.
+        run = np.maximum(np.searchsorted(start, position, side="right") - 1, 0)
+        in_run = (position >= start[run]) & (position < start[run] + length[run])
+        if in_run.any():
+            raise MetaCoolerFormatError(
+                f"Row {_first_row(in_run)} of {where} is in a run of N of "
+                f"{path}/{SEQUENCE_NBLOCKS}: an N is no exception"
+            )
+
+
 #: What the ids of ``/clusters`` and ``/dendrograms`` are rows of, whose
 #: digests (:func:`link_end_digest`) the groups record since metacooler 0.7.
 CLUSTER_DIGESTS = (LINK_END_CONTIGS,)
 DENDROGRAM_DIGESTS = (LINK_END_CONTIGS, LINK_END_GENOMES)
 #: The groups that record the digests of what their ids are rows of, other
-#: than the link sets, and which: ``/scaffolds`` and ``/markers`` always,
-#: ``/clusters`` and ``/dendrograms`` when a writer that knows them wrote them.
+#: than the link sets, and which: ``/scaffolds``, ``/markers`` and
+#: ``/sequences`` always, ``/clusters`` and ``/dendrograms`` when a writer
+#: that knows them wrote them.
 DIGESTED_GROUPS = {
     CLUSTERS_GROUP: CLUSTER_DIGESTS,
     DENDROGRAMS_GROUP: DENDROGRAM_DIGESTS,
     SCAFFOLDS_GROUP: SCAFFOLD_DIGESTS,
     MARKERS_GROUP: MARKER_DIGESTS,
+    SEQUENCES_GROUP: SEQUENCE_DIGESTS,
 }
 
 
@@ -2326,8 +2582,9 @@ def unmatched_groups(
     grp: h5py.Group, cache: dict[str, str] | None = None
 ) -> dict[str, list[str]]:
     """What a map holds that no longer matches its units: each link set, and
-    ``/clusters``, ``/dendrograms``, ``/scaffolds`` and ``/markers``, whose
-    digests are not the map's (see docs/format.md#digests).
+    ``/clusters``, ``/dendrograms``, ``/scaffolds``, ``/markers`` and
+    ``/sequences``, whose digests are not the map's (see
+    docs/format.md#digests).
 
     A writer that knows nothing of a group -- metacooler 0.6 or earlier,
     another tool -- may keep it as it was while it renames, moves or reorders
@@ -2773,6 +3030,12 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
                 raise MetaCoolerFormatError("/markers is not a group")
             _check_markers_structure(markers)
 
+        sequences = f.get(SEQUENCES_GROUP)
+        if sequences is not None:
+            if not isinstance(sequences, h5py.Group):
+                raise MetaCoolerFormatError("/sequences is not a group")
+            _check_sequences_structure(sequences)
+
         taxonomy = f.get(TAXONOMY_GROUP)
         if taxonomy is not None:
             if not isinstance(taxonomy, h5py.Group):
@@ -2983,6 +3246,8 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
             _check_scaffolds(scaffolds, f)
         if markers is not None and MARKERS_GROUP not in unmatched:
             _check_markers(markers, n_contigs)
+        if sequences is not None and SEQUENCES_GROUP not in unmatched:
+            _check_sequences(sequences, contig_lengths.astype(np.int64))
         if taxonomy is not None:
             _check_taxonomy(taxonomy)
 
@@ -3349,7 +3614,8 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
             bare ``.mmetacool`` path checks every entry.
         deep: Also scan the whole pixel table (O(nnz)) rather than the three
             sampled windows ``validate`` uses, and reconcile ``attrs['sum']``
-            with the stored counts.
+            with the stored counts; and, in a map that holds the bases of its
+            contigs (``/sequences``), compute the md5 of each again.
 
     Returns:
         The report, one :class:`CheckResult` per check.  The file is sound iff
@@ -3516,8 +3782,9 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
                 CheckResult(
                     f"group ids{suffix}",
                     False,
-                    "the link sets, /clusters, /dendrograms, /scaffolds and "
-                    f"/markers could not be checked against the map's units: {exc}",
+                    "the link sets, /clusters, /dendrograms, /scaffolds, /markers "
+                    f"and /sequences could not be checked against the map's units: "
+                    f"{exc}",
                 )
             )
         else:
@@ -3530,12 +3797,30 @@ def check(uri: str | Path, deep: bool = False) -> list[CheckResult]:
                     "Readers do not show them; write them again "
                     "(docs/format.md#digests)."
                     if unmatched
-                    else "no link set, /clusters, /dendrograms, /scaffolds or "
-                    "/markers names units that changed since it was written",
+                    else "no link set, /clusters, /dendrograms, /scaffolds, "
+                    "/markers or /sequences names units that changed since it was "
+                    "written",
                 )
             )
 
         if deep:
+            from metacooler.io.sequences import sequence_problems
+
+            try:
+                problems = sequence_problems(path, target_group)
+            except (OSError, KeyError, ValueError, MetaCoolerFormatError) as exc:
+                problems = [f"the sequences could not be read: {exc}"]
+            if problems is not None:
+                results.append(
+                    CheckResult(
+                        f"sequences{suffix}",
+                        not problems,
+                        "; ".join(problems)
+                        if problems
+                        else "the bases of every contig have the md5 /sequences "
+                        "records",
+                    )
+                )
             try:
                 problems = _deep_pixel_problems(path, target_group)
             except (OSError, KeyError, ValueError, MetaCoolerFormatError) as exc:

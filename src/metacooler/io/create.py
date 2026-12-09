@@ -3180,6 +3180,8 @@ def from_pairs(
     force: bool = False,
     nproc: int = 1,
     keep_partial: bool = True,
+    sequences: bool = True,
+    temp_dir: str | Path | None = None,
 ) -> None:
     """Create a ``.metacool`` file from pairs, bins, and contig assignments.
 
@@ -3212,8 +3214,9 @@ def from_pairs(
             the contig and the genome names: ``CONTIG,GENOME[,noheader]``, each
             a 1-based position or a header name, or an alias (see
             :func:`metacooler.io.contigs.parse_contigs_table`).
-        fasta: Assembly fasta, for the contig lengths when *bins* is ``None``
-            and the pairs headers have no ``#chromsize:`` lines.
+        fasta: Assembly FASTA: the contig lengths when *bins* is ``None``
+            (rather than the pairs headers' ``#chromsize:`` lines), and the
+            sequences the map stores (see *sequences*).
         assembly_name: Name for this assembly / metagenome.
         contig_ordering: Canonical ordering strategy.
         drop_unassigned: If ``True``, drop contigs not present in the contig
@@ -3291,6 +3294,15 @@ def from_pairs(
             run succeeds unless it was interrupted.  Only a process killed
             during those moves can leave them half done: the previous table
             still set aside, or the new table beside the previous map.
+        sequences: Store the sequences of the contigs from *fasta* in the map
+            (``/sequences``, see :mod:`metacooler.io.sequences`): their bases,
+            or with ``False`` the md5 of each alone, which names the assembly
+            without holding it. Without *fasta*, none. An assembly whose
+            sequences cannot be stored -- a contig with another number of
+            bases than its length in the map, a byte that is no base -- leaves
+            the map without them, with a warning.
+        temp_dir: Where to copy a gzip-compressed or piped *fasta*, plain, to
+            store its sequences (default: the system temporary directory).
 
     Raises:
         ValueError: If *nproc* is below 1, no pairs file is given, the pairs
@@ -3594,6 +3606,10 @@ def from_pairs(
                 qc_tally.contig_table(contigs_df["name"].to_numpy()),
             )
 
+        # --- The sequences of the contigs, from the assembly ---
+        if fasta is not None:
+            _store_assembly(staged, fasta, bases=sequences, temp_dir=temp_dir)
+
         # --- Validate ---
         logger.info("Validating created metacool file")
         validate(staged)
@@ -3626,6 +3642,30 @@ def from_pairs(
     logger.info(f"Created metacool file: {uri} ({_total_time_str(timer)} elapsed)")
 
 
+def _store_assembly(
+    path: Path,
+    fasta: str | Path,
+    *,
+    bases: bool,
+    temp_dir: str | Path | None = None,
+) -> None:
+    """Store the sequences of the contigs of the map written at *path* from
+    *fasta* (:func:`metacooler.io.sequences.store_sequences`), a compressed
+    one copied plain in *temp_dir*, or say why they are not: the map is the
+    same without them."""
+    from metacooler.io.sequences import store_sequences
+
+    try:
+        with h5py.File(path, "r+") as f:
+            store_sequences(f, fasta, bases=bases, temp_dir=temp_dir)
+    except ValueError as exc:
+        logger.warning(
+            "The sequences of the contigs are not stored in the map: %s Store "
+            "them from the assembly with 'metacooler sequences add'.",
+            exc,
+        )
+
+
 def from_cool(
     cool_uri: str | Path,
     output: str | Path,
@@ -3645,6 +3685,9 @@ def from_cool(
     qc_distance_threshold: int = DEFAULT_DISTANCE_THRESHOLD,
     genomes_table_format: str = GENOMES_FORMAT_DEFAULT,
     keep_partial: bool = True,
+    fasta: str | Path | None = None,
+    sequences: bool = True,
+    temp_dir: str | Path | None = None,
 ) -> None:
     """Create a metacool file from an existing cool file.
 
@@ -3705,6 +3748,14 @@ def from_cool(
             (logged at ERROR).  ``False`` removes it instead, whatever stopped
             the run (``KeyboardInterrupt`` included), and logs that at INFO.
             The output path itself is never written by a failed run.
+        fasta: The assembly the cool file is of (FASTA, plain or
+            gzip-compressed), for the sequences the map stores (see
+            *sequences*). Every contig of the map must be in it, with as many
+            bases as its length; it may hold others.
+        sequences: Store the sequences of the contigs from *fasta*, as
+            :func:`from_pairs` does.
+        temp_dir: Where to copy a gzip-compressed or piped *fasta*, plain, to
+            store its sequences (default: the system temporary directory).
 
     Raises:
         ValueError: If ``cool_uri`` is not a valid cooler file, or
@@ -3713,7 +3764,7 @@ def from_cool(
     """
     cool_path = Path(cool_uri)
     output_path = Path(output)
-    inputs = [cool_uri, contig_genome_map, genomes_table]
+    inputs = [cool_uri, contig_genome_map, genomes_table, fasta]
     _refuse_staging_an_input(output_path, inputs)
     timer = time.perf_counter()
     _check_no_binning(
@@ -3931,6 +3982,10 @@ def from_cool(
                 qc_tally.genome_table(genomes["name"].to_numpy()),
                 qc_tally.contig_table(contigs["name"].to_numpy()),
             )
+
+        # --- The sequences of the contigs, from the assembly ---
+        if fasta is not None:
+            _store_assembly(staged, fasta, bases=sequences, temp_dir=temp_dir)
 
         # --- Validate ---
         logger.info("Validating created metacool file")

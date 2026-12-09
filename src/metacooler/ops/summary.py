@@ -2,8 +2,9 @@
 
 :func:`summarize` reads a map's parts -- its assembly, bins and contacts, its
 genomes and the round they are, and each optional group: clustering rounds,
-link sets, dendrograms, scaffolds, marker genes, lineages, aggregates,
-normalization weights and the contact-quality block -- into a
+link sets, dendrograms, scaffolds, marker genes, lineages, the sequences of
+the contigs, aggregates, normalization weights and the contact-quality block
+-- into a
 JSON-serialisable dict, and :func:`summary_lines` words it, a line each,
 what a part holds or the command that adds it.
 """
@@ -32,9 +33,10 @@ def summarize(mc: MetaCooler) -> dict[str, object]:
     Returns:
         A JSON-serialisable dict: ``assembly``, ``bins``, ``contacts`` and
         ``genomes`` always; ``clusters``, ``links``, ``dendrograms``,
-        ``scaffolds``, ``markers``, ``taxonomy``, ``aggregates``, ``weights``
-        and ``qc`` empty (``None`` or empty) for a part the map does not
-        hold; ``not_shown``, the groups that no longer match the map.
+        ``scaffolds``, ``markers``, ``taxonomy``, ``sequences``,
+        ``aggregates``, ``weights`` and ``qc`` empty (``None`` or empty) for a
+        part the map does not hold; ``not_shown``, the groups that no longer
+        match the map.
     """
     from metacooler.io.weights import weight_columns
     from metacooler.qc import QC_METADATA_KEY, UNBINNED_GENOME
@@ -128,6 +130,12 @@ def summarize(mc: MetaCooler) -> dict[str, object]:
             "classified": int(taxonomy["genome"].isin(names[binned]).sum()),
             "tools": sorted({str(tool) for tool in taxonomy["tool"] if str(tool)}),
         }
+    )
+    sequences = mc.sequences
+    out["sequences"] = (
+        None
+        if sequences is None
+        else {"bases": sequences.has_bases, "contigs": len(sequences)}
     )
     out["aggregates"] = mc.aggregates
     with mc.open() as grp:
@@ -300,6 +308,18 @@ def summary_lines(summary: dict) -> list[tuple[str, str, str]]:
             if taxonomy is None
             else f"{taxonomy['classified']:,} of {genomes['genomes']:,} genomes"
             + (f" ({', '.join(taxonomy['tools'])})" if taxonomy["tools"] else ""),
+        )
+    )
+    sequences = summary["sequences"]
+    lines.append(
+        (
+            "Sequences",
+            _mark(sequences is not None),
+            "metacooler sequences add, or create --fasta"
+            if sequences is None
+            else f"the bases of its {sequences['contigs']:,} contigs"
+            if sequences["bases"]
+            else f"the md5s of its {sequences['contigs']:,} contigs, not their bases",
         )
     )
     aggregates = summary["aggregates"]

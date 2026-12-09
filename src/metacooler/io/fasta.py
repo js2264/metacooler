@@ -49,7 +49,7 @@ import stat
 import tempfile
 import zlib
 from collections import Counter
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -71,6 +71,7 @@ from metacooler.qc import UNBINNED_GENOME, unbinned_genome_id
 if TYPE_CHECKING:
     from metacooler.api import MetaCooler
     from metacooler.filters import Filter
+    from metacooler.io.sequences import StoredBases
 
 logger = logging.getLogger("metacooler")
 
@@ -124,7 +125,7 @@ class _Record:
 
 def write_fasta(
     uri: str | Path,
-    fasta: str | Path,
+    fasta: str | Path | None,
     out: str | Path,
     *,
     genomes: str | Sequence[str] | None = None,
@@ -142,7 +143,9 @@ def write_fasta(
 
     By default every genome of ``/genomes`` but ``__unbinned__`` gets a file,
     ``<out>/<genome>.fa``, holding its contigs' records exactly as they are in
-    *fasta* (header and line breaks included), in map order.
+    *fasta* (header and line breaks included), in map order. Without *fasta*,
+    the bases come from the map (``/sequences``): each contig a record
+    ``>name``, its bases 80 to a line.
 
     Each call reads the assembly once (and copies a gzip-compressed one
     first): give every group of a run to one call.
@@ -152,8 +155,9 @@ def write_fasta(
             (``file.mmetacool::entries/<name>``).
         fasta: The assembly the map was made from: FASTA, plain or compressed
             with gzip (or bgzip); a pipe is read too. Every contig written must
-            be in it, once, with the map's length. Nothing is written next to
-            it.
+            be in it, once, with the map's length -- and, when the map holds
+            the md5s of its contigs (``/sequences``), with their bases.
+            Nothing is written next to it. ``None``: the bases the map holds.
         out: The directory to write ``<name>.fa`` into, created if missing
             (files of other names in it are left alone); with *single_file*,
             the FASTA file to write (its directory created if missing).
@@ -199,9 +203,11 @@ def write_fasta(
         ValueError: If the arguments do not go together, a name cannot be
             that of a file or a record (or two names that of one file, case
             aside), the assembly is not FASTA, lacks a contig, names one twice
-            or gives one another length than the map, or a compressed one
-            cannot be decompressed (a :class:`metacooler.filters.FilterError`
-            for a filter that does not apply, or selects nothing).
+            or gives one another length or other bases than the map, or a
+            compressed one cannot be decompressed (a
+            :class:`metacooler.filters.FilterError` for a filter that does not
+            apply, or selects nothing); or, without *fasta*, the map holds no
+            bases of its contigs.
         FileExistsError: If an output exists and *force* is False.
         IsADirectoryError: If an output file is a directory.
         NotADirectoryError: If *out* is a file, without *single_file*.
@@ -229,8 +235,17 @@ def write_fasta(
     if isinstance(filters, str):
         filters = [filters]
     parsed = parse_filters(filters, tables=TABLES_WITH_CLUSTERS)
-    fasta, out = Path(fasta), Path(out)
+    fasta = None if fasta is None else Path(fasta)
+    out = Path(out)
     mc = MetaCooler(uri)
+    sequences = mc.sequences
+    if fasta is None and (sequences is None or not sequences.has_bases):
+        raise ValueError(
+            f"{mc.uri} holds "
+            + ("the md5s of its contigs alone" if sequences else "no sequences")
+            + ": give the assembly it was made from (--fasta), or store its "
+            "sequences in it first (metacooler sequences add)."
+        )
     contigs = mc.contigs
     if groups is not None:
         selection = _given_groups(mc, contigs, groups, unbinned=unbinned)
@@ -240,17 +255,37 @@ def write_fasta(
         selection = _genome_groups(mc, contigs, genomes, parsed, unbinned)
     _check_names(selection, files=not single_file, headers=stitch or single_file)
     destinations = _destinations(
-        selection, out, single_file=single_file, force=force, inputs=[uri, fasta]
+        selection,
+        out,
+        single_file=single_file,
+        force=force,
+        inputs=[uri] if fasta is None else [uri, fasta],
     )
 
     names = contigs["name"].to_numpy(dtype=object)
     lengths = contigs["length"].to_numpy(dtype=np.int64)
     wanted = np.unique(np.concatenate([group.contig_ids for group in selection]))
     temp = None if temp_dir is None else Path(temp_dir)
-    with _assembly(fasta, temp) as data:
-        records = _find_records(data, {str(names[i]) for i in wanted}, fasta)
-        _check_lengths(data, records, names[wanted], lengths[wanted], fasta, mc.uri)
-        writer = _Writer(data, records, names, lengths, stitch=stitch, spacer=spacer)
+    with contextlib.ExitStack() as stack:
+        if fasta is None:
+            from metacooler.io.sequences import StoredBases
+
+            stored = stack.enter_context(StoredBases(mc))
+            writer = _Writer(
+                b"", {}, names, lengths, stitch=stitch, spacer=spacer, stored=stored
+            )
+        else:
+            data = stack.enter_context(_assembly(fasta, temp))
+            records = _find_records(data, {str(names[i]) for i in wanted}, fasta)
+            _check_lengths(data, records, names[wanted], lengths[wanted], fasta, mc.uri)
+            if sequences is not None:
+                from metacooler.io.sequences import check_records
+
+                md5 = sequences.contigs["md5"].to_numpy(dtype=object)
+                check_records(data, records, names[wanted], md5[wanted], fasta, mc.uri)
+            writer = _Writer(
+                data, records, names, lengths, stitch=stitch, spacer=spacer
+            )
         if single_file:
             out.parent.mkdir(parents=True, exist_ok=True)
             plan = [(out, lambda handle: writer.write_all(handle, selection))]
@@ -722,9 +757,15 @@ def _mapped(path: Path) -> Generator[bytes | mmap.mmap, None, None]:
 
 
 def _find_records(
-    data: bytes | mmap.mmap, wanted: set[str], fasta: Path
+    data: bytes | mmap.mmap, wanted: set[str], fasta: Path, *, of: str = "to write"
 ) -> dict[str, _Record]:
     """Where the records named in *wanted* lie in the assembly, in one pass.
+
+    Args:
+        data: The assembly's bytes.
+        wanted: The names of the records to find.
+        fasta: The assembly's path, for an error.
+        of: What the contigs are, for an error: ``to write``, ``of the map``.
 
     Raises:
         ValueError: If *data* is not FASTA, lacks a contig of *wanted*, or
@@ -760,12 +801,12 @@ def _find_records(
     missing = sorted(wanted - set(records))
     if missing:
         raise ValueError(
-            f"{len(missing)} contig(s) to write are not in {fasta}: "
+            f"{len(missing)} contig(s) {of} are not in {fasta}: "
             f"{_shown(missing)}. Give the assembly the map was made from."
         )
     if twice:
         raise ValueError(
-            f"{len(twice)} contig(s) to write are named by several records of "
+            f"{len(twice)} contig(s) {of} are named by several records of "
             f"{fasta}: {_shown(sorted(twice))}."
         )
     return records
@@ -838,7 +879,8 @@ class _Wrapped:
 
 
 class _Writer:
-    """Writes groups of records from the assembly, and counts them."""
+    """Writes groups of records from the assembly, or from the bases the map
+    holds (*stored*), and counts them."""
 
     def __init__(
         self,
@@ -849,6 +891,7 @@ class _Writer:
         *,
         stitch: bool,
         spacer: int,
+        stored: StoredBases | None = None,
     ) -> None:
         self.data = data
         self._records = records
@@ -856,6 +899,7 @@ class _Writer:
         self.lengths = lengths
         self.stitch = stitch
         self.spacer = b"N" * spacer
+        self.stored = stored
         #: What was written: contigs, records and bases (spacers aside).
         self.contigs = 0
         self.records = 0
@@ -878,8 +922,7 @@ class _Writer:
                 ids = ids[np.argsort(-self.lengths[ids], kind="stable")]
             handle.write(f">{group.name}\n".encode())
             wrapped = _Wrapped(handle)
-            for i, name in enumerate(self.names[ids].tolist()):
-                bases = _bases(self.data, self._records[name])
+            for i, bases in enumerate(self._bases_of(ids)):
                 if i and self.spacer:
                     wrapped.write(self.spacer)
                 wrapped.write(bases)
@@ -888,6 +931,15 @@ class _Writer:
             self.records += 1
             return
         head = b">" if prefix is None else f">{prefix}{SINGLE_FILE_SEPARATOR}".encode()
+        if self.stored is not None:
+            from metacooler.io.sequences import wrapped as lines
+
+            names = self.names[ids].tolist()
+            for name, bases in zip(names, self.stored.bases(ids), strict=True):
+                handle.write(head + f"{name}\n".encode() + lines(bases))
+            self.bases += int(self.lengths[ids].sum())
+            self.records += len(ids)
+            return
         for name in self.names[ids].tolist():
             record = self._records[name]
             body = self.data[record.start : record.end]
@@ -896,6 +948,14 @@ class _Writer:
             handle.write(head + body[1:])
         self.bases += int(self.lengths[ids].sum())
         self.records += len(ids)
+
+    def _bases_of(self, ids: np.ndarray) -> Iterable[bytes]:
+        """The bases of the contigs of *ids*, in that order."""
+        if self.stored is not None:
+            return self.stored.bases(ids)
+        return (
+            _bases(self.data, self._records[name]) for name in self.names[ids].tolist()
+        )
 
 
 def _write_files(plan: Sequence[tuple[Path, Callable[[BinaryIO], None]]]) -> None:

@@ -9,6 +9,32 @@ may break the interface, a patch release never does.
 
 ### Added
 
+- **The sequences of the contigs, stored in the map: a map needs no assembly
+  beside it.** `create pairs --fasta` and `create cool --fasta` (new) store
+  the bases of the map's contigs in a new optional group, `/sequences`: as
+  the assembly has them — upper and lower case, N and every other symbol —
+  packed four to a byte as a UCSC `.2bit` file packs them (44 MB for an
+  assembly of 174 Mbp), with the md5 of each contig, the contigs of the map
+  alone. `--no-sequences` stores the md5s alone, a few bytes per contig,
+  which name the assembly without holding it. `MetaCooler.sequences` reads
+  them back by name (`fetch`, `items`); `metacooler fasta` writes the contigs
+  of each genome or cluster from them when it is given no `--fasta`, which is
+  no longer required, and checks an assembly it is given against their md5s.
+  A new command, `metacooler sequences`, stores them in a map from its
+  assembly (`add`, `--md5-only`; `metacooler.write_sequences`), checks them
+  or an assembly against them (`check [--fasta]`;
+  `metacooler.check_assembly`), writes them as one FASTA or `.2bit` file
+  (`export`; `metacooler.export_sequences`) and removes them (`drop`;
+  `metacooler.drop_sequences`); `add` and `drop` write the map anew, so that
+  no byte of the bases they replace or remove is left in it. `metacooler
+  check --deep` checks the md5 of each contig's bases. `reassign`,
+  `binnify --level contig`, `zoomify` (each level holds its own) and `merge`
+  (which refuses inputs whose sequences differ) carry them with the contigs.
+  `scaffolds export -o` writes the sequences of the scaffolds from them when
+  it is given no `--fasta`, and `summary` and `tree` show them. `from_pairs`
+  and `from_cool` take `fasta=`, `sequences=` and `temp_dir=` (where a
+  compressed assembly is copied plain). A map without the group is read and
+  written as before. See [the format](format.md#sequences).
 - **Link sets: links between a map's genomes, contigs and clusters, stored in
   the map.** A tool that finds links between the units of a map — the
   genomes that host a mobile element, a cluster of a clustering round
@@ -257,8 +283,14 @@ may break the interface, a patch release never does.
 - **The help groups the commands that store results in a map**: *Edit an
   existing map* holds `reassign`, `annotate`, `normalize` and `metadata`, and
   a new group, *Store results in a map*, holds `clusters`, `links`,
-  `dendrogram`, `scaffolds`, `markers` and `taxonomy`; the command reference
-  follows. ([#46](https://github.com/js2264/metacooler/pull/46))
+  `dendrogram`, `scaffolds`, `markers` and `taxonomy` (and `sequences`); the
+  command reference follows. ([#46](https://github.com/js2264/metacooler/pull/46))
+- **`create pairs --fasta` stores the sequences of the contigs by default**
+  (see above): a map grows by a quarter of a byte per base of its contigs.
+  `--no-sequences` stores their md5s alone; a map made without `--fasta`
+  stores neither. An assembly whose sequences cannot be stored (a contig with
+  another number of bases than its length in the map, a byte that is no base)
+  leaves the map without them, with a warning.
 - **`reassign` keeps the dendrograms and the links that still hold.** It
   dropped every dendrogram, and every link set found from the assignment, once
   a contig changed genome. It now keeps the dendrograms of the genomes that

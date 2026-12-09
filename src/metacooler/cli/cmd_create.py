@@ -22,7 +22,8 @@ def shared_options(*, qc_threshold: int, qc_threshold_help: str):
 
     Adds: ``-o/--output``, ``--contigs``, ``--contigs-format``, ``--genomes``,
     ``--genomes-format``, ``--filter``, ``--metadata``, ``--qc/--no-qc``,
-    ``--qc-threshold``, ``-f/--force``, ``-v/--verbose``, ``-q/--quiet``.
+    ``--qc-threshold``, ``--sequences/--no-sequences``, ``-f/--force``,
+    ``-v/--verbose``, ``-q/--quiet``.
 
     The filter/force/verbose/quiet options come from
     :mod:`metacooler.cli._options` so they stay identical to every other
@@ -97,6 +98,21 @@ def shared_options(*, qc_threshold: int, qc_threshold_help: str):
                 "Distance splitting short- from long-range intra-contig "
                 f"contacts, {qc_threshold_help} Accepts [cyan]bp/kb/Mb/Gb[/cyan] "
                 "suffixes."
+            ),
+        ),
+        click.option(
+            "--sequences/--no-sequences",
+            default=True,
+            show_default=True,
+            help=(
+                "Store the sequences of the contigs from [cyan]--fasta[/cyan] "
+                "in the map ([cyan]/sequences[/cyan]), so that "
+                "[cyan]metacooler fasta[/cyan], [cyan]metacooler sequences "
+                "export[/cyan] and MetaTOR need no assembly but the map: about "
+                "a quarter of a byte per base. [cyan]--no-sequences[/cyan] "
+                "stores the md5 of each contig's bases alone, which names the "
+                "assembly without holding it. Without [cyan]--fasta[/cyan], "
+                "neither."
             ),
         ),
         force_option,

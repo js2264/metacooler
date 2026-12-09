@@ -64,6 +64,7 @@ def test_a_map_of_little(mapped: Path):
     assert lines["Dendrograms"] == ("✗", "metacooler dendrogram")
     assert lines["Markers"][0] == "✗"
     assert lines["Taxonomy"] == ("✗", "metacooler taxonomy add")
+    assert lines["Sequences"] == ("✗", "metacooler sequences add, or create --fasta")
     assert lines["Aggregates"] == ("✗", "metacooler annotate --aggregate")
     assert lines["Weights"] == ("✗", "metacooler normalize")
     assert lines["QC"][0] == "✔"

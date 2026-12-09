@@ -124,6 +124,7 @@ from metacooler.io.links import (
 )
 from metacooler.io.markers import carry_markers
 from metacooler.io.scaffolds import carry_scaffolds, drop_stale_scaffolds
+from metacooler.io.sequences import carry_sequences
 from metacooler.io.staging import (
     copy_fresh,
     locked_when_inplace,
@@ -166,6 +167,7 @@ from metacooler.schema import (
     LINKS_GROUP,
     MARKERS_GROUP,
     SCAFFOLDS_GROUP,
+    SEQUENCES_GROUP,
     TAXONOMY_GROUP,
     ContigOrderStrategy,
     Layout,
@@ -998,6 +1000,7 @@ _REGROUP_ROOT_MEMBERS = frozenset(
         SCAFFOLDS_GROUP,
         MARKERS_GROUP,
         TAXONOMY_GROUP,
+        SEQUENCES_GROUP,
     }
 )
 _REGROUP_ROOT_ATTRS = frozenset(
@@ -1293,8 +1296,8 @@ def _rewrite_regrouped(
     # keep their contigs, when a contig moved. So do the link sets: of those
     # that depend on the assignment, the links that still hold, when a contig
     # moved; the scaffolds of the genomes that keep their contigs; the marker
-    # genes, which are of the contigs alone; and the lineage of each genome
-    # that keeps its contigs, which follows them.
+    # genes and the sequences, which are of the contigs alone; and the lineage
+    # of each genome that keeps its contigs, which follows them.
     new_row = pd.Index(contig_order).get_indexer(mc.contigs["name"].astype(str))
     genome_map = pd.Index(genomes["name"].astype(str)).get_indexer(
         mc.genomes["name"].astype(str)
@@ -1330,6 +1333,7 @@ def _rewrite_regrouped(
         )
         carry_scaffolds(src, dst, contig_map=new_row, weights=stale)
         carry_markers(src, dst, contig_map=new_row)
+        carry_sequences(src, dst, contig_map=new_row)
         carry_taxonomy(src, dst)
 
 
