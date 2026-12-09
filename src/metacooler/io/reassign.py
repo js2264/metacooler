@@ -88,6 +88,7 @@ from metacooler.io.colspec import CONTIGS_FORMAT_DEFAULT, GENOMES_FORMAT_DEFAULT
 from metacooler.io.columns import (
     blank_rows,
     is_own_genome_column,
+    mark_aggregates,
     mark_labels,
     named,
     result_columns,
@@ -1296,6 +1297,7 @@ def _rewrite_regrouped(
     with mc.open() as src, h5py.File(target, "r+") as dst:
         restore_weight_attrs(dst["bins"], carried_attrs)
         mark_labels(dst["genomes"], labels)
+        mark_aggregates(dst["contigs"], mc.aggregates)
         copy_clusters(src, dst, new_row, contigs["length"].to_numpy(np.int64))
         if not assignment_changed:
             carry_dendrograms(src, dst, genome_map=genome_map, contig_map=new_row)

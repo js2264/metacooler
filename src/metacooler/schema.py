@@ -97,6 +97,111 @@ GENOME_FINGERPRINT = "fingerprint"
 #: docs/format.md#results-and-labels).
 LABEL_ATTR = "label"
 
+#: The ``/contigs`` attribute of a column whose values metacooler aggregates
+#: per genome and per cluster, on read (see docs/format.md#aggregates): a list
+#: of :data:`AGGREGATE_KINDS`.
+AGGREGATE_ATTR = "aggregate"
+#: How a column is aggregated: ``mean``, the mean of a group's contigs
+#: weighted by their lengths (a GC content, a depth); ``sum``, their sum (a
+#: count of sites); ``share``, besides one of those, the group's share of the
+#: map's total, in percent -- of length times value for a mean (a depth's
+#: share is the group's relative abundance), of the value for a sum.
+AGGREGATE_KINDS = ("mean", "sum", "share")
+#: The suffix of the column of a ``share``.
+AGGREGATE_SHARE_SUFFIX = "_share"
+
+
+def aggregate_names(column: str, kinds: Sequence[str]) -> list[str]:
+    """The columns an aggregate of *column* computes: *column* (its mean or
+    its sum), then ``<column>_share`` for a share."""
+    share = AGGREGATE_KINDS[2] in kinds
+    return [column, *([f"{column}{AGGREGATE_SHARE_SUFFIX}"] if share else [])]
+
+
+def check_aggregates(
+    aggregates: Mapping[str, Sequence[object]],
+) -> dict[str, list[str]]:
+    """Aggregates of ``/contigs`` columns, checked: each one of ``mean`` and
+    ``sum``, and ``share`` or not; of a column that is not one of
+    metacooler's own; computing columns that no other statistic of a group,
+    nor another aggregate, is named as.
+
+    Args:
+        aggregates: The kinds of each column, by name.
+
+    Returns:
+        The kinds of each column, in the order of :data:`AGGREGATE_KINDS`.
+
+    Raises:
+        ValueError: Naming what is not so.
+    """
+    from metacooler.stats import LENGTH_COLUMNS, MARKER_COLUMNS
+
+    out: dict[str, list[str]] = {}
+    for column, given in aggregates.items():
+        kinds = [str(kind) for kind in given]
+        unknown = [kind for kind in kinds if kind not in AGGREGATE_KINDS]
+        if unknown:
+            raise ValueError(
+                f"Contig column {column!r}: {', '.join(map(repr, unknown))} is no "
+                f"aggregate; they are {', '.join(AGGREGATE_KINDS)}."
+            )
+        base = [kind for kind in AGGREGATE_KINDS[:2] if kind in kinds]
+        if len(base) != 1:
+            raise ValueError(
+                f"Contig column {column!r} is aggregated as its mean or its sum, "
+                f"one of the two (and its share, or not): got {kinds or 'none'}."
+            )
+        if column in reserved_columns("contigs"):
+            raise ValueError(
+                f"Contig column {column!r} is metacooler's own: it aggregates "
+                "none of its columns."
+            )
+        out[column] = [
+            *base,
+            *([AGGREGATE_KINDS[2]] if AGGREGATE_KINDS[2] in kinds else []),
+        ]
+    names = [
+        name for column, kinds in out.items() for name in aggregate_names(column, kinds)
+    ]
+    statistics = {*LENGTH_COLUMNS, *MARKER_COLUMNS}
+    clash = sorted(
+        {name for name in names if name in statistics or names.count(name) > 1}
+    )
+    if clash:
+        raise ValueError(
+            f"The aggregates of the contig columns would compute {', '.join(map(repr, clash))}, "
+            "named as another statistic of a group: rename the column."
+        )
+    return out
+
+
+def contig_aggregates(contigs: h5py.Group) -> dict[str, list[str]]:
+    """The aggregates of a ``/contigs`` group: the kinds of each column that
+    has some, in table order.
+
+    Raises:
+        MetaCoolerFormatError: If one is not what :func:`check_aggregates`
+            says, or is of a column that does not hold numbers.
+    """
+    found: dict[str, list[str]] = {}
+    for name, column in contigs.items():
+        if not isinstance(column, h5py.Dataset) or AGGREGATE_ATTR not in column.attrs:
+            continue
+        path = f"/contigs/{name}"
+        found[name] = _text_list_attr(column, AGGREGATE_ATTR, path)
+        if column.dtype.kind not in "biuf":
+            raise MetaCoolerFormatError(
+                f"{path} attrs[{AGGREGATE_ATTR!r}] aggregates a column that does "
+                f"not hold numbers ({column.dtype})"
+            )
+    try:
+        return check_aggregates(found)
+    except ValueError as exc:
+        raise MetaCoolerFormatError(
+            f"/contigs attrs[{AGGREGATE_ATTR!r}]: {exc}"
+        ) from exc
+
 
 def reserved_columns(table: str) -> tuple[str, ...]:
     """The columns metacooler keeps of a table, in the order every table of a
@@ -2567,8 +2672,10 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
         # --- per-group column lengths must agree, then cross-check counts ---
         n_genomes = _table_length(g, "genomes")
         n_contigs = _table_length(c, "contigs")
-        # --- the labels and the fingerprints of /genomes ---
+        # --- the labels and the fingerprints of /genomes, the aggregates
+        # of /contigs ---
         _check_genome_columns(g)
+        contig_aggregates(c)
         n_bins = _table_length(b, "bins")
         n_pixels = _table_length(p, "pixels")
         if n_pixels == 0:

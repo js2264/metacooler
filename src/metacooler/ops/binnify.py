@@ -815,10 +815,11 @@ def _write_rebinned_metacool(
     # is carried. So do the link sets and the scaffolds. The marker genes are
     # of the contigs alone: carried with them. The lineages of the genomes are
     # of their sequences, which both keep. The labels of /genomes
-    # (metacooler.io.columns) name the same genomes: they are marked again.
+    # (metacooler.io.columns) name the same genomes: they are marked again; so
+    # are the aggregates of the contig columns, binned by contig.
     if source_uri:
         from metacooler.io.clusters import copy_clusters
-        from metacooler.io.columns import label_columns, mark_labels
+        from metacooler.io.columns import label_columns, mark_aggregates, mark_labels
         from metacooler.io.dendrograms import (
             carry_dendrograms,
             stale_dendrograms,
@@ -832,7 +833,12 @@ def _write_rebinned_metacool(
         )
         from metacooler.io.taxonomy import carry_taxonomy
         from metacooler.io.weights import weight_columns
-        from metacooler.schema import LINKS_GROUP, MARKERS_GROUP, SCAFFOLDS_GROUP
+        from metacooler.schema import (
+            LINKS_GROUP,
+            MARKERS_GROUP,
+            SCAFFOLDS_GROUP,
+            contig_aggregates,
+        )
         from metacooler.uri import parse_uri
 
         source_path, source_group = parse_uri(str(source_uri))
@@ -841,6 +847,7 @@ def _write_rebinned_metacool(
             source = fs[key] if key else fs
             mark_labels(f["genomes"], label_columns(source["genomes"]))
             if level == "contig":
+                mark_aggregates(f["contigs"], contig_aggregates(source["contigs"]))
                 copy_clusters(source, f)
             elif CLUSTERS_GROUP in source:
                 logger.warning(

@@ -13,12 +13,19 @@ of its contigs, summed, and its quality needs no gene to be found again
 weighted forms, in each marker set, the set kept being the one with the
 highest weighted completeness, the first of the map's sets on a tie.
 
+A ``/contigs`` column a tool declares an aggregate of (a GC content, a
+depth, a count of sites: see docs/format.md#aggregates) gives each group its
+mean, weighted by length, or its sum, and its share of the map's total
+(:func:`aggregate_stats`).
+
 Every function takes the groups as their members: two arrays, the group and
 the contig of each member (a contig may be in several groups, once in each),
 and the number of groups; and returns one row per group.
 """
 
 from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
 
 import numpy as np
 import pandas as pd
@@ -58,6 +65,75 @@ def _members(
     if contig.size and (contig.min() < 0 or contig.max() >= n_contigs):
         raise ValueError(f"A member's contig is not a contig of [0, {n_contigs}).")
     return group, contig
+
+
+def aggregate_stats(
+    group: np.ndarray,
+    contig: np.ndarray,
+    n_groups: int,
+    lengths: np.ndarray,
+    values: Mapping[str, np.ndarray],
+    aggregates: Mapping[str, Sequence[str]],
+) -> pd.DataFrame:
+    """The aggregates of contig columns of each group of contigs.
+
+    A ``mean`` is the mean of the group's contigs, weighted by their lengths;
+    a ``sum``, their sum; a ``share``, the group's part of the map's total, in
+    percent: of length times value for a mean, of the value for a sum. A
+    contig without a value (``NaN``) counts for nothing, its length neither;
+    a group without a value has none (``NaN``), nor has a share of a map whose
+    total is not positive.
+
+    Args:
+        group: The group of each member.
+        contig: The contig of each member.
+        n_groups: How many groups there are.
+        lengths: The length of each contig of the map.
+        values: The values of each column aggregated, one per contig of the
+            map.
+        aggregates: The kinds of each column, as
+            :func:`metacooler.schema.check_aggregates` gives them.
+
+    Returns:
+        One row per group: for each column, in order, the column (its mean
+        or its sum), then ``<column>_share`` for a share; as float64.
+    """
+    from metacooler.schema import aggregate_names
+
+    lengths = np.asarray(lengths, dtype=np.float64)
+    group, contig = _members(group, contig, n_groups, len(lengths))
+    out: dict[str, np.ndarray] = {}
+    for column, kinds in aggregates.items():
+        value = np.asarray(values[column], dtype=np.float64)
+        known = ~np.isnan(value)
+        if "mean" in kinds:
+            mass = np.where(known, lengths * np.where(known, value, 0.0), 0.0)
+            weight = np.where(known, lengths, 0.0)
+        else:
+            mass = np.where(known, value, 0.0)
+            weight = known.astype(np.float64)
+        total = np.bincount(group, weights=mass[contig], minlength=n_groups)
+        held = (
+            np.bincount(
+                group, weights=known[contig].astype(np.float64), minlength=n_groups
+            )
+            > 0
+        )
+        names = aggregate_names(column, kinds)
+        own = np.full(n_groups, np.nan)
+        if "mean" in kinds:
+            sizes = np.bincount(group, weights=weight[contig], minlength=n_groups)
+            np.divide(total, sizes, out=own, where=held & (sizes > 0))
+        else:
+            own[held] = total[held]
+        out[names[0]] = own
+        if len(names) > 1:
+            whole = float(mass.sum())
+            share = np.full(n_groups, np.nan)
+            if whole > 0:
+                share[held] = 100.0 * total[held] / whole
+            out[names[1]] = share
+    return pd.DataFrame(out, index=pd.RangeIndex(n_groups))
 
 
 def length_stats(

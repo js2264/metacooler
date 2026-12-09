@@ -223,6 +223,24 @@ may break the interface, a patch release never does.
   [the commands](cli.md#results).
   ([#46](https://github.com/js2264/metacooler/pull/46))
 
+- **Aggregates: a genome's and a cluster's GC content, depth and relative
+  abundance, computed from the columns of its contigs.** A `/contigs` column
+  of numbers may say how metacooler aggregates it, in its HDF5 attribute
+  `aggregate`: `mean`, weighted by length (a GC content, a depth), or `sum`
+  (a count of sites), and `share`, the group's share of the map's total, in
+  percent (of length × depth: its relative abundance). `annotate --aggregate
+  gc=mean --aggregate depth=mean,share` (`annotate(aggregates={...})`)
+  declares them, `MetaCooler.aggregates` reads them back, and
+  `genome_stats()`, `cluster_stats()` and `group_stats()` end with them
+  (`gc`, `depth`, `depth_share`), as `dump -t genomes` and `-t clusters` do;
+  `--filter "genomes.gc > 0.6"` reads them and `tree` lists them. Computed
+  from the contigs each time the map is read, they follow a `reassign`.
+  A column keeps its aggregates when `annotate` replaces its values, and the
+  writers that write `/contigs` anew declare them again; `validate()` checks
+  them. Before, only metaTOR's own readers computed a genome's GC content and
+  abundance. See [the format](format.md#aggregates).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
 ### Changed
 
 - **The help groups the commands that store results in a map**: *Edit an

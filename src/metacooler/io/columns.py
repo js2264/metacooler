@@ -20,13 +20,17 @@ nothing about it looks stale.
 what was measured of a contig holds of it whatever genome it is in.
 
 ``annotate --label`` marks the columns it names labels, and
-:attr:`metacooler.MetaCooler.labels` reads them back.
+:attr:`metacooler.MetaCooler.labels` reads them back. A ``/contigs`` column
+may say how metacooler aggregates it per genome and per cluster, on read
+(its ``aggregate`` attribute, see docs/format.md#aggregates):
+``annotate --aggregate`` declares it, and the writers that rebuild
+``/contigs`` declare it again (:func:`mark_aggregates`).
 """
 
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 import h5py
@@ -36,6 +40,7 @@ import pandas as pd
 from metacooler.fingerprints import genome_fingerprints
 from metacooler.qc import is_qc_column
 from metacooler.schema import (
+    AGGREGATE_ATTR,
     GENOME_FINGERPRINT,
     LABEL_ATTR,
     ordered_columns,
@@ -82,6 +87,24 @@ def mark_labels(genomes: h5py.Group, names: Iterable[str]) -> None:
         node = genomes.get(name)
         if isinstance(node, h5py.Dataset) and not is_own_genome_column(name):
             node.attrs[LABEL_ATTR] = True
+
+
+def mark_aggregates(
+    contigs: h5py.Group, aggregates: Mapping[str, Sequence[str]]
+) -> None:
+    """Declare the aggregates of the columns of a ``/contigs`` group (see
+    docs/format.md#aggregates): of those it holds, an empty list removing a
+    column's."""
+    for name, kinds in aggregates.items():
+        node = contigs.get(name)
+        if not isinstance(node, h5py.Dataset):
+            continue
+        if kinds:
+            node.attrs[AGGREGATE_ATTR] = np.array(
+                list(kinds), dtype=h5py.string_dtype()
+            )
+        elif AGGREGATE_ATTR in node.attrs:
+            del node.attrs[AGGREGATE_ATTR]
 
 
 def result_columns(columns: Iterable[object], labels: Iterable[str]) -> list[str]:

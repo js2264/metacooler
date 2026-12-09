@@ -818,8 +818,9 @@ metacooler computes the statistics of a group of contigs from its contigs as
 they are, each time it is read, and never stores them: `MetaCooler.genome_stats()`,
 `cluster_stats(round)` and `group_stats(groups)` give them, one row per
 genome, cluster or group, and `metacooler dump -t genomes` and `-t clusters`
-end with them (a stored column of the same name is shown instead). The
-arithmetic is `metacooler.stats`'.
+end with them (a stored column of the same name is shown instead): those of
+the lengths, those of the markers, and the [aggregates](#aggregates) of the
+contig columns that declare some. The arithmetic is `metacooler.stats`'.
 
 | Column | Description |
 |--------|-------------|
@@ -843,6 +844,35 @@ decimals as Python's `round` does:
 | `markers_exact` | Whether the group's contigs were called together, as one genome, with no other contig (one `called_in`, which no other contig shares): its quality is then the one the tool found, whose gene caller trained on exactly those contigs. |
 
 A group without a present marker has 0 for the four numbers.
+
+#### Aggregates { #aggregates }
+
+A `/contigs` column of numbers may say how metacooler aggregates it per
+group, in its HDF5 attribute **`aggregate`**, a list of text: `mean`, the
+mean of the group's contigs weighted by their lengths (a GC content, a
+depth), or `sum`, their sum (a count of sites); and `share`, besides, the
+group's share of the map's total, in percent — of length × value for a mean,
+so that a depth's share is the group's relative abundance, of the value for a
+sum. The statistics then end with them, a column each, in the order of
+`/contigs`:
+
+| Column | Description |
+|--------|-------------|
+| `<column>` | The mean (weighted by length) or the sum of the group's contigs. |
+| `<column>_share` | The group's part of the map's total, in percent, for a `share`. |
+
+A contig without a value (`NaN`) counts for nothing, nor does its length; a
+group without a value has none, nor a share of a map whose total is not
+positive. `annotate --aggregate COLUMN=HOW` declares them
+(`annotate(aggregates={...})`), `MetaCooler.aggregates` reads them back, and
+`dump`, the `--filter` of every command and `tree` read the columns they
+make. A column keeps its aggregates when `annotate` replaces its values, and
+loses them when it is dropped; every writer that copies `/contigs` keeps the
+attribute, and those that write it anew from its values (a re-grouping
+`reassign`, `binnify` by contig, `zoomify`) declare it again. `validate()`
+refuses an aggregate of a column of metacooler's own (`name`, `length`,
+`genome_id`, the QC columns) or of text, one that is neither a mean nor a
+sum, or one that would compute a column named as another statistic.
 
 ### `/taxonomy` group { #taxonomy }
 

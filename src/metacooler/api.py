@@ -35,7 +35,9 @@ from metacooler.schema import (
     TAXONOMY_GROUP,
     _decode_table_group,
     _decode_text,
+    aggregate_names,
     cluster_rounds,
+    contig_aggregates,
     dendrogram_attributes,
     link_end_round,
     link_end_words,
@@ -1337,20 +1339,71 @@ class MetaCooler:
                 return None
             return stored_markers(grp)
 
+    @property
+    def aggregates(self) -> dict[str, list[str]]:
+        """The ``/contigs`` columns metacooler aggregates per genome and per
+        cluster, with how: ``mean`` (weighted by length) or ``sum``, and
+        ``share`` (of the map's total), by column (see
+        docs/format.md#aggregates). ``annotate --aggregate`` declares them;
+        :meth:`genome_stats`, :meth:`cluster_stats` and :meth:`group_stats`
+        compute them. Read once and kept, and checked on every read as
+        :attr:`genomes` is.
+
+        Returns:
+            The kinds of each column, in table order; empty without any.
+        """
+        return copy.deepcopy(self._aggregates)
+
+    @_cached
+    def _aggregates(self) -> dict[str, list[str]]:
+        with self.open() as grp:
+            return contig_aggregates(grp["contigs"])
+
+    def _stat_names(self) -> list[str]:
+        """The statistics :meth:`genome_stats` computes, in order: those of
+        the lengths, those of the markers when the map shows markers, and the
+        aggregates."""
+        from metacooler.stats import LENGTH_COLUMNS, MARKER_COLUMNS
+
+        return [
+            *LENGTH_COLUMNS,
+            *(MARKER_COLUMNS if self._stored_markers is not None else ()),
+            *(
+                name
+                for column, kinds in self._aggregates.items()
+                for name in aggregate_names(column, kinds)
+            ),
+        ]
+
     def _stats_of(
         self, group: np.ndarray, contig: np.ndarray, n_groups: int
     ) -> pd.DataFrame:
         """The statistics of groups of contigs given by their members (the
         group and the contig row of each, a contig once in a group): the
-        length statistics, and the marker ones when the map shows markers."""
-        from metacooler.stats import length_stats, marker_stats
+        length statistics, the marker ones when the map shows markers, and
+        the aggregates of the contig columns that have some."""
+        from metacooler.stats import aggregate_stats, length_stats
 
+        aggregates = self._aggregates
         with self.open() as grp:
             lengths = grp["contigs"]["length"][()]
-        out = length_stats(group, contig, n_groups, lengths)
+            values = {column: grp["contigs"][column][()] for column in aggregates}
+        parts = [length_stats(group, contig, n_groups, lengths)]
         stored = self._stored_markers
-        if stored is None:
-            return out
+        if stored is not None:
+            parts.append(self._marker_stats_of(group, contig, n_groups, stored))
+        if aggregates:
+            parts.append(
+                aggregate_stats(group, contig, n_groups, lengths, values, aggregates)
+            )
+        return pd.concat(parts, axis=1) if len(parts) > 1 else parts[0]
+
+    def _marker_stats_of(
+        self, group: np.ndarray, contig: np.ndarray, n_groups: int, stored: _Stored
+    ) -> pd.DataFrame:
+        """The marker statistics of groups of contigs (see :meth:`_stats_of`)."""
+        from metacooler.stats import marker_stats
+
         hits = pd.DataFrame(
             {
                 "contig_id": stored.contig,
@@ -1358,7 +1411,7 @@ class MetaCooler:
                 "count": stored.count,
             }
         )
-        markers = marker_stats(
+        return marker_stats(
             group,
             contig,
             n_groups,
@@ -1369,7 +1422,6 @@ class MetaCooler:
             stored.n_genes,
             stored.called_in,
         )
-        return pd.concat([out, markers], axis=1)
 
     def genome_stats(self) -> pd.DataFrame:
         """The statistics of each genome, computed from its contigs as they
@@ -1384,7 +1436,10 @@ class MetaCooler:
         ``n_genes``, the genes called on its contigs (``-1`` when one's is
         unknown), and ``markers_exact``, whether its contigs were called
         together, as one genome, with no other contig: its quality is then the
-        one the tool found.
+        one the tool found. Then the aggregates of the contig columns that have
+        some (:attr:`aggregates`): a column's mean (weighted by length) or
+        sum, named as the column, and ``<column>_share``, the genome's share
+        of the map's total, in percent.
 
         Read once and kept, and checked on every read as :attr:`genomes` is.
 

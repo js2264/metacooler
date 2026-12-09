@@ -582,7 +582,7 @@ scaffolds, marker genes, lineages — are [below](#results).
 | Command | What it changes | Cost |
 |---------|-----------------|------|
 | [`reassign`](#reassign) | Which genome each contig belongs to — moving contigs, merging or splitting MAGs, renaming a genome, unbinning contigs — and everything that follows from it: the `/genomes` rows and their ids, the per-genome QC counts, and possibly the contig layout; the new genomes are recorded as a [curation round](#reassign-curation). | Seconds when the contigs keep their places (plus a copy of the file, in place or not); a rewrite of every pixel when restoring a genome-grouped layout means moving them ([why](#reassign-layout)). |
-| [`annotate`](#annotate) | The extra columns of `/genomes` and `/contigs` — completeness, taxonomy, depth, sample, … — and which columns of `/genomes` are [labels](format.md#results-and-labels); never the assignment or the columns metacooler computes from it. | Seconds, plus a copy of the file in place. |
+| [`annotate`](#annotate) | The extra columns of `/genomes` and `/contigs` — completeness, taxonomy, depth, sample, … — which columns of `/genomes` are [labels](format.md#results-and-labels), and how `/contigs` columns are [aggregated](format.md#aggregates) per genome; never the assignment or the columns metacooler computes from it. | Seconds, plus a copy of the file in place. |
 | [`normalize`](#normalize) | A weight column of `/bins` — ICE (by default genome by genome), NormCC or HiCzin — and never a pixel. Any other tool's normalization is stored the same way, from Python. | One pass over the pixels (tens for `ice`), plus a copy of the file and its full validation. |
 | [`metadata`](#metadata) | The free-form `metadata` attribute: sample, enzyme, sequencing run, … | A copy of the file. |
 
@@ -1004,6 +1004,7 @@ metacooler annotate METACOOL_PATH [--genomes T] [--contigs T] [OPTIONS] (-o OUT 
 | `--missing` | `keep` | For a replaced column, what the rows the table does not list get. `keep`: their current value, so a short table is a patch. `na`: an empty value, so the table is authoritative. |
 | `--unmatched` | `warn` | What to do with the rows of a table that name no genome or contig of the map. `warn`: ignore them with a warning. `ignore`: ignore them silently (logged at debug level). `error`: refuse the tables before anything is written. A table that matches nothing at all is refused whatever this says. |
 | `--label` | — | Make these `/genomes` columns labels (comma-separated or repeated, as `<name>` or `genomes.<name>`): what you call the genomes — a sample, a note — which [`reassign`](#reassign) keeps when a genome's contigs change. A column the tables give, or one the map holds. Every other column is a result, which it empties then. See [Results and labels](#annotate-labels). |
+| `--aggregate` | — | Aggregate a `/contigs` column of numbers per genome and per cluster, on read (repeatable, `COLUMN=HOW`): `gc=mean`, its mean weighted by length; `sites=sum`, its sum; `depth=mean,share`, and the share of the map's total, in percent (a depth's share is the relative abundance); `gc=none` stops. A column the tables give, or one the map holds; it keeps its aggregates when its values are replaced. See [Aggregates](#annotate-aggregates). |
 | `-o, --output` | — | Write an annotated copy here. Required unless `--inplace`. |
 | `--inplace` | off | Edit `METACOOL_PATH` itself. |
 | `-f, --force` | off | Overwrite the output if it already exists (only once the new file validates). An input is never overwritten. |
@@ -1066,6 +1067,24 @@ How rows and columns are matched:
 - **ASCII in `/contigs`.** cooler reads every `/contigs` column, so a non-ASCII
   value there is refused before anything is written; `/genomes` metadata may
   hold any text.
+
+#### Aggregates { #annotate-aggregates }
+
+A column of `/contigs` says something of each contig: a GC content, a depth,
+a count of restriction sites. `--aggregate` says how to say it of a group of
+contigs — a genome, a cluster —, and metacooler then computes it whenever the
+map is read, from the contigs as they are: `dump -t genomes` and
+`-t clusters` end with it, `--filter "genomes.gc > 0.6"` reads it, `tree`
+lists it among the columns computed on read. Never stored, it never goes
+stale: a `reassign` moves it with the contigs. See
+[the format](format.md#aggregates).
+
+```bash
+# GC and depth, from a contigs table; a genome's GC and depth, and its relative abundance
+metacooler annotate gut.metacool --inplace --contigs contigs.tsv \
+    --aggregate gc=mean --aggregate depth=mean,share
+metacooler dump gut.metacool -t genomes      # ... gc  depth  depth_share
+```
 
 #### Results and labels { #annotate-labels }
 

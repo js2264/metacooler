@@ -342,11 +342,13 @@ def test_annotate_label_on_the_command_line(mapped: Path, tmp_path):
     assert MetaCooler(mapped).labels == ["sample", "colour"]
     result = CliRunner().invoke(cli, ["annotate", str(mapped), "--inplace"])
     assert result.exit_code != 0
-    assert "pass --genomes, --contigs, --drop or --label" in flat(result.output)
+    assert "pass --genomes, --contigs, --drop, --label or --aggregate" in flat(
+        result.output
+    )
 
 
 def test_annotate_with_nothing_to_do_says_what_it_takes(mapped: Path):
-    with pytest.raises(ValueError, match="columns to drop, or labels"):
+    with pytest.raises(ValueError, match="columns to drop, labels, or aggregates"):
         annotate(mapped, inplace=True)
 
 

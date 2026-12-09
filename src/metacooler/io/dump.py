@@ -249,9 +249,8 @@ def computed_columns(mc: MetaCooler) -> dict[str, list[str]]:
         computes none is left out.
     """
     from metacooler.schema import CLUSTER_GENOME_COLUMN
-    from metacooler.stats import LENGTH_COLUMNS, MARKER_COLUMNS
 
-    stats = [*LENGTH_COLUMNS, *(MARKER_COLUMNS if mc.markers is not None else ())]
+    stats = mc._stat_names()
     stored = set(genomes_view(mc.genomes).columns)
     out = {"genomes": [column for column in stats if column not in stored]}
     if mc.cluster_rounds:

@@ -1696,15 +1696,18 @@ def with_filtered_stats(
     from metacooler.filters import filters_for
 
     named = {filt.column for filt in filters_for(filters, table)}
+    if named <= set(frame.columns):
+        return frame
+    # The statistics are computed once a filter names a column *frame* does
+    # not store: those of the lengths and of the markers, and the aggregates
+    # of the contig columns, which only the map knows.
+    computed = stats()
     wanted = [
         column
-        for column in (*LENGTH_COLUMNS, *MARKER_COLUMNS)
+        for column in computed.columns
         if column in named and column not in frame.columns
     ]
-    if not wanted:
-        return frame
-    computed = stats()
-    return frame.join(computed[[c for c in wanted if c in computed.columns]])
+    return frame.join(computed[wanted]) if wanted else frame
 
 
 #: The columns ``dump`` computes from the map, besides the keys: a dump read
