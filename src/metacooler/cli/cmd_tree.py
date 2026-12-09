@@ -55,8 +55,10 @@ def cmd_tree(metacool_path: str, verbose: bool, quiet: bool) -> None:
         "markers",
         "taxonomy",
     )
-    # What dump leaves out of a map's tables, and the tree too.
-    _HIDDEN = {f"genomes/{GENOME_FINGERPRINT}"}
+    # What dump leaves out of a map's tables, and the tree too: the genomes'
+    # fingerprint, and the index of the markers that development versions
+    # wrote, which every reader ignores.
+    _HIDDEN = {f"genomes/{GENOME_FINGERPRINT}", "markers/indexes"}
 
     def _computed(uri: str) -> dict[str, list[str]]:
         """The columns computed on read of the map *uri*: none, said, for a

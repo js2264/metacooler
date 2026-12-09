@@ -1805,33 +1805,35 @@ _MARKER_TABLES = {
     MARKER_HITS: MARKER_HIT_COLUMNS,
     MARKER_CONTIGS: MARKER_CONTIG_COLUMNS,
 }
+#: The index of the hits of each contig that development versions of the
+#: format wrote, which nothing read: ignored where a map holds it, and left
+#: out by a write of the markers.
+_MARKER_LEFTOVER = "indexes"
 
 
-def _check_markers_structure(group: h5py.Group, n_contigs: int) -> None:
+def _check_markers_structure(group: h5py.Group) -> None:
     """The O(n_columns) checks of a ``/markers`` group (see :func:`validate`).
 
     A group whose tables of the contigs are not the map's size no longer
     matches the map (its digest says so, see :func:`unmatched_groups`): it is
-    not refused, and their size not checked.
+    not refused. An ``indexes`` group, which development versions of the
+    format wrote and nothing read, is ignored.
 
     Raises:
         MetaCoolerFormatError: If an attribute is not what
             :func:`markers_attributes` checks; the group holds anything but
-            its tables (``table``, ``hits`` and ``contigs``) and
-            ``indexes/contig_offset``; a table is not a group, lacks a column,
-            holds one of no table of the format, or columns of unequal
-            lengths; or, in a group of the map's size,
-            ``indexes/contig_offset`` does not bracket the hits.
+            its tables (``table``, ``hits`` and ``contigs``); or a table is not
+            a group, lacks a column, holds one of no table of the format, or
+            columns of unequal lengths.
     """
     path = f"/{MARKERS_GROUP}"
     markers_attributes(group)
     for name in group:
-        if name not in (*_MARKER_TABLES, "indexes"):
+        if name not in (*_MARKER_TABLES, _MARKER_LEFTOVER):
             raise MetaCoolerFormatError(
                 f"{path}/{name} is none of the members of {path}: "
-                f"{', '.join(_MARKER_TABLES)} and indexes"
+                f"{', '.join(_MARKER_TABLES)}"
             )
-    lengths = {}
     for name, columns in _MARKER_TABLES.items():
         table = group.get(name)
         if not isinstance(table, h5py.Group):
@@ -1847,25 +1849,7 @@ def _check_markers_structure(group: h5py.Group, n_contigs: int) -> None:
                 f"{path}/{name} holds columns that are none of its own "
                 f"({', '.join(columns)}): {', '.join(extra)}"
             )
-        lengths[name] = _table_length(table, f"{MARKERS_GROUP}/{name}")
-    indexes = group.get("indexes")
-    if not isinstance(indexes, h5py.Group) or "contig_offset" not in indexes:
-        raise MetaCoolerFormatError(f"Missing dataset: {path}/indexes/contig_offset")
-    extra = [name for name in indexes if name != "contig_offset"]
-    if extra:
-        raise MetaCoolerFormatError(
-            f"{path}/indexes holds {', '.join(extra)}: only contig_offset"
-        )
-    offsets = indexes["contig_offset"]
-    if lengths[MARKER_CONTIGS] != n_contigs or len(offsets) != n_contigs + 1:
-        # Of other contigs than the map's: not shown, not refused.
-        return
-    _check_offset_ends(
-        offsets,
-        f"{MARKERS_GROUP}/indexes/contig_offset",
-        n_contigs + 1,
-        lengths[MARKER_HITS],
-    )
+        _table_length(table, f"{MARKERS_GROUP}/{name}")
 
 
 def _check_markers(group: h5py.Group, n_contigs: int) -> None:
@@ -1877,9 +1861,8 @@ def _check_markers(group: h5py.Group, n_contigs: int) -> None:
             are not sorted by set, a set has no marker, or a set names a
             marker twice; a weight is not finite and greater than 0; a hit is
             of no contig or no marker, its count negative, or the hits are not
-            sorted by ``(contig_id, marker_id)``, each pair once;
-            ``indexes/contig_offset`` does not delimit the hits of each
-            contig; or a ``n_genes`` or ``called_in`` is below ``-1``.
+            sorted by ``(contig_id, marker_id)``, each pair once; or a
+            ``n_genes`` or ``called_in`` is below ``-1``.
     """
     path = f"/{MARKERS_GROUP}"
     attributes = markers_attributes(group)
@@ -1936,13 +1919,6 @@ def _check_markers(group: h5py.Group, n_contigs: int) -> None:
     if np.any(np.diff(key) <= 0):
         raise MetaCoolerFormatError(
             f"{where} is not sorted by (contig_id, marker_id), or repeats a pair"
-        )
-    offsets = np.asarray(group["indexes"]["contig_offset"][()], dtype=np.int64)
-    expected = np.zeros(n_contigs + 1, dtype=np.int64)
-    expected[1:] = np.cumsum(np.bincount(contig, minlength=n_contigs))
-    if not np.array_equal(offsets, expected):
-        raise MetaCoolerFormatError(
-            f"{path}/indexes/contig_offset does not delimit the hits of each contig"
         )
 
     contigs = group[MARKER_CONTIGS]
@@ -2646,7 +2622,7 @@ def validate(uri: str | Path, *, full: bool = True) -> None:
         if markers is not None:
             if not isinstance(markers, h5py.Group):
                 raise MetaCoolerFormatError("/markers is not a group")
-            _check_markers_structure(markers, n_contigs)
+            _check_markers_structure(markers)
 
         taxonomy = f.get(TAXONOMY_GROUP)
         if taxonomy is not None:

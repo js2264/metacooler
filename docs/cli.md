@@ -2490,7 +2490,9 @@ metacooler tree gut_T0.metacool
 A map's tables are shown as [`dump`](#dump) shows them:
 
 - `/genomes/fingerprint`, which only metacooler reads (see
-  [Fingerprints](format.md#fingerprints)), is left out.
+  [Fingerprints](format.md#fingerprints)), is left out, and so is the
+  `/markers/indexes` group that development versions wrote, which every
+  reader ignores.
 - `/genomes`, `/clusters/table` and `/scaffolds/sequences` end with the
   columns that `dump` computes for them each time it reads the map, which the
   file does not store, starred and in italics: the

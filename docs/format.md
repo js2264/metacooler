@@ -677,9 +677,7 @@ and so never out of date (see [Statistics](#statistics)).
 ├── @digests                 ← JSON object: what the contig ids were rows of
 ├── table/                   ← one row per marker of a set, set by set
 ├── hits/                    ← one row per marker found on a contig, by contig
-├── contigs/                 ← one row per contig of the map
-└── indexes/
-    └── contig_offset        ← the hits of each contig
+└── contigs/                 ← one row per contig of the map
 ```
 
 **`@sets`**, a JSON list of one or more objects, one per marker set, in the
@@ -724,10 +722,9 @@ were called, which says whether a group's quality is the one the tool found:
 | `n_genes` | `int32` | The genes called on the contig, `-1` unknown. |
 | `called_in` | `int32` | The batch its genes were called in: a number shared by the contigs whose genes were called together, as one genome (a gene caller trains on the genome it is given); `-1` for a contig called alone, or unknown. |
 
-**`indexes/contig_offset`**, `int64`, `n_contigs + 1` entries: the hits of
-contig `i` are rows `contig_offset[i]` to `contig_offset[i + 1]` of `hits/`.
-
-The tables hold their columns alone, and the group nothing else. The markers
+The tables hold their columns alone, and the group nothing else: an
+`indexes/` group, which development versions of the format wrote and
+nothing read, is ignored, and a write of the markers leaves it out. The markers
 are of the contigs, whatever genome they are in: every writer that keeps the
 contigs keeps them — `reassign`, which changes the genomes, as they are, or
 renumbered when it re-groups the contigs; `binnify` by contig and `zoomify`;

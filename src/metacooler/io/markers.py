@@ -154,10 +154,6 @@ def _write_group(group: h5py.Group, stored: _Stored) -> None:
     contigs = group.create_group(MARKER_CONTIGS, track_order=True)
     write_column(contigs, "n_genes", stored.n_genes, np.int32)
     write_column(contigs, "called_in", stored.called_in, np.int32)
-    indexes = group.create_group("indexes", track_order=True)
-    offsets = np.zeros(len(stored.n_genes) + 1, dtype=np.int64)
-    offsets[1:] = np.cumsum(np.bincount(stored.contig, minlength=len(stored.n_genes)))
-    write_column(indexes, "contig_offset", offsets, np.int64)
 
 
 def _read_group(group: h5py.Group) -> _Stored:
@@ -478,7 +474,7 @@ def write_markers(
                 )
                 # Checked before it replaces the map's, with errors that
                 # name it.
-                _check_markers_structure(node, len(contig_names))
+                _check_markers_structure(node)
                 _check_markers(node, len(contig_names))
                 if MARKERS_GROUP in grp:
                     del grp[MARKERS_GROUP]
@@ -554,7 +550,7 @@ def _hint_broken_markers(uri: str | Path, error: MetaCoolerFormatError) -> None:
             if not isinstance(node, h5py.Group):
                 raise MetaCoolerFormatError("/markers is not a group")
             n_contigs = len(grp["contigs"]["name"])
-            _check_markers_structure(node, n_contigs)
+            _check_markers_structure(node)
             # Markers that no longer match the map are not refused.
             if not changed_ends(grp, markers_attributes(node).digests):
                 _check_markers(node, n_contigs)

@@ -309,7 +309,7 @@ def test_the_markers_are_read_back_named(marked: Path):
         ]
         assert set(json.loads(node.attrs["digests"])) == {"contigs"}
         assert node["hits/count"].dtype == np.int32
-        assert len(node["indexes/contig_offset"]) == len(LENGTHS) + 1
+        assert set(node) == {"table", "hits", "contigs"}
     validate(marked, full=True)
 
 
@@ -537,8 +537,6 @@ def _replace(node: h5py.Group, name: str, values) -> None:
         (lambda g: g.__delitem__("hits"), "Missing group: /markers/hits"),
         (lambda g: g["hits"].create_dataset("x", data=[0]), "none of its own"),
         (lambda g: g["table"].__delitem__("weight"), "Missing column"),
-        (lambda g: g.__delitem__("indexes"), "contig_offset"),
-        (lambda g: g["indexes"].create_dataset("x", data=[0]), "only contig_offset"),
     ],
 )
 def test_a_group_of_another_structure_is_refused(marked: Path, change, message: str):
@@ -564,12 +562,6 @@ def test_a_group_of_another_structure_is_refused(marked: Path, change, message: 
         (lambda g: _replace(g["hits"], "count", [-1] * 9), "0 or more"),
         (lambda g: _replace(g["hits"], "marker_id", [0] * 9), "not sorted"),
         (lambda g: _replace(g["contigs"], "called_in", [-2] * 8), "-1 \\(unknown\\)"),
-        (
-            lambda g: _replace(
-                g["indexes"], "contig_offset", [0, 9, 9, 9, 9, 9, 9, 9, 9]
-            ),
-            "does not delimit",
-        ),
     ],
 )
 def test_a_group_that_breaks_the_format_is_refused(marked: Path, change, message: str):
@@ -577,6 +569,23 @@ def test_a_group_that_breaks_the_format_is_refused(marked: Path, change, message
     validate(marked, full=False)
     with pytest.raises(MetaCoolerFormatError, match=message):
         validate(marked, full=True)
+
+
+def test_an_index_that_development_versions_wrote_is_ignored(marked: Path):
+    """Development versions of the format wrote ``indexes/contig_offset``, the
+    hits of each contig, which nothing read: a map that holds it is read and
+    checked as any other, whatever it holds, and a write of the markers
+    leaves it out."""
+    with h5py.File(marked, "r+") as f:
+        f["markers"].create_group("indexes").create_dataset("contig_offset", data=[0])
+    validate(marked, full=True)
+    assert _stats(marked)["MAG_A"]["completeness"] == 0.75
+    tree = CliRunner().invoke(cli, ["tree", str(marked)]).output
+    assert "called_in" in tree.split("markers/")[1]
+    assert "indexes/" not in tree.split("markers/")[1]
+    write_markers(marked, SETS, HITS, genes=GENES, parameters=TOOL)
+    with h5py.File(marked, "r") as f:
+        assert set(f["markers"]) == {"table", "hits", "contigs"}
 
 
 def test_a_writer_names_drop_markers_for_broken_markers(marked: Path):
@@ -678,7 +687,6 @@ def test_markers_of_another_number_of_contigs_are_not_refused(marked: Path):
         node = f["markers"]
         for name in ("n_genes", "called_in"):
             _replace(node["contigs"], name, [-1] * 3)
-        _replace(node["indexes"], "contig_offset", [0, 9, 9, 9])
         node.attrs["digests"] = json.dumps({"contigs": "f" * 64})
     validate(marked, full=True)
     assert MetaCooler(marked).markers is None
@@ -921,8 +929,8 @@ def test_markers_add_and_drop(tmp_path: Path):
 def test_tree_shows_them(marked: Path):
     result = CliRunner().invoke(cli, ["tree", str(marked)])
     assert result.exit_code == 0, result.output
-    assert "markers/" in result.output
-    assert "contig_offset" in result.output
+    markers = result.output.split("markers/")[1]
+    assert "called_in" in markers and "contig_offset" not in markers
 
 
 def test_read_marker_tables(tmp_path: Path):
