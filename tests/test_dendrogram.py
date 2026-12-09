@@ -1089,6 +1089,198 @@ def test_a_merge_without_dendrograms_says_nothing(
 
 
 # ---------------------------------------------------------------------------
+# A selection: --genomes, --contigs, --filter
+# ---------------------------------------------------------------------------
+
+
+def _expected(mc: MetaCooler, chosen: list[str]) -> dict[str, Dendrogram]:
+    """The dendrograms of the *chosen* contigs, by name, built here from the
+    contig network: a genome stands for its chosen contigs, and the hits are
+    the whole map's."""
+    edges = network(mc.uri, level="contig", ids=True)
+    assert edges is not None
+    n1, n2 = edges["node1"].to_numpy(), edges["node2"].to_numpy()
+    counts = edges["value"].to_numpy(float)
+    contig_hits = unit_hits(n1, n2, counts, len(mc.contigs))
+    names = mc.contigs["name"].to_numpy(dtype=object)
+    genome = mc.contigs["genome_id"].to_numpy()
+    genome_names = mc.genomes["name"].to_numpy(dtype=object)
+    picked = np.isin(names, chosen)
+    keep = picked[n1] & picked[n2]
+    n1, n2, counts = n1[keep], n2[keep], counts[keep]
+    out: dict[str, Dendrogram] = {}
+    binned = [
+        g
+        for g in range(len(genome_names))
+        if genome_names[g] != "__unbinned__" and (picked & (genome == g)).any()
+    ]
+    if len(binned) >= 2:
+        order = np.full(len(genome_names), -1)
+        order[binned] = np.arange(len(binned))
+        g1, g2 = order[genome[n1]], order[genome[n2]]
+        both = (g1 >= 0) & (g2 >= 0)
+        hits = np.bincount(
+            genome[picked], weights=contig_hits[picked], minlength=len(genome_names)
+        )
+        distances = contact_distances(g1[both], g2[both], counts[both], hits[binned])
+        out["genomes"] = Dendrogram(
+            "genome", None, tuple(genome_names[binned]), linkage(distances, "average")
+        )
+    for g in binned:
+        members = np.flatnonzero(picked & (genome == g))
+        if len(members) < 2:
+            continue
+        place = np.full(len(names), -1)
+        place[members] = np.arange(len(members))
+        inner = (place[n1] >= 0) & (place[n2] >= 0) & (n1 != n2)
+        distances = contact_distances(
+            place[n1[inner]], place[n2[inner]], counts[inner], contig_hits[members]
+        )
+        name = str(genome_names[g])
+        out[name] = Dendrogram(
+            "contig", name, tuple(names[members]), linkage(distances, "average")
+        )
+    return out
+
+
+@pytest.mark.parametrize(
+    ("selection", "chosen"),
+    [
+        ({"genomes": ["MAG_A", "MAG_B"]}, ["a1", "a2", "a3", "b1", "b2", "b3"]),
+        (
+            {"filters": ["contigs.length >= 2kb"]},
+            ["a1", "a2", "a3", "b2", "b3", "c1"],
+        ),
+        (
+            {"genomes": ["MAG_B", "MAG_C"], "contigs": ["a2", "a3"]},
+            ["a2", "a3", "b1", "b2", "b3", "c1"],
+        ),
+        (
+            {"filters": ["contigs.genome != MAG_C", "contigs.contig !~ 1$"]},
+            ["a2", "a3", "b2", "b3"],
+        ),
+    ],
+)
+def test_a_selection_clusters_its_contigs(built: Path, selection, chosen):
+    """Against the network, clustered by scipy here: each genome stands for
+    its selected contigs, and the hits are the whole map's."""
+    mc = MetaCooler(built)
+    computed = compute_dendrograms(built, store=False, **selection)
+    expected = _expected(mc, chosen)
+    assert [d.name for d in computed] == list(expected)
+    for d in computed:
+        assert set(d.leaves) == set(expected[d.name].leaves)
+        assert _cophenetic(d) == pytest.approx(_cophenetic(expected[d.name]))
+
+
+def test_genomes_selected_whole_keep_their_contigs_dendrograms(built: Path):
+    """Selected whole, a genome's contigs are clustered as without a
+    selection: same leaves, same linkage, the hits being the whole map's."""
+    every = {d.name: d for d in compute_dendrograms(built, store=False)}
+    two = compute_dendrograms(built, store=False, genomes=["MAG_A", "MAG_B"])
+    assert [d.name for d in two] == ["genomes", "MAG_A", "MAG_B"]
+    assert set(two[0].leaves) == {"MAG_A", "MAG_B"}
+    for d in two[1:]:
+        assert d.leaves == every[d.name].leaves
+        np.testing.assert_array_equal(d.linkage, every[d.name].linkage)
+
+
+def test_a_selection_brings_a_genome_under_max_leaves(tree_map: Path):
+    """MAG_B has three contigs, two of them of 2 kb or more."""
+    assert compute_dendrograms(tree_map, max_leaves=2, store=False) == []
+    kept = compute_dendrograms(
+        tree_map, max_leaves=2, store=False, filters=["contigs.length >= 2kb"]
+    )
+    assert [d.name for d in kept] == ["MAG_B"]
+    assert set(kept[0].leaves) == {"b2", "b3"}
+
+
+def test_a_selection_is_stored_with_the_dendrograms(tree_map: Path):
+    compute_dendrograms(
+        tree_map,
+        genomes=["MAG_A", "MAG_B"],
+        contigs=["c1"],
+        filters=["contigs.length >= 2kb", "genomes.n_contigs >= 1"],
+    )
+    mc = MetaCooler(tree_map)
+    params = mc.dendrogram_parameters
+    assert params is not None
+    assert params["genomes"] == ["MAG_A", "MAG_B"]
+    assert params["contigs"] == ["c1"]
+    assert params["filters"] == ["contigs.length >= 2kb", "genomes.n_contigs >= 1"]
+    # The genomes stand for the contigs the length filter selects.
+    assert params["depends_on"] == ["pixels", "genome_id", "contigs/length"]
+    validate(tree_map, full=True)
+    compute_dendrograms(tree_map)
+    params = MetaCooler(tree_map).dendrogram_parameters
+    assert params is not None
+    assert (params["genomes"], params["contigs"], params["filters"]) == (None,) * 3
+
+
+@pytest.mark.parametrize(
+    ("levels", "kept"),
+    [(["genome", "contig"], False), (["contig"], True)],
+)
+def test_a_filtered_column_replaced_drops_the_genomes_dendrogram(
+    tree_map: Path, tmp_path: Path, levels, kept: bool
+):
+    """A genome stands for the contigs a filter selects: replacing the
+    column it reads drops the dendrograms, unless the genomes were not
+    clustered, a contig filter then choosing leaves only."""
+    table = tmp_path / "cov.tsv"
+    table.write_text(
+        "contig_name\tcov\n" + "".join(f"{c}\t{k + 1}\n" for k, c in enumerate(LENGTHS))
+    )
+    annotate(tree_map, contigs_table=table, inplace=True)
+    compute_dendrograms(tree_map, levels=levels, filters=["contigs.cov > 1"])
+    params = MetaCooler(tree_map).dendrogram_parameters
+    assert params is not None
+    assert ("contigs/cov" in params["depends_on"]) is not kept
+    table.write_text(
+        "contig_name\tcov\n" + "".join(f"{c}\t{k + 2}\n" for k, c in enumerate(LENGTHS))
+    )
+    annotate(tree_map, contigs_table=table, inplace=True, replace=True)
+    assert bool(MetaCooler(tree_map).dendrograms) is kept
+
+
+def test_a_genome_filter_or_a_genome_name_is_no_dependency(tree_map: Path):
+    """A genome filter selects whole genomes: it chooses leaves, and changes
+    no distance."""
+    compute_dendrograms(
+        tree_map, filters=["genomes.genome != MAG_C", "contigs.genome =~ MAG"]
+    )
+    params = MetaCooler(tree_map).dendrogram_parameters
+    assert params is not None
+    assert params["depends_on"] == ["pixels", "genome_id"]
+
+
+def test_a_selection_of_unbinned_contigs_has_no_dendrogram(
+    tree_map: Path, caplog: pytest.LogCaptureFixture
+):
+    with caplog.at_level(logging.INFO, logger="metacooler"):
+        assert compute_dendrograms(tree_map, store=False, contigs=["u1", "c1"]) == []
+    assert "No dendrogram of the genomes: 1 genome(s) to cluster" in caplog.text
+    assert "No dendrogram computed" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("selection", "error", "message"),
+    [
+        ({"genomes": ["MAG_Z"]}, KeyError, r"MAG_Z"),
+        ({"filters": ["contigs.length > 1Mb"]}, ValueError, r"Nothing passed"),
+        ({"filters": ["contigs.colour == red"]}, ValueError, r"colour"),
+    ],
+)
+def test_a_selection_of_nothing_stores_nothing(
+    tree_map: Path, selection, error, message
+):
+    before = _by_name(MetaCooler(tree_map))
+    with pytest.raises(error, match=message):
+        compute_dendrograms(tree_map, **selection)
+    assert _same_trees(_by_name(MetaCooler(tree_map)), before)
+
+
+# ---------------------------------------------------------------------------
 # The command line
 # ---------------------------------------------------------------------------
 
@@ -1131,6 +1323,42 @@ def test_the_command_stores_them_and_writes_newick(tree_map: Path, tmp_path: Pat
     )
     assert forced.exit_code == 0, forced.output
     assert len(newick.read_text().splitlines()) == 3
+
+
+def test_the_command_clusters_a_selection(tree_map: Path, tmp_path: Path):
+    result = CliRunner().invoke(
+        cli,
+        [
+            "dendrogram",
+            str(tree_map),
+            "--genomes",
+            "MAG_A,MAG_B",
+            "--contigs",
+            "c1",
+            "--filter",
+            "contigs.length >= 2kb",
+            "-q",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    mc = MetaCooler(tree_map)
+    expected = compute_dendrograms(
+        tree_map,
+        store=False,
+        genomes=["MAG_A", "MAG_B"],
+        contigs=["c1"],
+        filters=["contigs.length >= 2kb"],
+    )
+    assert [d.name for d in mc.dendrograms] == [d.name for d in expected]
+    for stored, computed in zip(mc.dendrograms, expected, strict=True):
+        assert stored.leaves == computed.leaves
+        np.testing.assert_allclose(stored.linkage, computed.linkage)
+    params = mc.dendrogram_parameters
+    assert params is not None
+    assert params["filters"] == ["contigs.length >= 2kb"]
+    bad = CliRunner().invoke(cli, ["dendrogram", str(tree_map), "--filter", "x"])
+    assert bad.exit_code == 2
+    assert "--filter" in bad.output
 
 
 def test_the_tree_command_shows_the_group(tree_map: Path):

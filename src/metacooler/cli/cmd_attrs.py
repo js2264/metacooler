@@ -13,29 +13,46 @@ from metacooler.cli._options import quiet_option, verbose_option
 from metacooler.cli.main import MetaCoolURI, cli
 
 
+def _plain(val: object) -> object:
+    """*val* with numpy's arrays as lists and its scalars as Python's, bytes
+    decoded, at any depth."""
+    import numpy as np
+
+    if isinstance(val, np.ndarray):
+        val = val.tolist()
+    if isinstance(val, list | tuple):
+        return [_plain(v) for v in val]
+    if isinstance(val, np.generic):
+        val = val.item()
+    if isinstance(val, bytes):
+        return val.decode(errors="replace")
+    return val
+
+
 def _convert_attr(val: object) -> object:
     """Convert an HDF5 attribute value to a YAML-friendly Python type.
 
-    Handles numpy scalars (→ int/float), bytes (→ str), and strings that
-    encode JSON objects, ISO datetimes, or the literal ``"null"`` / ``"{}"``.
+    Handles numpy scalars (→ bool/int/float), arrays (→ lists, such as
+    ``depends_on``, whose strings are kept as they are), bytes (→ str), and
+    strings that encode JSON objects, ISO datetimes, or the literal
+    ``"null"`` / ``"{}"``. Anything else (``h5py.Empty``) is shown as its
+    ``str``, so that the YAML holds no Python object.
 
     Args:
         val: Raw attribute value as returned by h5py.
 
     Returns:
-        A plain Python int, float, str, dict, list, datetime, or ``None``.
+        A plain Python bool, int, float, str, dict, list, datetime, or
+        ``None``.
     """
     import json
     from datetime import datetime
 
     import numpy as np
 
-    if isinstance(val, np.integer):
-        return int(val)
-    if isinstance(val, np.floating):
-        return float(val)
-    if isinstance(val, bytes):
-        val = val.decode()
+    if isinstance(val, np.ndarray):
+        return _plain(val)
+    val = _plain(val)
     if isinstance(val, str):
         if val == "null":
             return None
@@ -50,7 +67,9 @@ def _convert_attr(val: object) -> object:
             return datetime.fromisoformat(val)
         except ValueError:
             pass
-    return val
+    if val is None or isinstance(val, bool | int | float | str | list):
+        return val
+    return str(val)
 
 
 def _collect_attrs_tree(obj: h5py.HLObject) -> dict:
@@ -136,13 +155,13 @@ def cmd_attrs(metacool_path: str, group_path: str, verbose: bool, quiet: bool) -
                     entries_data[entry_name] = _collect_attrs_tree(entry)
                 all_data["entries"] = entries_data
             click.echo(
-                yaml.dump(all_data, default_flow_style=False, allow_unicode=True),
+                yaml.safe_dump(all_data, default_flow_style=False, allow_unicode=True),
                 nl=False,
             )
         else:
             grp = f[resolved_group]
             data = _collect_attrs_tree(grp)
             click.echo(
-                yaml.dump(data, default_flow_style=False, allow_unicode=True),
+                yaml.safe_dump(data, default_flow_style=False, allow_unicode=True),
                 nl=False,
             )

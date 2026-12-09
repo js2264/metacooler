@@ -23,13 +23,14 @@ from metacooler.api import MetaCooler
 from metacooler.io._utils import (
     aggregate_pixels,
     chrom_codes,
+    resolve_contig_selection,
     to_upper_triangle,
     write_cooler,
 )
 from metacooler.schema import DEFAULT_CHUNKSIZE
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Sequence
     from typing import Literal
 
 
@@ -49,8 +50,26 @@ def _bin_to_level_mapping(
     raise ValueError(f"level must be 'contig' or 'genome', got {level!r}")
 
 
-def _level_chroms(mc: MetaCooler, level: Literal["contig", "genome"]) -> pd.DataFrame:
+def _kept_units(
+    mc: MetaCooler, level: Literal["contig", "genome"], contig_ids: np.ndarray
+) -> np.ndarray:
+    """The contigs, or the genomes, of a selection of *contig_ids* (sorted):
+    the contigs themselves, or the genomes with one of them, in map order."""
+    if level == "contig":
+        return contig_ids
+    return np.unique(np.asarray(mc._contig_genome_ids)[contig_ids])
+
+
+def _level_chroms(
+    mc: MetaCooler,
+    level: Literal["contig", "genome"],
+    contig_ids: np.ndarray | None = None,
+) -> pd.DataFrame:
     """Return the output "chromosomes" (``name``, ``length``) for *level*.
+
+    Given *contig_ids*, a selection (sorted), the chromosomes are those of the
+    selected contigs only: the contigs, or the genomes with one of them, each
+    as long as its selected contigs.
 
     Raises:
         ValueError: For an unknown *level*, or a chromosome too long for the
@@ -65,6 +84,20 @@ def _level_chroms(mc: MetaCooler, level: Literal["contig", "genome"]) -> pd.Data
         chroms = mc.genomes[["name", "length"]]
     else:
         raise ValueError(f"level must be 'contig' or 'genome', got {level!r}")
+    if contig_ids is not None:
+        kept = _kept_units(mc, level, contig_ids)
+        length = chroms["length"].to_numpy(dtype=np.int64)
+        if level == "genome":
+            # A genome is as long as its selected contigs; float64 sums of
+            # integers below 2**53 are exact.
+            length = np.bincount(
+                np.asarray(mc._contig_genome_ids)[contig_ids],
+                weights=mc.contigs["length"].to_numpy(dtype=np.int64)[contig_ids],
+                minlength=len(chroms),
+            ).astype(np.int64)
+        chroms = pd.DataFrame(
+            {"name": chroms["name"].to_numpy()[kept], "length": length[kept]}
+        )
     limit = int(np.iinfo(np.int32).max)
     too_long = chroms["length"].to_numpy(dtype=np.int64) > limit
     if too_long.any():
@@ -72,7 +105,8 @@ def _level_chroms(mc: MetaCooler, level: Literal["contig", "genome"]) -> pd.Data
         raise ValueError(
             f"{len(names)} {level}(s) exceed the {limit:,} bp a cooler can store "
             f"as one chromosome: {names[:5]}. A {level}-level .cool cannot "
-            f"represent them; select the others with 'extract --genomes' first, "
+            f"represent them; leave them out with --genomes, --contigs or "
+            f"--filter (e.g. --filter 'genomes.genome != __unbinned__'), "
             f"or use 'network --level {level}', which has no length limit."
         )
     return chroms
@@ -147,6 +181,7 @@ def _aggregate_pixel_stream(
     level: Literal["contig", "genome"] = "contig",
     chunksize: int = DEFAULT_CHUNKSIZE,
     count_col: str = "count",
+    contig_ids: np.ndarray | None = None,
 ) -> Generator[pd.DataFrame, None, None]:
     """Yield aggregated pixel chunks without building a sparse matrix.
 
@@ -159,16 +194,26 @@ def _aggregate_pixel_stream(
         level: Aggregation level — ``"contig"`` or ``"genome"``.
         chunksize: Number of pixels to process per chunk.
         count_col: Pixel column to use as contact count.
+        contig_ids: A selection of contigs (sorted): only the pixels between
+            two of them are read, and the ids are rows of
+            :func:`_level_chroms`'s chromosomes of the selection.  ``None``
+            for every pixel.
 
     Yields:
         DataFrames with columns ``bin1_id``, ``bin2_id``, ``count``
         (upper-triangle only, aggregated within each chunk).
     """
     mapping = _bin_to_level_mapping(mc, level)  # also validates *level*
+    ranges = None
+    if contig_ids is not None:
+        n_units = len(mc.contigs) if level == "contig" else len(mc.genomes)
+        kept = _kept_units(mc, level, contig_ids)
+        rows = np.full(n_units, -1, dtype=np.int64)
+        rows[kept] = np.arange(len(kept))
+        mapping = rows[mapping]
+        ranges = mc._contig_bin_ranges(contig_ids)
 
-    n_pix = len(mc._clr.pixels())
-    for i in range(0, n_pix, chunksize):
-        chunk = mc._clr.pixels()[i : i + chunksize]
+    for chunk in mc._iter_pixels(ranges, chunksize=chunksize):
         c1 = mapping[chunk["bin1_id"].to_numpy()]
         c2 = mapping[chunk["bin2_id"].to_numpy()]
         vals = chunk[count_col].to_numpy()
@@ -196,14 +241,17 @@ def _write_aggregated_cool(
     level: Literal["contig", "genome"] = "contig",
     count_col: str = "count",
     chunksize: int = DEFAULT_CHUNKSIZE,
+    contig_ids: np.ndarray | None = None,
 ) -> None:
     """Stream an aggregated ``.cool`` for an already-open MetaCooler.
 
     Shared by :func:`aggregate` (opens a URI) and
     :meth:`metacooler.api.MetaCooler.to_cooler` (already holds ``mc``) so the
     bins construction, int-dtype handling and ``create_cooler`` call live once.
+    *contig_ids*, a selection of contigs (sorted), writes theirs alone (see
+    :func:`_level_chroms`).
     """
-    chroms = _level_chroms(mc, level)  # also validates *level*
+    chroms = _level_chroms(mc, level, contig_ids)  # also validates *level*
     bins_out = pd.DataFrame(
         {
             "chrom": chroms["name"].values,
@@ -224,7 +272,11 @@ def _write_aggregated_cool(
             output,
             bins_out,
             _aggregate_pixel_stream(
-                mc, level=level, chunksize=chunksize, count_col=count_col
+                mc,
+                level=level,
+                chunksize=chunksize,
+                count_col=count_col,
+                contig_ids=contig_ids,
             ),
             dtypes={"count": count_dtype},
             ordered=False,
@@ -240,6 +292,9 @@ def aggregate(
     level: Literal["contig", "genome"] = "contig",
     count_col: str = "count",
     chunksize: int = DEFAULT_CHUNKSIZE,
+    genomes: Sequence[str] | None = None,
+    contigs: Sequence[str] | None = None,
+    filters: Sequence[str] | None = None,
 ) -> None:
     """Aggregate a metacool file to contig or genome level.
 
@@ -247,17 +302,43 @@ def aggregate(
     either contigs or genomes.  Pixels are streamed chunk-by-chunk; the
     full contact matrix is never materialised in memory.
 
+    *genomes*, *contigs* and *filters* select contigs as ``dump`` does (names
+    choose, filters narrow: see
+    :func:`metacooler.io._utils.resolve_contig_selection`), and the output is
+    then that of the selected contigs alone: a chromosome per selected contig,
+    or per genome with a selected contig, as long as its selected contigs, and
+    the contacts between two selected contigs.
+
     Args:
         uri: Path to the source ``.metacool`` file.
         output: Destination path for the output ``.cool`` file.
         level: Aggregation level — ``"contig"`` or ``"genome"``.
         count_col: Pixel column to use as contact count (default: ``"count"``).
         chunksize: Number of pixels to process per chunk.
+        genomes: Keep the contigs of these genomes.
+        contigs: Keep these contigs, on top of those of *genomes*.
+        filters: ``--filter`` expressions (see :mod:`metacooler.filters`),
+            which narrow the contigs the names chose, or, without a name, the
+            whole map's.
+
+    Raises:
+        ValueError: For an unknown *level*, or a chromosome longer than a
+            cooler stores.
+        KeyError: If a name of *genomes* or *contigs* is not the map's.
+        metacooler.filters.FilterError: If a filter is malformed, names a
+            column the tables do not have, or keeps no contig.
     """
+    mc = MetaCooler(uri)
+    selected = resolve_contig_selection(
+        mc, genomes=genomes, contigs=contigs, filters=filters
+    )
     _write_aggregated_cool(
-        MetaCooler(uri),
+        mc,
         output,
         level=level,
         count_col=count_col,
         chunksize=chunksize,
+        contig_ids=(
+            None if selected is None else np.asarray(sorted(selected), dtype=np.int64)
+        ),
     )

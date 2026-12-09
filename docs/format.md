@@ -352,12 +352,18 @@ its contigs are leaves of a dendrogram, and a genome of one contig has none.
 **`@parameters`**, a JSON object: `metacooler dendrogram` stores the `levels`
 computed, the linkage `method`, the `distance`, the weight the contacts were
 `balance`d with (`null` for raw counts), `optimal_ordering` and its bound,
-`max_leaves` and the `metacooler_version`.
+`max_leaves`, the selection the units were taken from — the `genomes` and
+`contigs` named and the `filters` (lists, `null` when not given: the whole
+map) — and the `metacooler_version`. A map written before the selection keys
+has none of them, and holds the dendrograms of the whole map.
 
 **`@depends_on`**, what the dendrograms were computed from, as a weight's
 `depends_on` says it: `pixels`, `genome_id` (the contig-to-genome assignment),
 `bins/<weight>` (the weight the contacts were balanced with) and
-`contigs/<column>`. A writer that changes one of them drops the group (below).
+`contigs/<column>`: `metacooler dendrogram` names each `/contigs` column a
+`contigs.*` filter reads when it clusters the genomes, since each genome then
+stands for the contigs the filter selects. A writer that changes one of them
+drops the group (below).
 
 **`@digests`**, a JSON object: the digests of `contigs` and of `genomes` when
 the dendrograms were written (see [Digests](#digests)). Dendrograms whose

@@ -378,6 +378,16 @@ fi
 metacooler extract assembly_1_rep1_1kb.metacool --filter 'genomes.length > 100kb' -o filter_extract.cool
 metacooler show assembly_1_rep1_1kb.metacool --filter 'genomes.length > 100kb' -o filter_show.png
 
+## network, aggregate and dendrogram work on the selected contigs alone: a genome
+## stands for its selected contigs, so the genome network of a contig filter sums
+## fewer contacts than the whole map's.
+metacooler network assembly_1_rep1_1kb.metacool --level genome --filter 'contigs.length >= 20kb' -o filter_network.tsv
+metacooler network assembly_1_rep1_1kb.metacool --level genome -o filter_network_unfiltered.tsv
+assert_differs "--filter restricts the network" filter_network_unfiltered.tsv filter_network.tsv
+metacooler aggregate assembly_1_rep1_1kb.metacool --level genome --genomes MAG_02,MAG_09 --filter 'contigs.length >= 20kb' -o filter_aggregate.cool
+cp assembly_1_rep1_1kb.metacool filter_dendrogram.metacool
+metacooler dendrogram filter_dendrogram.metacool --filter 'genomes.completeness > 0.6' --filter 'contigs.length >= 10kb' --newick filter_dendrogram.nwk
+
 ## Malformed / impossible filters are errors, not empty output (expected errors).
 metacooler dump -t genomes --filter 'length > 1Mb' assembly_1_rep1_1kb.metacool || echo "  (expected: --filter needs a genomes./contigs. table prefix)"
 metacooler dump -t genomes --filter 'genomes.lenght > 1Mb' assembly_1_rep1_1kb.metacool || echo "  (expected: unknown column, with a suggestion)"

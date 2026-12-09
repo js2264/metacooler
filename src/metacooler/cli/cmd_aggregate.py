@@ -9,7 +9,9 @@ import rich_click as click
 
 from metacooler.cli._options import (
     check_output,
+    filter_option,
     force_option,
+    parse_comma_list,
     quiet_option,
     verbose_option,
 )
@@ -39,6 +41,27 @@ from metacooler.schema import DEFAULT_CHUNKSIZE
     ),
 )
 @click.option(
+    "--genomes",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help=(
+        "Keep only the contigs of these genome(s) and the contacts between "
+        "them (comma-separated or repeated)."
+    ),
+)
+@click.option(
+    "--contigs",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help=(
+        "Keep only these contig(s) and the contacts between them, on top of "
+        "those of [cyan]--genomes[/cyan] (comma-separated or repeated)."
+    ),
+)
+@filter_option
+@click.option(
     "--count-col",
     type=str,
     default="count",
@@ -62,6 +85,9 @@ def cmd_aggregate(
     metacool_path: str,
     output: Path,
     level: str,
+    genomes: list[str],
+    contigs: list[str],
+    filters: list[str],
     count_col: str,
     chunksize: int,
     force: bool = False,
@@ -73,6 +99,8 @@ def cmd_aggregate(
     Writes a cooler-compatible output where each "chromosome" is either a
     contig (``--level contig``) or a genome (``--level genome``).  Pixels
     are processed in chunks so the operation scales to large files.
+    With ``--genomes``/``--contigs``/``--filter``, only the selected contigs,
+    or the genomes with one of them, and the contacts between them.
     """
     from metacooler.cli.logging_utils import setup_logging
     from metacooler.ops.aggregate import aggregate
@@ -87,4 +115,7 @@ def cmd_aggregate(
         level=cast(Literal["contig", "genome"], level),
         count_col=count_col,
         chunksize=chunksize,
+        genomes=genomes or None,
+        contigs=contigs or None,
+        filters=filters or None,
     )

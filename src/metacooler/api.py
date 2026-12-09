@@ -1790,6 +1790,32 @@ class MetaCooler:
                 if len(chunk):
                     yield chunk
 
+    def _iter_pixels(
+        self,
+        ranges: np.ndarray | None = None,
+        chunksize: int = DEFAULT_CHUNKSIZE,
+    ) -> Iterator[pd.DataFrame]:
+        """Yield the stored pixels chunk by chunk, or those of a selection.
+
+        Args:
+            ranges: ``(k, 2)`` sorted, disjoint ``[lo, hi)`` bin ranges (see
+                :meth:`_contig_bin_ranges`): only the pixels whose two bins
+                lie in them are yielded, read through :meth:`_iter_pixel_rows`.
+                ``None``, the default, for every pixel.
+            chunksize: Most pixel rows read at once.
+
+        Yields:
+            Pixel DataFrames, every column of ``/pixels``, in file order.
+        """
+        if ranges is None:
+            pixels = self._clr.pixels()
+            for lo in range(0, len(pixels), chunksize):
+                yield cast(pd.DataFrame, pixels[lo : lo + chunksize])
+            return
+        yield from self._iter_pixel_rows(
+            ranges, lambda _b1, b2: _in_ranges(b2, ranges), chunksize=chunksize
+        )
+
     def _empty_pixels(self) -> pd.DataFrame:
         """The pixel table's columns, typed, without a row (cooler's selector)."""
         return cast(pd.DataFrame, self._clr.pixels()[:0])
