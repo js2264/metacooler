@@ -27,8 +27,9 @@ from test_links import ASSIGNMENT, LENGTHS, _map
 import metacooler
 from metacooler.api import MetaCooler
 from metacooler.cli.main import cli
+from metacooler.filters import FilterError
 from metacooler.io import markers as io_markers
-from metacooler.io._utils import drop_dump_columns
+from metacooler.io._utils import drop_dump_columns, resolve_contig_selection
 from metacooler.io.annotate import annotate
 from metacooler.io.markers import (
     HIT_COLUMNS,
@@ -417,6 +418,47 @@ def test_the_stats_of_groups_of_ones_own(marked: Path):
     assert stats.loc["none", "n50"] == 0
     with pytest.raises(KeyError, match="Not contigs of"):
         mc.group_stats({"x": ["a1", "zz"]})
+
+
+def test_filters_read_the_statistics(marked: Path, tmp_path: Path):
+    """``--filter`` reads the statistics ``dump`` prints, which the map does
+    not store: the quality the markers make, and the N50s. A stored column
+    of the same name is read instead, as ``dump`` shows it."""
+    mc = MetaCooler(marked)
+    stats = mc.genome_stats().set_index("genome")
+    genome_of = mc.contigs["genome_id"].map(mc.genomes["name"])
+
+    def kept(*filters: str) -> set[str]:
+        selected = resolve_contig_selection(MetaCooler(marked), filters=list(filters))
+        return {genome_of[i] for i in selected or ()}
+
+    complete = set(stats.index[stats["completeness"] >= 0.75])
+    assert complete and complete != set(stats.index)
+    assert kept("genomes.completeness >= 0.75") == complete
+    assert kept("genomes.n50 >= 3000") == set(stats.index[stats["n50"] >= 3000])
+    result = CliRunner().invoke(
+        cli,
+        [
+            "dump",
+            "-t",
+            "genomes",
+            "--filter",
+            "genomes.completeness >= 0.75",
+            str(marked),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    rows = [line for line in result.output.splitlines() if "\t" in line]
+    assert {row.split("\t")[0] for row in rows} == complete
+    # A stored column of the name is read, not the statistic.
+    table = tmp_path / "genomes.tsv"
+    table.write_text("genome_name\tcompleteness\nMAG_A\t0\nMAG_B\t1\n")
+    annotate(marked, genomes_table=table, inplace=True)
+    assert kept("genomes.completeness >= 1") == {"MAG_B"}
+    # Without markers, there is no quality to read.
+    drop_markers(marked)
+    with pytest.raises(FilterError, match="has no column 'redundancy'"):
+        resolve_contig_selection(MetaCooler(marked), filters=["genomes.redundancy < 2"])
 
 
 @pytest.mark.parametrize(

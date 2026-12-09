@@ -162,6 +162,12 @@ may break the interface, a patch release never does.
   computes for them each time it reads the map, in italics:
   `* n50, l50, n90, l90, … (computed on read)`.
   ([#46](https://github.com/js2264/metacooler/pull/46))
+- **`--filter` reads the statistics that `dump` prints**, which the map
+  does not store: `--filter "genomes.completeness >= 0.9"`,
+  `"genomes.n50 > 50kb"`, and `"clusters.n50 >= 1Mb"` with `fasta --round`,
+  as `dump -t genomes` and `-t clusters` end with them. A stored column of
+  the same name is read instead, as `dump` shows it.
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 - **`network`, `aggregate` and `dendrogram` take a selection: `--genomes`,
   `--contigs` and `--filter`**, as `dump`, `extract`, `ps` and `show` do
   (`genomes=`, `contigs=`, `filters=` from Python). Each then works on the

@@ -75,7 +75,7 @@ conditions at once.
 | Part | Values |
 |------|--------|
 | `<table>` | `genomes` or `contigs` — and `clusters`, the clusters of a clustering round, for [`fasta --round`](#fasta) only. **Always required** — the tables share column names (`length`, `genome`). |
-| `<column>` | Any column of that table as `dump -H` prints it — `contigs.contig`, `contigs.genome`, `genomes.genome`, `length`, … — including the extra ones your `--contigs`/`--genomes` metadata tables added (run `dump -t genomes -H` to see them). Names with spaces, dashes, or dots need no quoting: `genomes.Present Markers >= 50`. |
+| `<column>` | Any column of that table as `dump -H` prints it — `contigs.contig`, `contigs.genome`, `genomes.genome`, `length`, … — including the extra ones your `--contigs`/`--genomes` metadata tables added, and the [statistics](format.md#statistics) `dump` computes for the genomes and the clusters, which the map does not store: `genomes.n50`, and with markers `genomes.completeness`, `genomes.redundancy`, … (run `dump -t genomes -H` to see them). A stored column of the same name is read instead, as `dump` shows it. Names with spaces, dashes, or dots need no quoting: `genomes.Present Markers >= 50`. |
 | `<op>` | `>` `>=` `<` `<=` `==` `!=`, plus `=~` / `!~` for a regular-expression match. A lone `=` means `==`. |
 | `<value>` | A number — plain (`1000000`), scientific (`1e6`), underscored (`1_000_000`), or with a size suffix (`10kb`, `2.5Mb`, `1Gb`, case-insensitive) — or, for `==`/`!=`/`=~`, free text. |
 
@@ -93,6 +93,10 @@ metacooler dump gut_T0.metacool -t genomes -H --filter "genomes.length > 1Mb"
 # the filter narrows them (this is an intersection, not a union)
 metacooler dump gut_T0.metacool -t contigs -H \
     --genomes MAG_01 --filter "contigs.length > 50kb"
+
+# The genomes that their marker genes say are complete and clean
+metacooler dump gut_T0.metacool -t genomes -H \
+    --filter "genomes.completeness >= 0.9" --filter "genomes.redundancy < 1.05"
 
 # Several conditions at once
 metacooler extract gut_T0.metacool -o big_complete.cool \

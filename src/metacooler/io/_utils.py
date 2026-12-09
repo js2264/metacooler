@@ -35,11 +35,19 @@ from metacooler.schema import (
 from metacooler.stats import LENGTH_COLUMNS, MARKER_COLUMNS
 
 if TYPE_CHECKING:
-    from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
+    from collections.abc import (
+        Callable,
+        Generator,
+        Iterable,
+        Iterator,
+        Mapping,
+        Sequence,
+    )
 
     import numpy.typing as npt
 
     from metacooler.api import MetaCooler
+    from metacooler.filters import Filter
 
 logger = logging.getLogger("metacooler")
 
@@ -1662,6 +1670,43 @@ def clusters_filter_frame(clusters: pd.DataFrame) -> pd.DataFrame:
     return clusters.rename(columns=CLUSTER_DUMP_KEYS).assign(name=clusters["name"])
 
 
+def with_filtered_stats(
+    frame: pd.DataFrame,
+    stats: Callable[[], pd.DataFrame],
+    filters: Sequence[Filter],
+    table: str,
+) -> pd.DataFrame:
+    """*frame*, a table that filters read (:func:`genomes_filter_frame`,
+    :func:`clusters_filter_frame`), with the statistics a filter of *table*
+    names and *frame* does not store: those ``dump`` ends the table with
+    (:meth:`MetaCooler.genome_stats`, :meth:`MetaCooler.cluster_stats`), so
+    that ``--filter "genomes.completeness >= 0.9"`` reads the completeness
+    ``dump`` prints. They are computed only when a filter names one.
+
+    Args:
+        frame: The table, indexed as the statistics are (by genome or
+            cluster id).
+        stats: Computes the statistics of its rows, indexed as *frame*.
+        filters: The parsed filters.
+        table: Which of them read *frame*: ``"genomes"`` or ``"clusters"``.
+
+    Returns:
+        *frame*, or a new frame with the statistics named joined.
+    """
+    from metacooler.filters import filters_for
+
+    named = {filt.column for filt in filters_for(filters, table)}
+    wanted = [
+        column
+        for column in (*LENGTH_COLUMNS, *MARKER_COLUMNS)
+        if column in named and column not in frame.columns
+    ]
+    if not wanted:
+        return frame
+    computed = stats()
+    return frame.join(computed[[c for c in wanted if c in computed.columns]])
+
+
 #: The columns ``dump`` computes from the map, besides the keys: a dump read
 #: back keeps none of them, since they are the map's to compute -- the
 #: statistics of the genomes too (:meth:`MetaCooler.genome_stats`), which
@@ -1761,7 +1806,12 @@ def resolve_contig_selection(
     if not named and not parsed:
         return None
 
-    all_genomes = genomes_filter_frame(mc.genomes)
+    all_genomes = with_filtered_stats(
+        genomes_filter_frame(mc.genomes),
+        lambda: mc.genome_stats().drop(columns="genome"),
+        parsed,
+        "genomes",
+    )
     all_contigs = contigs_filter_frame(mc.contigs, mc.genomes["name"])
     if named:
         selected = _filter_by_genomes_and_contigs(mc, genomes=genomes, contigs=contigs)

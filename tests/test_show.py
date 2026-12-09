@@ -532,3 +532,15 @@ class TestLabelHelpers:
     def test_join_names_truncates(self):
         assert _join_names(["a", "b"]) == "a, b"
         assert _join_names(list("abcdefg"), limit=3) == "a, b, c (+4 more)"
+
+
+def test_a_filter_reads_the_statistics_dump_prints(metacool):
+    """``--filter`` reads the statistics that ``dump`` prints, which the map
+    does not store: MAG_1's N50 is 1000, MAG_2's 400."""
+    from metacooler.api import MetaCooler
+    from metacooler.ops.show import _resolve_selection
+
+    selection = _resolve_selection(
+        MetaCooler(metacool), None, None, ["genomes.n50 >= 1000"]
+    )
+    assert selection.names == ["MAG_1"]
