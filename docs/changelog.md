@@ -35,6 +35,7 @@ may break the interface, a patch release never does.
   and `from_cool` take `fasta=`, `sequences=` and `temp_dir=` (where a
   compressed assembly is copied plain). A map without the group is read and
   written as before. See [the format](format.md#sequences).
+  ([#51](https://github.com/js2264/metacooler/pull/51))
 - **Link sets: links between a map's genomes, contigs and clusters, stored in
   the map.** A tool that finds links between the units of a map — the
   genomes that host a mobile element, a cluster of a clustering round
@@ -283,14 +284,16 @@ may break the interface, a patch release never does.
 - **The help groups the commands that store results in a map**: *Edit an
   existing map* holds `reassign`, `annotate`, `normalize` and `metadata`, and
   a new group, *Store results in a map*, holds `clusters`, `links`,
-  `dendrogram`, `scaffolds`, `markers` and `taxonomy` (and `sequences`); the
-  command reference follows. ([#46](https://github.com/js2264/metacooler/pull/46))
+  `dendrogram`, `scaffolds`, `markers` and `taxonomy` (and `sequences`,
+  [#51](https://github.com/js2264/metacooler/pull/51)); the command reference
+  follows. ([#46](https://github.com/js2264/metacooler/pull/46))
 - **`create pairs --fasta` stores the sequences of the contigs by default**
   (see above): a map grows by a quarter of a byte per base of its contigs.
   `--no-sequences` stores their md5s alone; a map made without `--fasta`
   stores neither. An assembly whose sequences cannot be stored (a contig with
   another number of bases than its length in the map, a byte that is no base)
   leaves the map without them, with a warning.
+  ([#51](https://github.com/js2264/metacooler/pull/51))
 - **`reassign` keeps the dendrograms and the links that still hold.** It
   dropped every dendrogram, and every link set found from the assignment, once
   a contig changed genome. It now keeps the dendrograms of the genomes that
