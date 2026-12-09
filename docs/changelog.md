@@ -156,6 +156,12 @@ may break the interface, a patch release never does.
   records no digest and is read as before. See
   [the format](format.md#digests).
   ([#46](https://github.com/js2264/metacooler/pull/46))
+- **`tree` shows a map's tables as `dump` shows them.** It leaves out
+  `/genomes/fingerprint`, which only metacooler reads, and ends `/genomes`,
+  `/clusters/table` and `/scaffolds/sequences` with the columns that `dump`
+  computes for them each time it reads the map, in italics:
+  `* n50, l50, n90, l90, … (computed on read)`.
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 
 ### Fixed
 

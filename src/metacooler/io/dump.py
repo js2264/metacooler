@@ -229,6 +229,42 @@ def _cluster_stats(mc: MetaCooler) -> pd.DataFrame:
     return mc.cluster_stats().drop(columns=["round", "cluster"])
 
 
+def computed_columns(mc: MetaCooler) -> dict[str, list[str]]:
+    """The columns that ``dump`` computes for the tables of a map each time it
+    reads it, which the map does not store, by the path of the table they
+    end: ``tree`` lists them.
+
+    ``genomes``, the statistics of :meth:`MetaCooler.genome_stats` (those of
+    the markers when the map shows markers); ``clusters/table``, the genome
+    whose contigs each cluster holds and the same statistics, when the map
+    shows clustering rounds; ``scaffolds/sequences``, the length and the
+    pieces of each scaffold, when it shows scaffolds. A statistic named as a
+    stored column is left out, as ``dump`` shows the stored one.
+
+    Args:
+        mc: The map.
+
+    Returns:
+        The names, in the order ``dump`` writes them, by table; a table that
+        computes none is left out.
+    """
+    from metacooler.schema import CLUSTER_GENOME_COLUMN
+    from metacooler.stats import LENGTH_COLUMNS, MARKER_COLUMNS
+
+    stats = [*LENGTH_COLUMNS, *(MARKER_COLUMNS if mc.markers is not None else ())]
+    stored = set(genomes_view(mc.genomes).columns)
+    out = {"genomes": [column for column in stats if column not in stored]}
+    if mc.cluster_rounds:
+        stored = set(mc.clusters.columns) - {CLUSTER_GENOME_COLUMN}
+        out["clusters/table"] = [
+            CLUSTER_GENOME_COLUMN,
+            *(column for column in stats if column not in stored),
+        ]
+    if mc.scaffolds is not None:
+        out["scaffolds/sequences"] = ["length", "n_pieces"]
+    return {table: columns for table, columns in out.items() if columns}
+
+
 def _nullable(df: pd.DataFrame) -> pd.DataFrame:
     """*df*, its integer and boolean columns as pandas' nullable types, which
     hold a missing value as one (NumPy's make it a float, or an object)."""

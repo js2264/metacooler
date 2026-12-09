@@ -2487,6 +2487,26 @@ Print the HDF5 group/dataset hierarchy of a `.metacool` or `.mmetacool` file.
 metacooler tree gut_T0.metacool
 ```
 
+A map's tables are shown as [`dump`](#dump) shows them:
+
+- `/genomes/fingerprint`, which only metacooler reads (see
+  [Fingerprints](format.md#fingerprints)), is left out.
+- `/genomes`, `/clusters/table` and `/scaffolds/sequences` end with the
+  columns that `dump` computes for them each time it reads the map, which the
+  file does not store, starred and in italics: the
+  [statistics](format.md#statistics) of each genome and cluster (those of the
+  markers when the map shows markers), the `genome` that holds each cluster's
+  contigs, and the `length` and `n_pieces` of each scaffold. A statistic named
+  as a stored column is left out, as `dump` shows the stored one.
+
+```
+├── genomes/
+│   ├── name (181, |S25)
+│   ├── …
+│   ├── qc_intra_genome_ratio (181, float64)
+│   └── * n50, l50, n90, l90, marker_set, present_markers, completeness, redundancy, weighted_completeness, weighted_redundancy, n_genes, markers_exact (computed on read)
+```
+
 ### `attrs` { #attrs }
 
 Print the HDF5 attributes of a group as YAML (same format as `cooler attrs`). The
