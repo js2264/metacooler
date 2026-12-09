@@ -867,6 +867,206 @@ def _stack(kept: pd.DataFrame | None, given: pd.DataFrame | None) -> pd.DataFram
     return frame
 
 
+#: Default ``--clusters-format``: the column of a clusters table that names
+#: the clusters.
+CLUSTERS_FORMAT_DEFAULT = "cluster"
+#: Default ``--members-format``: the columns of a members table that name the
+#: cluster and the contig of each membership, as ``dump -t members`` writes
+#: them.
+MEMBERS_FORMAT_DEFAULT = "cluster,contig"
+
+
+def _keyed_table(
+    path: str | Path, fmt: str, *, keys: Sequence[str], option: str, kind: str
+) -> pd.DataFrame:
+    """A user's table, its key columns (*fmt*, in the grammar of
+    :mod:`metacooler.io.colspec`) renamed *keys*, every other column kept."""
+    from metacooler.io._utils import read_user_table, rename_key_columns
+    from metacooler.io.colspec import parse_column_spec, resolve_column_spec
+
+    spec = parse_column_spec(fmt, keys=keys, option=option)
+    path = Path(path)
+    if not path.exists():
+        raise FileNotFoundError(f"{kind} not found: {path}")
+    if path.stat().st_size == 0:
+        raise ValueError(f"{kind} is empty: {path}")
+    table = read_user_table(path, kind=kind, header=spec.header)
+    columns = resolve_column_spec(
+        spec, list(table.columns), kind=kind, path=path, keys=keys
+    )
+    if any(column is None for column in columns):
+        raise ValueError(f"{option} names every column of a {kind.lower()}: not NA.")
+    renamed = {
+        int(column): key
+        for column, key in zip(columns, keys, strict=True)
+        if column is not None
+    }
+    return rename_key_columns(table, renamed, kind=kind)
+
+
+#: The leading columns of a clusters table ``dump -t clusters -H`` wrote.
+_DUMPED_CLUSTERS = ("round", "cluster", "parent_round")
+
+
+def _of_round(
+    table: pd.DataFrame, round: str, path: str | Path, what: str
+) -> pd.DataFrame:
+    """The rows of a table ``dump`` wrote (*what*: ``members`` or
+    ``clusters``) of one round: all of them, of one round; of several, those
+    of *round*. Without its ``round`` column.
+
+    Raises:
+        ValueError: If the table holds several rounds, none called *round*.
+    """
+    if "round" not in table.columns:
+        return table
+    rounds = table["round"].astype(str)
+    names = list(dict.fromkeys(rounds))
+    if len(names) > 1:
+        if round not in names:
+            raise ValueError(
+                f"The {what} table {path} holds the {what} of {len(names)} rounds "
+                f"({_first(names)}), none called {round!r}: give those of one."
+            )
+        table = table[(rounds == round).to_numpy()]
+    return table.drop(columns="round").reset_index(drop=True)
+
+
+def _without_computed(table: pd.DataFrame, path: str | Path) -> pd.DataFrame:
+    """A clusters table without what metacooler computes of the clusters:
+    their ``n_contigs``, ``length`` and ``genome``, and the statistics of a
+    table ``dump -t clusters`` wrote."""
+    from metacooler.schema import CLUSTER_GENOME_COLUMN
+    from metacooler.stats import LENGTH_COLUMNS, MARKER_COLUMNS
+
+    computed = {"n_contigs", "length", CLUSTER_GENOME_COLUMN}
+    if tuple(str(c) for c in table.columns[:3]) == _DUMPED_CLUSTERS:
+        computed |= {*LENGTH_COLUMNS, *MARKER_COLUMNS}
+    dropped = [c for c in table.columns if str(c) in computed]
+    if dropped:
+        logger.info(
+            "The clusters table %s holds what metacooler computes of the "
+            "clusters, which is not read: %s.",
+            path,
+            ", ".join(map(str, dropped)),
+        )
+    return table.drop(columns=dropped)
+
+
+def read_round(
+    round: str,
+    *,
+    contigs: str | Path | None = None,
+    contigs_format: str = "contigs",
+    members: str | Path | None = None,
+    members_format: str = MEMBERS_FORMAT_DEFAULT,
+    clusters: str | Path | None = None,
+    clusters_format: str = CLUSTERS_FORMAT_DEFAULT,
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """One clustering round read from tables, as :func:`write_clusters` takes
+    it: its clusters, and its members.
+
+    The members come from a contig-to-cluster table (*contigs*: each contig
+    in one cluster, read as ``reassign`` reads one, a contig given no cluster
+    -- ``NA``, ``-1``, ... -- in none) or from a members table (*members*: one
+    row per membership, a contig in as many clusters as it is listed with;
+    ``dump -t members`` writes one, of every round: of several, the rows of
+    the round named *round* are read). A clusters table (*clusters*) gives the
+    clusters' own columns -- completeness, contamination, ..., and
+    ``parent_round`` and ``parent`` for the cluster each was split from --,
+    one row per cluster, by name: one it names without a member is kept,
+    empty, and one it does not name has no values.
+
+    Args:
+        round: The round's name.
+        contigs: A contig-to-cluster table.
+        contigs_format: Its two columns, as ``reassign --contigs-format``
+            reads them (aliases included).
+        members: A members table, instead of *contigs*.
+        members_format: Its cluster and contig columns
+            (``CLUSTER,CONTIG[,noheader]``).
+        clusters: A clusters table.
+        clusters_format: Its column of the clusters' names.
+
+    Returns:
+        ``(clusters, members)``: one row per cluster (``round``, ``name``,
+        then the columns of *clusters*), in the order the tables name them;
+        one row per membership (``round``, ``cluster``, ``contig``).
+
+    Raises:
+        ValueError: If neither or both of *contigs* and *members* are given,
+            or a table is not what the description above says.
+    """
+    from metacooler.io.create import _coerce_numeric_columns, _parse_contig_map
+    from metacooler.qc import UNBINNED_GENOME
+
+    if (contigs is None) == (members is None):
+        raise ValueError(
+            "A round's members are a contig-to-cluster table (contigs) or a "
+            "members table (members), and not both."
+        )
+    if contigs is not None:
+        # As reassign reads it: a contig given no cluster (NA, -1, ...) is in
+        # __unbinned__, here in none.
+        mapping, _ = _parse_contig_map(contigs, contigs_format)
+        pairs = [
+            (cluster, contig)
+            for contig, cluster in mapping.items()
+            if cluster != UNBINNED_GENOME
+        ]
+        member_table = pd.DataFrame(pairs, columns=["cluster", "contig"])
+    else:
+        assert members is not None  # one of the two, checked above
+        member_table = _keyed_table(
+            members,
+            members_format,
+            keys=("cluster", "contig"),
+            option="--members-format",
+            kind="Members table",
+        )
+        member_table = _of_round(member_table, round, members, "members")
+        member_table = member_table[["cluster", "contig"]]
+    member_table = member_table.astype({"cluster": str, "contig": str})
+    names = list(dict.fromkeys(member_table["cluster"]))
+    extra = None
+    if clusters is not None:
+        extra = _keyed_table(
+            clusters,
+            clusters_format,
+            keys=("cluster",),
+            option="--clusters-format",
+            kind="Clusters table",
+        )
+        # What dump computed goes first, while the table is still a dump.
+        extra = _of_round(
+            _without_computed(extra, clusters), round, clusters, "clusters"
+        )
+        extra["cluster"] = extra["cluster"].astype(str)
+        # Typed as every user table is: a column of numbers is stored as one.
+        _coerce_numeric_columns(
+            extra,
+            [
+                c
+                for c in extra.columns
+                if c not in ("cluster", "parent_round", "parent")
+            ],
+        )
+        repeated = sorted(set(extra.loc[extra["cluster"].duplicated(), "cluster"]))
+        if repeated:
+            raise ValueError(
+                f"The clusters table {clusters} names {len(repeated)} cluster(s) "
+                f"more than once: {_first(repeated)}."
+            )
+        names = list(dict.fromkeys([*names, *extra["cluster"]]))
+    table = pd.DataFrame({"round": round, "name": pd.Series(names, dtype=object)})
+    if extra is not None:
+        table = table.merge(
+            extra.rename(columns={"cluster": "name"}), on="name", how="left"
+        )
+    member_table.insert(0, "round", round)
+    return table, member_table.reset_index(drop=True)
+
+
 def _hint_broken_clusters(uri: str | Path, error: MetaCoolerFormatError) -> None:
     """Name ``drop_clusters`` when the map's own ``/clusters`` fails the check,
     since writing new rounds would replace it anyway."""

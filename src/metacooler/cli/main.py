@@ -248,15 +248,17 @@ click.rich_click.COMMAND_GROUPS = {
         },
         {
             "name": "Edit an existing map",
+            "commands": ["reassign", "annotate", "normalize", "metadata"],
+        },
+        {
+            "name": "Store results in a map",
             "commands": [
-                "reassign",
-                "annotate",
-                "normalize",
+                "clusters",
+                "links",
                 "dendrogram",
                 "scaffolds",
                 "markers",
                 "taxonomy",
-                "metadata",
             ],
         },
         {
@@ -310,6 +312,7 @@ from metacooler.cli import (  # noqa: E402, F401
     cmd_attrs,
     cmd_binnify,
     cmd_check,
+    cmd_clusters,
     cmd_collect,
     cmd_cp,
     cmd_create,
@@ -321,6 +324,7 @@ from metacooler.cli import (  # noqa: E402, F401
     cmd_fasta,
     cmd_flatten,
     cmd_info,
+    cmd_links,
     cmd_ls,
     cmd_markers,
     cmd_merge,

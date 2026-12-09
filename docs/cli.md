@@ -574,29 +574,28 @@ metacooler collect *.cool \
 
 ## Edit an existing map { #edit }
 
-Eight commands change a map that already exists, each a different part of it,
-and none re-bins a single contact.
+Four commands change what a map says of its genomes and contigs, each a
+different part of it, and none re-bins a single contact; those that store the
+results of other tools in it — clustering rounds, links, dendrograms,
+scaffolds, marker genes, lineages — are [below](#results).
 
 | Command | What it changes | Cost |
 |---------|-----------------|------|
-| [`reassign`](#reassign) | Which genome each contig belongs to — moving contigs, merging or splitting MAGs, renaming a genome, unbinning contigs — and everything that follows from it: the `/genomes` rows and their ids, the per-genome QC counts, and possibly the contig layout. | Seconds when the contigs keep their places (plus a copy of the file, in place or not); a rewrite of every pixel when restoring a genome-grouped layout means moving them ([why](#reassign-layout)). |
+| [`reassign`](#reassign) | Which genome each contig belongs to — moving contigs, merging or splitting MAGs, renaming a genome, unbinning contigs — and everything that follows from it: the `/genomes` rows and their ids, the per-genome QC counts, and possibly the contig layout; the new genomes are recorded as a [curation round](#reassign-curation). | Seconds when the contigs keep their places (plus a copy of the file, in place or not); a rewrite of every pixel when restoring a genome-grouped layout means moving them ([why](#reassign-layout)). |
 | [`annotate`](#annotate) | The extra columns of `/genomes` and `/contigs` — completeness, taxonomy, depth, sample, … — and which columns of `/genomes` are [labels](format.md#results-and-labels); never the assignment or the columns metacooler computes from it. | Seconds, plus a copy of the file in place. |
 | [`normalize`](#normalize) | A weight column of `/bins` — ICE (by default genome by genome), NormCC or HiCzin — and never a pixel. Any other tool's normalization is stored the same way, from Python. | One pass over the pixels (tens for `ice`), plus a copy of the file and its full validation. |
-| [`dendrogram`](#dendrogram) | The `/dendrograms` group: hierarchical clusterings of the genomes and of each genome's contigs, from their contacts. | One pass over the pixels, plus a copy of the file. |
-| [`scaffolds`](#scaffolds) | The `/scaffolds` group: the scaffolds of the genomes, as pieces of their contigs, from an AGP file. | A copy of the file. |
-| [`markers`](#markers) | The `/markers` group: the marker genes found on the contigs, from which metacooler computes the quality of any group of them. | A copy of the file. |
-| [`taxonomy`](#taxonomy) | The `/taxonomy` group: the lineage of each genome a tool classified — GTDB-Tk, geNomad or any other. | A copy of the file. |
 | [`metadata`](#metadata) | The free-form `metadata` attribute: sample, enzyme, sequencing run, … | A copy of the file. |
 
 `reassign` and `annotate` write either an edited copy (`-o`) or the map itself
-(`--inplace`); `normalize`, `dendrogram`, `scaffolds add|drop`,
-`markers add|drop`, `taxonomy add|drop`, `metadata` and `qc --store` always
-edit the map itself, as `cooler balance` does.
+(`--inplace`); `normalize`, `metadata`, `qc --store` and the commands that
+[store results](#results) always edit the map itself, as `cooler balance`
+does.
 
 An edit of the map itself — `reassign --inplace`, `annotate --inplace`,
-`normalize`, `dendrogram`, `scaffolds add|drop`, `markers add|drop`,
-`taxonomy add|drop`, `metadata add|remove|load`, `qc --store`, the collection
-commands `cp`, `mv` and `rm` and, from Python, `store_weights`,
+`normalize`, `metadata add|remove|load`, `qc --store`, `clusters add|drop`,
+`links add|drop`, `dendrogram`, `scaffolds add|drop`, `markers add|drop`,
+`taxonomy add|drop`, the collection commands `cp`, `mv` and `rm` and, from
+Python, `store_weights`,
 `write_clusters`, `drop_clusters`, `write_dendrograms`, `drop_dendrograms`,
 `write_links`, `drop_links`, `write_scaffolds`, `drop_scaffolds`,
 `write_markers`, `drop_markers`, `write_taxonomy`, `drop_taxonomy` and the
@@ -1303,6 +1302,136 @@ metacooler network gut_T0.metacool --level contig \
 metacooler normalize list gut_T0.metacool
 ```
 
+### `metadata` { #metadata }
+
+Read and edit the free-form `metadata` attribute. Subcommands:
+
+```bash
+metacooler metadata list   gut_T0.metacool                       # list user keys
+metacooler metadata get    gut_T0.metacool -k sample             # one value
+metacooler metadata add    gut_T0.metacool -k enzyme --value DpnII
+metacooler metadata remove gut_T0.metacool -k enzyme
+metacooler metadata load   sample_meta.yaml gut_T0.metacool      # INPUT_FILE first
+```
+
+| Option | Subcommands | Description |
+|--------|-------------|-------------|
+| `-k, --key KEY` | `get`, `add`, `remove` | The key to read, set or remove; *required*. |
+| `--value VALUE` | `add` | The value to store under it; *required*. |
+
+!!! note "`metadata load` argument order"
+    `load` takes the metadata file **first**, then the target:
+    `metacooler metadata load <metadata.yaml> <file.metacool>`.
+
+!!! warning "Collection roots are rejected"
+    **All five** subcommands require a single map: pass an entry URI
+    (`reps.mmetacool::entries/rep1`), not the collection path. `add`, `get`,
+    `remove`, and `load` used to open the `.mmetacool` root and write there —
+    exiting 0 while the value stayed invisible from every entry.
+
+Four keys belong to metacooler, which writes them itself: `commands` (the
+provenance record of every command that wrote the map), `qc` (the
+contact-quality block), and `reassign` and `annotate` (those commands'
+histories). `metadata list` and `metadata get` show them, but no `metadata`
+subcommand and no `--metadata` file can set or remove them. The three lists
+keep their last 16 entries each, so that a map updated again and again keeps
+a history of constant size (see [the format](format.md#history)).
+
+---
+
+## Store results in a map { #results }
+
+Six commands store what other tools found of a map's contigs and genomes in
+the map itself, each in an optional group of its own, which every later edit
+keeps as long as it holds (see [the format](format.md)); `dump` prints them,
+and `tree` shows which a map holds. Each edits the map in place,
+through a staged copy, under its lock (see [Edit an existing map](#edit)).
+
+| Command | What it stores | From |
+|---------|----------------|------|
+| [`clusters`](#clusters) | The `/clusters` group: clustering rounds — a binner's bins, the steps of a curation — next to the binning's. | A contig-to-bin table, or a members table. |
+| [`links`](#links) | The `/links` group: sets of links between genomes, contigs and clusters — the hosts of mobile elements, say. | A table of links. |
+| [`dendrogram`](#dendrogram) | The `/dendrograms` group: hierarchical clusterings of the genomes and of each genome's contigs. | The contacts. |
+| [`scaffolds`](#scaffolds) | The `/scaffolds` group: the scaffolds of the genomes, as pieces of their contigs. | An AGP file. |
+| [`markers`](#markers) | The `/markers` group: the marker genes found on the contigs, from which metacooler computes the quality of any group of them. | Tables of marker sets and hits. |
+| [`taxonomy`](#taxonomy) | The `/taxonomy` group: the lineage of each genome a tool classified. | GTDB-Tk, geNomad or any table. |
+
+### `clusters` { #clusters }
+
+Add a clustering round to a map, from a table, or drop rounds
+(`/clusters`, see [the format](format.md#clusters)): the bins of another
+binner to compare with the map's genomes (`dump -t clusters` names the genome
+each cluster is), a curation made elsewhere, a round to make the genomes with
+[`reassign --round`](#reassign-round). **API:** `metacooler.write_clusters`
+(`replace=False`), `metacooler.drop_clusters`, and
+`metacooler.io.clusters.read_round` for the tables.
+
+```console
+metacooler clusters add METACOOL_PATH --round NAME --contigs TABLE [OPTIONS]
+metacooler clusters add METACOOL_PATH --round NAME --members TABLE [OPTIONS]
+metacooler clusters drop METACOOL_PATH ROUND... | --all
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--round` | *required* | The round's name. A round of the map is refused, unless `--replace`. |
+| `--contigs` | — | Contig-to-cluster table: each contig in one cluster, read as `reassign --contigs` reads one, with the same `--contigs-format` and its aliases (`vamb`, `semibin`, `dastool`, …); a contig given no cluster (`NA`, `-1`, …) is in none. Give it or `--members`. |
+| `--contigs-format` | `contigs` | Its two columns, as [`reassign`](#reassign) reads them. |
+| `--members` | — | Members table: one row per membership, a contig in as many clusters as it is listed with. `dump -t members` writes one, of every round: of several, the rows of the round named `--round` are read. |
+| `--members-format` | `cluster,contig` | Its cluster and contig columns: each a 1-based position or a header name, plus `,noheader`. |
+| `--clusters` | — | The clusters' own columns — completeness, contamination, …, and `parent_round` and `parent` for the cluster each was split from, in a round of the map — one row per cluster. A cluster it names without a member is kept, empty. What metacooler computes of a cluster (`n_contigs`, `length`, `genome`, and the statistics of a `dump -t clusters`) is not read; of a dump of several rounds, the rows of the round named `--round` are. |
+| `--clusters-format` | `cluster` | Its column of the clusters' names. |
+| `--tool` | — | The tool that made the clusters, stored with the round. |
+| `--replace` | off | Replace the map's round of that name. |
+| `--all` (`drop`) | off | Drop every round, curation rounds included. |
+
+The round goes after the map's rounds, as a [curation
+round](format.md#curation-rounds), which a binner's next run of
+`write_clusters` keeps. `clusters drop` removes the rounds it names: the link
+sets found from one go with it, and a cluster split from one of its clusters
+loses its parent.
+
+```bash
+# The bins of vamb, next to metaTOR's, then each compared with the genomes
+metacooler clusters add gut.metacool --round vamb --contigs vamb_clusters.tsv --contigs-format vamb --tool vamb
+metacooler dump gut.metacool -t clusters
+
+# The round final of another map, with its clusters' columns, from its dumps
+metacooler dump other.metacool -t members -H -o members.tsv
+metacooler dump other.metacool -t clusters -H -o clusters.tsv
+metacooler clusters add gut.metacool --round final --replace --members members.tsv --clusters clusters.tsv
+```
+
+### `links` { #links }
+
+Add a set of links between a map's units, from a table, or drop sets
+(`/links`, see [the format](format.md#links)): each link joins a source and a
+target, genomes, contigs or the clusters of a round, with the columns of the
+table. **API:** `metacooler.write_links`, `metacooler.drop_links`, and
+`metacooler.io.links.read_links_table` for the table.
+
+```console
+metacooler links add METACOOL_PATH NAME --table TABLE --ends SOURCE,TARGET [OPTIONS]
+metacooler links drop METACOOL_PATH NAME... | --all
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--table` | *required* | One row per link: its source and its target, named as the map names them, and any other column, stored as given (numbers as numbers). A `dump -t links` table names each link's set: of several, the links of `NAME` are read. |
+| `--columns` | `source,target` | The source and target columns: each a 1-based position or a header name, plus `,noheader`. |
+| `--ends` | *required* | What the sources and the targets are, each `genomes`, `contigs` or `clusters/ROUND`: e.g. `clusters/mge,genomes`. |
+| `--undirected` | off | The links go both ways: the two ends are the same, and each link is stored once. |
+| `--depends-on` | — | What the links were found from, repeatable: `pixels`, `genome_id`, `contigs/COLUMN`, `bins/WEIGHT`, `clusters/ROUND`; what the ends are made of is added. An edit that changes one drops the set, or the links that no longer hold ([reassign](format.md#links-reassign)). |
+| `--tool` | — | The tool that found the links, which the warnings name. |
+| `--replace` | off | Replace the map's set of that name. |
+| `--all` (`drop`) | off | Drop every set. |
+
+```bash
+# metaTOR's table of hosts, found from the contacts
+metacooler links add gut.metacool hosts --table mge_hosts.txt --columns mge,mag \
+    --ends clusters/mge,genomes --depends-on pixels --tool "metator host"
+```
+
 ### `dendrogram` { #dendrogram }
 
 Cluster the map's genomes, and the contigs of each genome, hierarchically,
@@ -1566,43 +1695,6 @@ the same genome, or the one it became when [`reassign`](#reassign) renamed or
 renumbered it — and drops it, with a warning, when no genome holds them any
 more. A genome whose contigs another tool changed shows none, and
 [`check`](#check) reports it. See [the format](format.md#taxonomy).
-
-### `metadata` { #metadata }
-
-Read and edit the free-form `metadata` attribute. Subcommands:
-
-```bash
-metacooler metadata list   gut_T0.metacool                       # list user keys
-metacooler metadata get    gut_T0.metacool -k sample             # one value
-metacooler metadata add    gut_T0.metacool -k enzyme --value DpnII
-metacooler metadata remove gut_T0.metacool -k enzyme
-metacooler metadata load   sample_meta.yaml gut_T0.metacool      # INPUT_FILE first
-```
-
-| Option | Subcommands | Description |
-|--------|-------------|-------------|
-| `-k, --key KEY` | `get`, `add`, `remove` | The key to read, set or remove; *required*. |
-| `--value VALUE` | `add` | The value to store under it; *required*. |
-
-!!! note "`metadata load` argument order"
-    `load` takes the metadata file **first**, then the target:
-    `metacooler metadata load <metadata.yaml> <file.metacool>`.
-
-!!! warning "Collection roots are rejected"
-    **All five** subcommands require a single map: pass an entry URI
-    (`reps.mmetacool::entries/rep1`), not the collection path. `add`, `get`,
-    `remove`, and `load` used to open the `.mmetacool` root and write there —
-    exiting 0 while the value stayed invisible from every entry.
-
-Four keys belong to metacooler, which writes them itself: `commands` (the
-provenance record of every command that wrote the map), `qc` (the
-contact-quality block), and `reassign` and `annotate` (those commands'
-histories). `metadata list` and `metadata get` show them, but no `metadata`
-subcommand and no `--metadata` file can set or remove them. The three lists
-keep their last 16 entries each, so that a map updated again and again keeps
-a history of constant size (see [the format](format.md#history)).
-
----
 
 ## Combine and re-bin { #combine }
 

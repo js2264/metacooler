@@ -208,8 +208,28 @@ may break the interface, a patch release never does.
   [the format](format.md#curation-rounds).
   ([#46](https://github.com/js2264/metacooler/pull/46))
 
+- **`metacooler clusters add|drop` and `metacooler links add|drop`: clustering
+  rounds and link sets from tables.** `clusters add MAP --round NAME` adds a
+  round from a contig-to-bin table (`--contigs`, read as `reassign` reads one,
+  with its aliases: `vamb`, `semibin`, `dastool`, …) or a members table
+  (`--members`, which `dump -t members` writes), with the clusters' own
+  columns (`--clusters`: completeness, parents, …), as a curation round that a
+  binner's next run keeps; `clusters drop MAP ROUND...` (or `--all`) removes
+  rounds. `links add MAP NAME --table T --ends SOURCE,TARGET` adds a link set
+  (`--columns`, `--undirected`, `--depends-on`, `--tool`); `links drop`
+  removes sets. Each refuses a name the map holds unless `--replace`. From
+  Python: `metacooler.io.clusters.read_round` and
+  `metacooler.io.links.read_links_table` read the tables. See
+  [the commands](cli.md#results).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
+
 ### Changed
 
+- **The help groups the commands that store results in a map**: *Edit an
+  existing map* holds `reassign`, `annotate`, `normalize` and `metadata`, and
+  a new group, *Store results in a map*, holds `clusters`, `links`,
+  `dendrogram`, `scaffolds`, `markers` and `taxonomy`; the command reference
+  follows. ([#46](https://github.com/js2264/metacooler/pull/46))
 - **`reassign` keeps the dendrograms and the links that still hold.** It
   dropped every dendrogram, and every link set found from the assignment, once
   a contig changed genome. It now keeps the dendrograms of the genomes that

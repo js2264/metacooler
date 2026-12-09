@@ -1256,3 +1256,45 @@ def follow_clusters(
             maps[round] = move
     if changed or maps:
         carry_links(grp, grp, cluster_maps=maps, rounds=changed)
+
+
+#: Default ``links add --columns``: the columns of a links table that name the
+#: source and the target of each link, as ``dump -t links`` writes them.
+LINKS_FORMAT_DEFAULT = "source,target"
+
+
+def read_links_table(
+    path: str | Path, fmt: str = LINKS_FORMAT_DEFAULT, name: str | None = None
+) -> pd.DataFrame:
+    """A table of links, as :func:`write_links` takes it: its source and
+    target columns (*fmt*, ``SOURCE,TARGET[,noheader]``, each a 1-based
+    position or a header name) renamed ``source`` and ``target``, every other
+    column kept. A table ``dump -t links`` wrote names the set of each link
+    (``set``): of one set, it is read whole; of several, the links of the set
+    *name*.
+
+    Raises:
+        ValueError: If the table is not what the description above says.
+    """
+    from metacooler.io.clusters import _keyed_table
+    from metacooler.io.create import _coerce_numeric_columns
+
+    table = _keyed_table(
+        path, fmt, keys=("source", "target"), option="--columns", kind="Links table"
+    )
+    if "set" in table.columns:
+        sets = table["set"].astype(str)
+        names = list(dict.fromkeys(sets))
+        if len(names) > 1:
+            if name not in names:
+                raise ValueError(
+                    f"The links table {path} holds the links of {len(names)} sets "
+                    f"({_first(names)}), none called {name!r}: give those of one."
+                )
+            table = table[(sets == name).to_numpy()]
+        table = table.drop(columns="set").reset_index(drop=True)
+    # Typed as every user table is: a column of numbers is stored as one.
+    _coerce_numeric_columns(
+        table, [c for c in table.columns if c not in LINK_TABLE_COLUMNS]
+    )
+    return table
