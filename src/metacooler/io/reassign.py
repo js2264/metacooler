@@ -58,6 +58,7 @@ from __future__ import annotations
 
 import logging
 from collections import Counter
+from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, NamedTuple, cast
 
@@ -106,13 +107,22 @@ from metacooler.io.create import (
     _stream_remapped_pixels,
 )
 from metacooler.io.dendrograms import (
-    DEPENDS_ON_ASSIGNMENT,
     carry_dendrograms,
+    carry_held_dendrograms,
+    drop_stale_dendrograms,
+    stale_dendrograms,
     warn_dropped_dendrograms,
 )
-from metacooler.io.links import carry_links
+from metacooler.io.links import (
+    Reassignment,
+    carry_links,
+    contact_sets,
+    contigs_in_contact,
+    held_genomes,
+    touched_contigs,
+)
 from metacooler.io.markers import carry_markers
-from metacooler.io.scaffolds import carry_scaffolds
+from metacooler.io.scaffolds import carry_scaffolds, drop_stale_scaffolds
 from metacooler.io.staging import (
     copy_fresh,
     locked_when_inplace,
@@ -123,7 +133,6 @@ from metacooler.io.staging import (
 from metacooler.io.taxonomy import carry_taxonomy
 from metacooler.io.unmatched import drop_unmatched
 from metacooler.io.weights import (
-    drop_stale_weights,
     restore_weight_attrs,
     stale_weights,
     warn_dropped_weights,
@@ -820,6 +829,7 @@ def _write_relabelled(
     *,
     assignment_changed: bool = True,
     labels: Sequence[str] = (),
+    change: Reassignment | None = None,
 ) -> None:
     """Rewrite the genome-dependent parts of a map, in place, leaving bins alone.
 
@@ -854,10 +864,16 @@ def _write_relabelled(
             it is, for a copy that was given it (see :func:`_materialise_copy`).
         assignment_changed: Some contig changed genome, so the normalization
             weights computed per genome (or fitted on the pairs of contigs of
-            one genome) no longer hold and are dropped.
+            one genome) no longer hold and are dropped, and so do the
+            dendrograms and the links that no longer hold (see *change*).
         labels: The labels of the source's ``/genomes`` (see
             docs/format.md#results-and-labels), marked again in ``/genomes``,
             which is written anew.
+        change: What the reassignment changed, when some contig changed
+            genome: the dendrograms and the links of the genomes that keep
+            their contigs are kept (see
+            :func:`metacooler.io.dendrograms.carry_held_dendrograms` and
+            :func:`metacooler.io.links.carry_links`).
 
     Raises:
         ValueError: If *contigs* does not describe the same contigs, in the same
@@ -930,10 +946,24 @@ def _write_relabelled(
         # /genomes is written anew: its labels are marked again.
         mark_labels(grp["genomes"], labels)
         if assignment_changed:
-            # The dendrograms and the link sets too, which depend on the
-            # assignment; the sets that do not keep their rows: the contigs
-            # and the clusters are where they were.
-            drop_stale_weights(grp["bins"], assignment=True, why=_ASSIGNMENT)
+            assert change is not None  # measured for a reassignment
+            # The weights computed from the assignment go, and what was
+            # computed with one; of the rest, what still holds is kept: the
+            # contigs and the clusters are where they were.
+            bins = grp["bins"]
+            stale = stale_weights(bins, assignment=True)
+            for name in stale:
+                del bins[name]
+            warn_dropped_weights(stale, _ASSIGNMENT)
+            if not drop_stale_dendrograms(grp, weights=stale):
+                carry_held_dendrograms(
+                    grp,
+                    grp,
+                    genome_map=change.genome_map,
+                    genome_names=old_genomes.to_numpy(dtype=object),
+                )
+            carry_links(grp, grp, weights=stale, change=change)
+            drop_stale_scaffolds(grp, weights=stale)
         else:
             # Every genome keeps its contigs, maybe not its row.
             genome_map = pd.Index(genomes["name"].astype(str)).get_indexer(old_genomes)
@@ -1172,6 +1202,7 @@ def _rewrite_regrouped(
     *,
     assignment_changed: bool = True,
     labels: Sequence[str] = (),
+    change: Reassignment | None = None,
 ) -> None:
     """Write a new file with the contigs re-ordered and the pixels remapped.
 
@@ -1196,6 +1227,9 @@ def _rewrite_regrouped(
         labels: The labels of the source's ``/genomes`` (see
             docs/format.md#results-and-labels), marked again in the new
             table.
+        change: What the reassignment changed, when some contig changed
+            genome: the dendrograms and the links that still hold are carried
+            (see :func:`_write_relabelled`).
     """
     with mc.open() as grp:
         source_bins = grp["bins"]
@@ -1249,11 +1283,12 @@ def _rewrite_regrouped(
     )
     # cooler wrote the carried weights' values but not their attributes; and
     # the clustering rounds name contigs by row: renumber them with the rows.
-    # So do the dendrograms, genomes and contigs, when no contig moved: they
-    # depend on the assignment. So do the link sets, but those that depend on
-    # the assignment when a contig moved; the scaffolds of the genomes that
-    # keep their contigs; the marker genes, which are of the contigs alone; and
-    # the lineage of each genome that keeps its contigs, which follows them.
+    # So do the dendrograms, genomes and contigs: those of the genomes that
+    # keep their contigs, when a contig moved. So do the link sets: of those
+    # that depend on the assignment, the links that still hold, when a contig
+    # moved; the scaffolds of the genomes that keep their contigs; the marker
+    # genes, which are of the contigs alone; and the lineage of each genome
+    # that keeps its contigs, which follows them.
     new_row = pd.Index(contig_order).get_indexer(mc.contigs["name"].astype(str))
     genome_map = pd.Index(genomes["name"].astype(str)).get_indexer(
         mc.genomes["name"].astype(str)
@@ -1264,15 +1299,26 @@ def _rewrite_regrouped(
         copy_clusters(src, dst, new_row, contigs["length"].to_numpy(np.int64))
         if not assignment_changed:
             carry_dendrograms(src, dst, genome_map=genome_map, contig_map=new_row)
-        elif DENDROGRAMS_GROUP in src:
-            warn_dropped_dendrograms([DEPENDS_ON_ASSIGNMENT])
+        else:
+            assert change is not None  # measured for a reassignment
+            gone = stale_dendrograms(src, weights=stale)
+            if gone:
+                warn_dropped_dendrograms(gone)
+            else:
+                carry_held_dendrograms(
+                    src,
+                    dst,
+                    genome_map=change.genome_map,
+                    genome_names=mc.genomes["name"].to_numpy(dtype=object),
+                    contig_map=new_row,
+                )
         carry_links(
             src,
             dst,
             genome_map=None if assignment_changed else genome_map,
             contig_map=new_row,
-            assignment=assignment_changed,
             weights=stale,
+            change=change if assignment_changed else None,
         )
         carry_scaffolds(src, dst, contig_map=new_row, weights=stale)
         carry_markers(src, dst, contig_map=new_row)
@@ -1844,6 +1890,11 @@ def reassign(
         "round": round,
         "missing": missing,
     }
+    # What the reassignment changes, for what still holds of the dendrograms
+    # and the link sets.
+    change = (
+        _reassignment(mc, old_contigs, genomes, contigs, chunksize) if moved else None
+    )
     if inplace:
         # A staged file replaces the map once it validates (see
         # metacooler.io.staging): a copy of it, relabelled, or a new map with
@@ -1883,6 +1934,7 @@ def reassign(
                     chunksize,
                     assignment_changed=moved,
                     labels=labels,
+                    change=change,
                 )
             else:
                 _relabel_in_place(
@@ -1894,6 +1946,7 @@ def reassign(
                     output_metadata,
                     assignment_changed=moved,
                     labels=labels,
+                    change=change,
                 )
             recorded = _record_curation(
                 staged,
@@ -1927,6 +1980,7 @@ def reassign(
                     chunksize,
                     assignment_changed=moved,
                     labels=labels,
+                    change=change,
                 )
             else:
                 # The new metadata goes into the copy as it is made: written
@@ -1942,6 +1996,7 @@ def reassign(
                     None,
                     assignment_changed=moved,
                     labels=labels,
+                    change=change,
                 )
             recorded = _record_curation(
                 staged,
@@ -2105,6 +2160,7 @@ def _relabel_in_place(
     *,
     assignment_changed: bool = True,
     labels: Sequence[str] = (),
+    change: Reassignment | None = None,
 ) -> None:
     """Apply a relabelling to a staged copy of the source file.
 
@@ -2122,6 +2178,7 @@ def _relabel_in_place(
             :func:`_write_relabelled`).
         labels: The labels of the source's ``/genomes`` (see
             :func:`_write_relabelled`).
+        change: What the reassignment changed (see :func:`_write_relabelled`).
     """
     logger.info("Rewriting the genome assignment of %s in place", mc.uri)
     _write_relabelled(
@@ -2134,4 +2191,49 @@ def _relabel_in_place(
         metadata,
         assignment_changed=assignment_changed,
         labels=labels,
+        change=change,
     )
+
+
+def _reassignment(
+    mc: MetaCooler,
+    old_contigs: pd.DataFrame,
+    genomes: pd.DataFrame,
+    contigs: pd.DataFrame,
+    chunksize: int,
+) -> Reassignment:
+    """What a reassignment of *mc* to *genomes* and *contigs* changes, for
+    the dendrograms and the link sets that still hold: the genomes that keep
+    their contigs, and, when a link set found from the contacts needs them,
+    the contigs in contact with one the reassignment touches -- one pass over
+    the pixels (see :class:`metacooler.io.links.Reassignment`)."""
+    names = old_contigs["name"].astype(str)
+    old_genome = old_contigs["genome_id"].to_numpy(np.int64)
+    new_genome = (
+        contigs["genome_id"]
+        .set_axis(contigs["name"].astype(str))
+        .reindex(names)
+        .to_numpy(np.int64)
+    )
+    change = Reassignment(
+        genome_map=held_genomes(old_genome, new_genome, len(mc.genomes), len(genomes)),
+        n_genomes=len(genomes),
+        old_genome=old_genome,
+    )
+    changed = change.changed
+    if not changed.any():
+        # Genomes renamed, or renumbered: no contig is touched.
+        return replace(change, near=changed)
+    with mc.open() as grp:
+        sets = contact_sets(grp)
+        if not sets:
+            return change
+        touched = touched_contigs(grp, sets, changed)
+        logger.info(
+            "Reading the contacts of the %d contig(s) whose genomes change, to "
+            "keep the links of %s that still hold.",
+            int(touched.sum()),
+            ", ".join(repr(name) for name in sets),
+        )
+        near = contigs_in_contact(grp, touched, chunksize)
+    return replace(change, near=near)

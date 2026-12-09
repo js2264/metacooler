@@ -936,6 +936,18 @@ moving a pixel.
   fresh table to give the genomes all their columns instead: nothing is then
   carried. `/contigs` columns are always still true — contigs are not
   modified.
+- **Dendrograms and link sets, where they no longer hold.** Of the
+  [dendrograms](#dendrogram), those of the genomes that keep their contigs
+  stay — that of the genomes when each of its genomes does —, renumbered, and
+  the others are dropped, named in a warning. Of a link set found from the
+  assignment (metaTOR's hosts, say), the links whose units the reassignment
+  does not touch stay: a mobile element in contact with neither the genomes
+  that changed nor their contigs keeps its hosts, and the set records the
+  units it then says nothing of, which a warning names
+  (`MetaCooler.link_sets[NAME]["unresolved"]`); see
+  [the format](format.md#links-reassign). A genome renamed keeps its contigs,
+  and with them its dendrograms and links. Run the tool again to find what
+  was dropped.
 - **`merge` compatibility.** [`merge`](#merge) requires identical contigs,
   genomes and ordering, so a reassigned file no longer merges with un-reassigned
   replicates. Reassign every replicate with the same table, or merge first and
@@ -1365,9 +1377,11 @@ one drops the dendrograms.
 The dendrograms are derived data: they record what they were computed from
 (`depends_on`: the pixels, the assignment, the weight they were balanced
 with, the `/contigs` columns of a filter), and an edit that changes it drops them, with a warning. A `reassign`
-that moves no contig keeps them, renumbered; `binnify` and `zoomify` keep
-them unless they were balanced (no weight is carried); `merge` and
-`binnify --level genome` drop them. See [the format](format.md#dendrograms).
+keeps those of the genomes that keep their contigs, renumbered — that of the
+genomes when each of its genomes does —, and drops the others, naming them;
+`binnify` and `zoomify` keep them unless they were balanced (no weight is
+carried); `merge` and `binnify --level genome` drop them. See
+[the format](format.md#dendrograms).
 
 ### `scaffolds` { #scaffolds }
 

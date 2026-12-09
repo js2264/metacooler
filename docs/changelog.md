@@ -210,6 +210,23 @@ may break the interface, a patch release never does.
 
 ### Changed
 
+- **`reassign` keeps the dendrograms and the links that still hold.** It
+  dropped every dendrogram, and every link set found from the assignment, once
+  a contig changed genome. It now keeps the dendrograms of the genomes that
+  keep their contigs (that of the genomes when each of its genomes does), and,
+  of a link set, each link whose two units the reassignment does not touch: a
+  mobile element in contact with neither the genomes that changed nor their
+  contigs keeps its hosts (metaTOR's `host`). The set records the sources it
+  then says nothing of — those touched, and those that lost a link — in a new
+  optional dataset, `/links/<name>/unresolved`, which
+  `MetaCooler.link_sets[NAME]["unresolved"]` names, and `MetaCooler.links`
+  in a warning; a set not found from the contacts whose targets changed, or
+  left without a link, is dropped as before. A genome renamed keeps its
+  contigs, and with them its dendrograms and links, which it lost before.
+  The contacts of the contigs touched are read in one pass over the pixels,
+  only when a set found from the contacts needs them. See
+  [the format](format.md#links-reassign).
+  ([#46](https://github.com/js2264/metacooler/pull/46))
 - `reassign`'s help says what it does: "Move contigs between genomes, from a
   table or a clustering round; the contacts are kept as they are." It read
   "without re-binning contacts", where binning meant making MAGs.

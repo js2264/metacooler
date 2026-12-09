@@ -192,6 +192,7 @@ def test_links_are_stored_and_read_back(built: Path):
             "columns": ["signal", "contigs", "host", "note"],
             "depends_on": ["pixels", "clusters/mge", "genome_id"],
             "parameters": {"min_share": 10, "tool": "metator host"},
+            "unresolved": [],
         }
     }
     frame = mc.links("hosts")
@@ -798,18 +799,35 @@ def test_a_relabelling_that_moves_a_contig_drops_those_of_the_genomes(
     validate(out, full=True)
 
 
-def test_a_renamed_genome_is_another_genome(
+def test_a_renamed_genome_keeps_its_links_under_its_name(
     linked: Path, caplog: pytest.LogCaptureFixture
 ):
+    """MAG_A renamed MAG_Z keeps its contigs: its links still hold."""
+    _near(linked)
+    before = MetaCooler(linked)
+    hosts, near = _hosts(before), before.links("near")
+    renamed = {"MAG_A": "MAG_Z"}
     with caplog.at_level(logging.WARNING, logger="metacooler"):
         reassign(
             linked,
-            {c: "MAG_Z" if g == "MAG_A" else g for c, g in ASSIGNMENT.items()},
+            {c: renamed.get(g, g) for c, g in ASSIGNMENT.items()},
             inplace=True,
             layout="keep",
         )
-    assert _sets(linked) == []
-    assert "Dropped the link set 'hosts'" in caplog.text
+    after = MetaCooler(linked)
+    assert _hosts(after) == {
+        (source, renamed.get(target, target), signal)
+        for source, target, signal in hosts
+    }
+    assert after.link_sets["hosts"]["unresolved"] == []
+    assert {
+        frozenset(pair) for pair in after.links("near").itertuples(index=False)
+    } == {
+        frozenset(renamed.get(g, g) for g in pair)
+        for pair in near.itertuples(index=False)
+    }
+    assert "link" not in caplog.text
+    validate(linked, full=True)
 
 
 def test_a_regrouping_renumbers_them(linked: Path):

@@ -465,8 +465,11 @@ make a map from a map keep it only where it still holds: `annotate`, `qc`,
 the `.mmetacool` entries and every in-place edit keep it as stored, unless an
 edit changes what it `depends_on` (a `/contigs` column it names, a weight it
 was balanced with replaced by `store_weights` or dropped with the
-assignment); `reassign` keeps it, genomes and contigs renumbered, when no
-contig changes genome, and drops it when one does; `binnify` by contig and
+assignment); `reassign` keeps those whose genomes kept their contigs,
+genomes and contigs renumbered — the dendrogram of the genomes when each of
+its genomes did, and that of a genome's contigs when the genome did, since a
+distance is of the two units' contacts and hits alone — and drops the others,
+naming them; `binnify` by contig and
 `zoomify` keep it (a re-binning keeps every contact between two contigs)
 unless it was balanced, since no weight is carried; `binnify --level genome`
 and `merge` drop it, saying so. `create` and `collect` write maps without
@@ -499,7 +502,8 @@ takes, and whether the genome hosts it. A tool stores each of its sets with
     ├── @depends_on          ← list of text: what the links were found from
     ├── @parameters          ← JSON object: how they were found
     ├── @digests             ← JSON object: what the ids of each end were rows of
-    └── table/               ← one row per link
+    ├── table/               ← one row per link
+    └── unresolved           ← optional: the sources an edit dropped the links of
 ```
 
 **`@ends`**, what the sources of the links are, then what their targets are,
@@ -557,6 +561,14 @@ most once:
 | `target` | `int32` | Id of the target: a row of its end (`@ends[1]`). |
 | *extra columns* | any | The tool's own columns, one value per link: a signal, a share, a flag, a text. Stored as numbers, booleans or fixed bytes. |
 
+**`unresolved`**, optional, `int32`: the sources — the units of `@ends[0]`,
+or of the one end of an undirected set — whose links an edit dropped, as rows
+of their end, ascending, each once. The set says nothing of them: neither
+that they have links nor that they have none. `reassign` writes it when it
+keeps some of the links of a set (below); a set without it is whole, and
+`write_links` writes a set whole. `MetaCooler.link_sets` names them
+(`unresolved`), and `MetaCooler.links` names them in a warning.
+
 A map holds as many sets as its tools found: `write_links` replaces the set of
 its name, and leaves the others as they are. A set is derived data, as a
 weight is, and the writers that make a map from a map keep it only where it
@@ -564,10 +576,10 @@ still holds: `annotate`, `qc`, the `.mmetacool` entries and every in-place
 edit keep it as stored, unless the edit changes what it `depends_on` (a
 `/contigs` column it names, a weight it was balanced with, replaced by
 `store_weights` or dropped with the assignment, a clustering round it reads).
-`reassign` keeps the sets of a map whose contigs keep their genomes, their
-units renumbered when it re-groups the contigs; when a contig changes genome
-(or `reassign --round` makes a round the genomes) it drops those that depend
-on the assignment — every set with an end of genomes — and keeps the others.
+`reassign` keeps the sets whose units it only renumbers or renames (a
+genome renamed keeps its contigs, and its links); of a set that depends on
+the assignment — every set with an end of genomes — it keeps the links that
+still hold ([below](#links-reassign)).
 `write_clusters` keeps the sets of a round it writes again with the same
 clusters, by name, each with the same contigs (renumbered if the round's
 clusters come in another order), and drops those of a round it changes or
@@ -585,6 +597,29 @@ that keeps the map's other groups, whether or not it still holds: a set
 whose units such an edit moved is not shown ([Digests](#digests)), and the
 writers that carry or renumber the sets drop it; their `reassign`, when it
 re-groups the contigs, drops the group, naming it.
+
+#### What a reassignment keeps of a set { #links-reassign }
+
+A genome *changed* when a reassignment changed its contigs: one renamed or
+renumbered, or whose contigs only moved to other rows, did not. A unit is
+*touched* when it holds a contig of a genome that changed, and so is a source
+of a set found from the contacts (`pixels`; either unit of an undirected
+set) that holds a contig in contact with such a contig, or with a member of a
+cluster of the set that holds one. metacooler takes a link to say something
+of its two units — the contigs each holds, and the genomes those are in —
+and, for a set found from the contacts, of its source's contacts with the
+units of the target end (a share of them, as metaTOR's `host` stores), and
+nothing of the target's other contacts. So of a set that depends on the
+assignment, `reassign` keeps each link whose two units it did not touch,
+renumbered, and records as `unresolved` the sources it touched and those that
+lost a link, the new genomes among them, with a warning that names them: a
+mobile element in contact with neither the genomes that changed nor their
+contigs keeps its hosts. A set not found from the contacts whose targets it
+touched is dropped — a source may now be linked to one of them, or no longer,
+and nothing bounds which —, as is a set left without a link, or found from a
+weight the reassignment drops; each with a warning. The contacts of the
+contigs touched are read in one pass over the pixels, only when a set found
+from the contacts needs them.
 
 ### `/scaffolds` group { #scaffolds }
 

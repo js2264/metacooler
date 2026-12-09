@@ -27,6 +27,7 @@ from metacooler.schema import (
     LINK_END_CONTIGS,
     LINK_END_GENOMES,
     LINK_TABLE_COLUMNS,
+    LINK_UNRESOLVED,
     LINKS_GROUP,
     MARKERS_GROUP,
     NO_GENOME,
@@ -37,6 +38,7 @@ from metacooler.schema import (
     cluster_rounds,
     dendrogram_attributes,
     link_end_round,
+    link_end_words,
     link_set_attributes,
     ordered_columns,
     read_table,
@@ -1151,8 +1153,12 @@ class MetaCooler:
         links are (``genomes``, ``contigs`` or ``clusters/<round>``, the
         clusters of a round), ``directed``, ``n_links``, ``columns`` (its own
         columns, after ``source`` and ``target``), ``depends_on`` (what its
-        links were found from) and ``parameters`` (how). Read once and kept,
-        and checked on every read as :attr:`genomes` is.
+        links were found from), ``parameters`` (how) and ``unresolved``: the
+        units of its source end (of its one end, undirected) whose links an
+        edit dropped -- a ``reassign`` that changed their genomes' contigs, or
+        their contacts --, by name, which the set says nothing of; empty for a
+        whole set. Read once and kept, and checked on every read as
+        :attr:`genomes` is.
 
         Returns:
             One entry per set, by name; empty when the map has no ``/links``.
@@ -1171,6 +1177,12 @@ class MetaCooler:
                     continue
                 attributes = link_set_attributes(node[name])
                 table = node[name]["table"]
+                unresolved = node[name].get(LINK_UNRESOLVED)
+                rows = (
+                    np.zeros(0, np.int64)
+                    if unresolved is None
+                    else np.asarray(unresolved[()]).astype(np.int64)
+                )
                 out[name] = {
                     "ends": attributes.ends,
                     "directed": attributes.directed,
@@ -1178,6 +1190,10 @@ class MetaCooler:
                     "columns": [c for c in table if c not in LINK_TABLE_COLUMNS],
                     "depends_on": list(attributes.depends_on),
                     "parameters": attributes.parameters,
+                    "unresolved": [
+                        str(unit)
+                        for unit in self._link_end_names(attributes.ends[0])[rows]
+                    ],
                 }
             return out
 
@@ -1192,7 +1208,9 @@ class MetaCooler:
             units each link joins (genomes, contigs or clusters of a round, as
             the set's ``ends`` say), then the set's own columns: one row per
             link, sorted by source, then target, in the order of the map's
-            rows (a round's clusters in their order).
+            rows (a round's clusters in their order). The set says nothing of
+            its ``unresolved`` units (:attr:`link_sets`), which a warning
+            names, once.
 
         Raises:
             KeyError: If the map has no link set *name*, or does not show it:
@@ -1212,6 +1230,19 @@ class MetaCooler:
             raise KeyError(
                 f"{name!r} is not a link set of {self.uri}; its link sets: "
                 f"{', '.join(sets) or 'none'}."
+            )
+        unresolved = sets[name]["unresolved"]
+        if unresolved and name not in self._unresolved_said:
+            self._unresolved_said.add(name)
+            logger.warning(
+                "The link set %r of %s says nothing of %d of its %s, whose links "
+                "an edit dropped: %s. Find them again with the tool that wrote "
+                "them.",
+                name,
+                self.uri,
+                len(unresolved),
+                link_end_words(sets[name]["ends"][0]),
+                ", ".join(unresolved[:10]) + (", ..." if len(unresolved) > 10 else ""),
             )
         with self.open() as grp:
             node = grp[LINKS_GROUP][name]
@@ -1488,6 +1519,11 @@ class MetaCooler:
                 named(stale),
             )
         return frame
+
+    @_cached
+    def _unresolved_said(self) -> set[str]:
+        """The link sets whose unresolved units :meth:`links` named."""
+        return set()
 
     def _link_end_names(self, end: str) -> np.ndarray:
         """The names of the units an end of a link set numbers, by id, as

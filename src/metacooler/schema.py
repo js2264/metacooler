@@ -959,6 +959,10 @@ def linkage_problem(
 #: columns metacooler requires in each set's table.
 LINKS_GROUP = "links"
 LINK_TABLE_COLUMNS = ("source", "target")
+#: The optional dataset of a link set that lists the units of its source
+#: end (of its one end, undirected) whose links an edit dropped: the set
+#: says nothing of them (see docs/format.md#links).
+LINK_UNRESOLVED = "unresolved"
 #: The ends of a link set: what the ids of ``table/source`` and
 #: ``table/target`` are rows of.  A round's clusters are numbered within the
 #: round, from 0, in the order ``/clusters/table`` holds them.
@@ -1317,6 +1321,13 @@ def _check_link_set_structure(node: h5py.Group, name: str) -> None:
         if column not in table:
             raise MetaCoolerFormatError(f"Missing column in {path}/table: {column}")
     _table_length(table, f"{LINKS_GROUP}/{name}/table")
+    unresolved = node.get(LINK_UNRESOLVED)
+    if unresolved is not None and (
+        not isinstance(unresolved, h5py.Dataset) or unresolved.ndim != 1
+    ):
+        raise MetaCoolerFormatError(
+            f"{path}/{LINK_UNRESOLVED} must be a one-dimensional dataset"
+        )
 
 
 def _check_links_structure(links: h5py.Group) -> None:
@@ -1356,8 +1367,10 @@ def _check_link_set(
     Raises:
         MetaCoolerFormatError: If an id column does not hold integers, or an
             id is not a row of its end; the links are not sorted by
-            ``(source, target)``, each pair once; or an undirected set holds a
-            link whose source is greater than its target.
+            ``(source, target)``, each pair once; an undirected set holds a
+            link whose source is greater than its target; or its
+            ``unresolved`` units are not rows of its source end, ascending,
+            each once.
     """
     path = f"/{LINKS_GROUP}/{name}"
     attributes = link_set_attributes(node)
@@ -1389,6 +1402,23 @@ def _check_link_set(
             f"{path}/table is not sorted by (source, target), or a (source, "
             "target) pair is repeated"
         )
+    if LINK_UNRESOLVED in node:
+        unresolved = node[LINK_UNRESOLVED]
+        if unresolved.dtype.kind not in "iu":
+            raise MetaCoolerFormatError(
+                f"{path}/{LINK_UNRESOLVED} must hold integers, not {unresolved.dtype}"
+            )
+        rows = np.asarray(unresolved[()]).astype(np.int64)
+        end = attributes.ends[0]
+        if rows.size and (np.min(rows) < 0 or np.max(rows) >= sizes[end]):
+            raise MetaCoolerFormatError(
+                f"{path}/{LINK_UNRESOLVED} values out of range [0, {sizes[end]}): "
+                f"each is a row of {link_end_words(end)}"
+            )
+        if np.any(np.diff(rows) <= 0):
+            raise MetaCoolerFormatError(
+                f"{path}/{LINK_UNRESOLVED} is not sorted, or a unit is repeated"
+            )
 
 
 def _check_links(

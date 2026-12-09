@@ -18,6 +18,10 @@ attribute records what its ids were rows of when it was written, so that a
 set kept as it was by a writer that knows nothing of link sets, while it
 moved the units, is not shown rather than naming other units
 (:mod:`metacooler.io.unmatched`).
+
+A reassignment keeps the links of a set found from the assignment that it
+leaves true, and records the units the set then says nothing of, its
+``unresolved`` units (:class:`Reassignment`, :func:`carry_links`).
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from __future__ import annotations
 import json
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -54,6 +58,7 @@ from metacooler.schema import (
     LINK_END_GENOMES,
     LINK_ROUND_PREFIX,
     LINK_TABLE_COLUMNS,
+    LINK_UNRESOLVED,
     LINKS_GROUP,
     MetaCoolerFormatError,
     _check_link_set,
@@ -103,6 +108,10 @@ class _Set:
     target: np.ndarray
     #: The tool's own columns, in order, one row per link.
     columns: pd.DataFrame
+    #: ``unresolved``: the units of the source end (of the one end of an
+    #: undirected set) whose links an edit dropped, ascending; none for a
+    #: whole set.
+    unresolved: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int64))
 
 
 def _write_set(group: h5py.Group, stored: _Set) -> None:
@@ -118,6 +127,8 @@ def _write_set(group: h5py.Group, stored: _Set) -> None:
     write_column(table, "target", stored.target, np.int32)
     for column in stored.columns.columns:
         write_column(table, str(column), _stored_values(stored.columns[column]))
+    if len(stored.unresolved):
+        write_column(group, LINK_UNRESOLVED, stored.unresolved, np.int32)
 
 
 def _stored_values(values: pd.Series) -> np.ndarray:
@@ -148,6 +159,11 @@ def _read_set(group: h5py.Group) -> _Set:
         source=table["source"].to_numpy(np.int64),
         target=table["target"].to_numpy(np.int64),
         columns=table.drop(columns=list(LINK_TABLE_COLUMNS)),
+        unresolved=(
+            np.asarray(group[LINK_UNRESOLVED][()]).astype(np.int64)
+            if LINK_UNRESOLVED in group
+            else np.zeros(0, np.int64)
+        ),
     )
 
 
@@ -759,6 +775,13 @@ def _renumbered(
     source, target_rows, order = _sorted_links(
         rows[0], rows[1], stored.directed, link_end_size(target, stored.ends[1])
     )
+    # The units the set says nothing of, at their new rows: one the map
+    # written does not have is gone, and so is what the set did not say.
+    unresolved = stored.unresolved
+    move = maps.get(stored.ends[0])
+    if move is not None and len(unresolved):
+        moved = np.asarray(move, dtype=np.int64)[unresolved]
+        unresolved = np.unique(moved[moved >= 0])
     return _Set(
         name=stored.name,
         ends=stored.ends,
@@ -769,6 +792,235 @@ def _renumbered(
         source=source,
         target=target_rows,
         columns=stored.columns.iloc[order].reset_index(drop=True),
+        unresolved=unresolved,
+    )
+
+
+@dataclass(frozen=True)
+class Reassignment:
+    """What a reassignment changed, as :func:`carry_links` needs it to keep
+    the links of a set found from the assignment that still hold.
+
+    A genome *changed* when its contigs did: one that kept them, renamed or
+    not, did not. A unit of a link set is *touched* when it holds a contig of
+    a genome that changed; a source of a set found from the contacts (either
+    unit, of an undirected set), also when it holds a contig in contact with
+    one, or with a member of a cluster of the set that holds one
+    (:attr:`near`).
+
+    Attributes:
+        genome_map: The new row of each source genome that kept its contigs;
+            ``-1`` for one that changed, or is gone.
+        n_genomes: The new map's genomes: those that are no row of
+            *genome_map* are new, or changed.
+        old_genome: The source genome of each source contig, by row.
+        near: Per source contig: touched, for a set found from the contacts
+            (:func:`touched_contigs`, :func:`contigs_in_contact`); ``None``
+            when not measured, which drops such a set.
+    """
+
+    genome_map: np.ndarray
+    n_genomes: int
+    old_genome: np.ndarray
+    near: np.ndarray | None = None
+
+    @property
+    def changed(self) -> np.ndarray:
+        """Per source contig: in a genome that changed."""
+        return np.asarray(self.genome_map, dtype=np.int64)[self.old_genome] < 0
+
+    @property
+    def new_genomes(self) -> np.ndarray:
+        """The rows of the new map's genomes that are no source genome's
+        (new, or changed)."""
+        image = np.zeros(self.n_genomes, dtype=bool)
+        held = np.asarray(self.genome_map, dtype=np.int64)
+        image[held[held >= 0]] = True
+        return np.flatnonzero(~image)
+
+
+def held_genomes(
+    old_genome: np.ndarray, new_genome: np.ndarray, n_old: int, n_new: int
+) -> np.ndarray:
+    """The new row of each genome that kept its contigs, after a
+    reassignment; ``-1`` for one whose contigs changed, or that is gone.
+
+    Args:
+        old_genome: The source genome of each contig, by row.
+        new_genome: The new genome of each contig, by row, in the same order.
+        n_old: The source map's genomes.
+        n_new: The new map's genomes.
+    """
+    old_genome = np.asarray(old_genome, dtype=np.int64)
+    new_genome = np.asarray(new_genome, dtype=np.int64)
+    lowest = np.full(n_old, n_new, dtype=np.int64)
+    highest = np.full(n_old, -1, dtype=np.int64)
+    np.minimum.at(lowest, old_genome, new_genome)
+    np.maximum.at(highest, old_genome, new_genome)
+    old_sizes = np.bincount(old_genome, minlength=n_old)
+    new_sizes = np.bincount(new_genome, minlength=n_new)
+    # All of a genome's contigs in one new genome, which holds no other.
+    held = (lowest == highest) & (old_sizes > 0)
+    held[held] &= new_sizes[lowest[held]] == old_sizes[held]
+    return np.where(held, lowest, -1)
+
+
+def contact_sets(grp: h5py.Group) -> list[str]:
+    """The link sets of a map found from its contacts and its assignment
+    that hold a link: a reassignment that changes a genome keeps their links
+    as far as the contacts of its contigs allow (see :func:`carry_links`)."""
+    node = grp.get(LINKS_GROUP)
+    if not isinstance(node, h5py.Group):
+        return []
+    found = []
+    for name in node:
+        # Read by a map that opened, which checks their attributes.
+        needs = link_set_attributes(node[name]).depends_on
+        if (
+            DEPENDS_ON_PIXELS in needs
+            and DEPENDS_ON_ASSIGNMENT in needs
+            and len(node[name]["table"]["source"])
+        ):
+            found.append(name)
+    return found
+
+
+def touched_contigs(
+    grp: h5py.Group, names: Iterable[str], changed: np.ndarray
+) -> np.ndarray:
+    """The contigs whose contacts may count otherwise in the link sets
+    *names* of a map after a reassignment: those of the genomes that changed
+    (*changed*, a mask over the contigs), and the members of each cluster of
+    an end of one of the sets that holds one."""
+    out = np.asarray(changed, dtype=bool).copy()
+    node = grp[LINKS_GROUP]
+    for name in names:
+        for end in link_set_attributes(node[name]).ends:
+            round = link_end_round(end)
+            if round is None:
+                continue
+            clusters, cluster, contig = round_clusters(grp, round)
+            hit = np.zeros(len(clusters), dtype=bool)
+            hit[cluster[changed[contig]]] = True
+            out[contig[hit[cluster]]] = True
+    return out
+
+
+def contigs_in_contact(grp: h5py.Group, of: np.ndarray, chunksize: int) -> np.ndarray:
+    """The contigs of a map in *of* (a mask over its contigs), and those in
+    contact with one of them: one pass over the pixels, *chunksize* at a
+    time."""
+    marked_contigs = np.asarray(of, dtype=bool)
+    near = marked_contigs.copy()
+    if not near.any():
+        return near
+    chrom_offset = np.asarray(grp["indexes"]["chrom_offset"][()]).astype(np.int64)
+    contig_of_bin = np.repeat(
+        np.arange(len(near), dtype=np.int64), np.diff(chrom_offset)
+    )
+    marked = marked_contigs[contig_of_bin]
+    first, second = grp["pixels"]["bin1_id"], grp["pixels"]["bin2_id"]
+    for lo in range(0, len(first), max(int(chunksize), 1)):
+        bin1 = np.asarray(first[lo : lo + chunksize]).astype(np.int64)
+        bin2 = np.asarray(second[lo : lo + chunksize]).astype(np.int64)
+        near[contig_of_bin[bin2[marked[bin1]]]] = True
+        near[contig_of_bin[bin1[marked[bin2]]]] = True
+    return near
+
+
+def _touched_units(
+    grp: h5py.Group, end: str, change: Reassignment, contacts: bool
+) -> np.ndarray:
+    """Which units of an end of a link set of the source map *grp* a
+    reassignment touches (see :class:`Reassignment`), by source row."""
+    of = change.near if contacts else change.changed
+    assert of is not None  # measured for a set found from the contacts
+    if end == LINK_END_GENOMES:
+        n_old = len(change.genome_map)
+        out = np.asarray(change.genome_map, dtype=np.int64) < 0
+        holding = np.bincount(change.old_genome[of], minlength=n_old)[:n_old] > 0
+        return out | holding
+    if end == LINK_END_CONTIGS:
+        return of.copy()
+    round = link_end_round(end)
+    assert round is not None  # a checked end
+    clusters, cluster, contig = round_clusters(grp, round)
+    out = np.zeros(len(clusters), dtype=bool)
+    out[cluster[of[contig]]] = True
+    return out
+
+
+def _held_links(grp: h5py.Group, stored: _Set, change: Reassignment) -> _Set | None:
+    """The links of *stored*, a set found from the assignment of the source
+    map *grp*, that a reassignment leaves true, and the units it then says
+    nothing of, by source rows (see :func:`carry_links`); ``None`` when it
+    leaves none, said."""
+    contacts = DEPENDS_ON_PIXELS in stored.depends_on
+    if contacts and change.near is None:
+        warn_dropped_links(stored.name, [DEPENDS_ON_ASSIGNMENT], stored.parameters)
+        return None
+    # A link of a directed set says something of its source's contacts, not
+    # of its target's: a target is touched by its own contigs only. The one
+    # end of an undirected set is a source and a target both.
+    of_sources = _touched_units(grp, stored.ends[0], change, contacts)
+    of_targets = (
+        _touched_units(grp, stored.ends[1], change, False)
+        if stored.directed
+        else of_sources
+    )
+    if not contacts and of_targets.any():
+        # A unit it did not touch may now be linked to one it touched, or
+        # no longer: without the contacts, nothing bounds which.
+        warn_dropped_links(stored.name, [DEPENDS_ON_ASSIGNMENT], stored.parameters)
+        return None
+    lost = of_sources[stored.source] | of_targets[stored.target]
+    unresolved = of_sources.copy()
+    unresolved[stored.source[lost]] = True
+    if not stored.directed:
+        unresolved[stored.target[lost]] = True
+    unresolved[stored.unresolved] = True
+    if lost.all():
+        warn_dropped_links(stored.name, [DEPENDS_ON_ASSIGNMENT], stored.parameters)
+        return None
+    kept = ~lost
+    return _Set(
+        name=stored.name,
+        ends=stored.ends,
+        directed=stored.directed,
+        parameters=stored.parameters,
+        depends_on=stored.depends_on,
+        digests=stored.digests,
+        source=stored.source[kept],
+        target=stored.target[kept],
+        columns=stored.columns[kept].reset_index(drop=True),
+        unresolved=np.flatnonzero(unresolved),
+    )
+
+
+def _warn_held(held: _Set, before: _Set, target: h5py.Group, contacts: bool) -> None:
+    """Say what a reassignment kept of the set *before*, now *held* in the
+    map *target*: some of its links, or all of them and fewer units it says
+    something of."""
+    if len(held.source) == len(before.source) and len(held.unresolved) <= len(
+        before.unresolved
+    ):
+        return
+    end = held.ends[0]
+    names = link_end_names(target, end)[held.unresolved]
+    logger.warning(
+        "Kept %d of the %d link(s) of the set %r, which still hold: the others "
+        "join units whose contigs changed genome%s. It now says nothing of "
+        "%d of %s: %s (MetaCooler.link_sets[%r]['unresolved']). %s%s.",
+        len(held.source),
+        len(before.source),
+        held.name,
+        ", or in contact with them" if contacts else "",
+        len(names),
+        link_end_words(end),
+        _first([str(name) for name in names]),
+        held.name,
+        _REFIND,
+        _tool_of(held.parameters),
     )
 
 
@@ -784,6 +1036,7 @@ def carry_links(
     contig_columns: Iterable[str] = (),
     weights: Iterable[str] = (),
     rounds: Iterable[str] = (),
+    change: Reassignment | None = None,
 ) -> list[str]:
     """Carry a map's link sets into a map made from it, or renumber them in
     place.
@@ -796,6 +1049,20 @@ def carry_links(
     drops those first); each with a warning. Every other set is carried, its
     units moved to their new rows, and its digests those of the new map. The
     new map's genomes, contigs and clusters must be written already.
+
+    A reassignment (*change*) keeps the links of a set found from the
+    assignment that still hold. A link says something of its two units --
+    the contigs each holds, the genomes those are in -- and, for a set found
+    from the contacts, of its source's contacts (a share of them, say): it
+    holds when the reassignment touches neither unit (see
+    :class:`Reassignment`), nor, for a set found from the contacts, its
+    source (either unit, of an undirected set). The set then says nothing of
+    the units of its source end the reassignment touched, nor of those that
+    lost a link -- new genomes included --, which it records as
+    ``unresolved``, with a warning. A set not found from the contacts, whose
+    targets it touched, is dropped: a source may now be linked to one of
+    them, or no longer, and nothing bounds which; so is a set left without a
+    link.
 
     Args:
         source: The source map's group (the file root for a ``.metacool``).
@@ -810,6 +1077,8 @@ def carry_links(
         contig_columns: ``/contigs`` columns the writer changes.
         weights: Weight columns the writer changes, or does not carry.
         rounds: Clustering rounds the writer changes, or does not carry.
+        change: The reassignment the writer makes (instead of *assignment*
+            and *genome_map*), which keeps the links that still hold.
 
     Returns:
         The names of the sets carried.
@@ -834,6 +1103,8 @@ def carry_links(
     }
     if genome_map is not None:
         maps[LINK_END_GENOMES] = genome_map
+    if change is not None:
+        maps[LINK_END_GENOMES] = change.genome_map
     if contig_map is not None:
         maps[LINK_END_CONTIGS] = contig_map
     kept = []
@@ -847,6 +1118,14 @@ def carry_links(
             source, f"{LINKS_GROUP}/{name}", stored.digests, cache
         ):
             continue
+        before = stored
+        reassigned = change is not None and DEPENDS_ON_ASSIGNMENT in stored.depends_on
+        if reassigned:
+            assert change is not None  # for the type checker
+            held = _held_links(source, stored, change)
+            if held is None:
+                continue
+            stored = held
         renumbered = _renumbered(stored, maps, target)
         if renumbered is None:
             logger.warning(
@@ -857,6 +1136,18 @@ def carry_links(
                 _tool_of(stored.parameters),
             )
             continue
+        if reassigned:
+            assert change is not None  # for the type checker
+            if renumbered.ends[0] == LINK_END_GENOMES:
+                # The new genomes, and those that changed: the set says
+                # nothing of them.
+                renumbered = replace(
+                    renumbered,
+                    unresolved=np.union1d(renumbered.unresolved, change.new_genomes),
+                )
+            _warn_held(
+                renumbered, before, target, DEPENDS_ON_PIXELS in before.depends_on
+            )
         kept.append(renumbered)
     if source == target:
         del source[LINKS_GROUP]
@@ -885,6 +1176,9 @@ def links_digest(grp: h5py.Group, names: Iterable[str]) -> str:
         digest.update(json.dumps(attributes, sort_keys=True).encode())
         for ids in (stored.source, stored.target):
             digest.update(np.asarray(ids, dtype=np.int64).tobytes())
+        if len(stored.unresolved):
+            unresolved = np.asarray(stored.unresolved, dtype=np.int64).tobytes()
+            digest.update(b"unresolved:" + unresolved)
         for column in stored.columns.columns:
             values = json.dumps(stored.columns[column].tolist(), default=str)
             digest.update(f"{column}:{values}".encode())

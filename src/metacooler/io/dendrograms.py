@@ -718,6 +718,91 @@ def _renumbered(
     )
 
 
+def carry_held_dendrograms(
+    source: h5py.Group,
+    target: h5py.Group,
+    *,
+    genome_map: np.ndarray,
+    genome_names: Sequence[str] | np.ndarray,
+    contig_map: np.ndarray | None = None,
+) -> bool:
+    """Carry the dendrograms of a map that still hold after a reassignment
+    into the map it writes, or keep them in place: that of the genomes when
+    each of its genomes kept its contigs, and that of a genome's contigs when
+    the genome kept them, renumbered. A distance between two units is of
+    their contacts and of the hits of each in the whole map (see
+    :func:`metacooler.dendrogram.contact_distances`), which the other genomes
+    do not change. The others are dropped, with a warning naming them;
+    carried to a new map, all are dropped when they no longer match the
+    source (see :mod:`metacooler.io.unmatched`).
+
+    Args:
+        source: The source map's group (the file root for a ``.metacool``).
+        target: The new map's group, which must not hold ``/dendrograms``;
+            or *source* itself, to keep them in place.
+        genome_map: The new row of each source genome that kept its contigs,
+            renamed or not; ``-1`` for one whose contigs changed, or that is
+            gone (see :func:`metacooler.io.links.held_genomes`).
+        genome_names: The source genomes' names, for the warning.
+        contig_map: The new row of each source contig, when they moved.
+
+    Returns:
+        Whether any was carried.
+    """
+    if DENDROGRAMS_GROUP not in source:
+        return False
+    in_place = source == target
+    node = source[DENDROGRAMS_GROUP]
+    digests = recorded_digests(node, f"/{DENDROGRAMS_GROUP}", DENDROGRAM_DIGESTS)
+    if not in_place and dropped_unmatched(source, DENDROGRAMS_GROUP, digests):
+        return False
+    stored = _read_group(node)
+    genome_map = np.asarray(genome_map, dtype=np.int64)
+    of_genomes = stored.genome == NO_GENOME
+    held = np.ones(len(stored.genome), dtype=bool)
+    held[~of_genomes] = genome_map[stored.genome[~of_genomes]] >= 0
+    offsets = stored.leaf_offset
+    for row in np.flatnonzero(of_genomes):
+        leaves = stored.unit[offsets[row] : offsets[row + 1]]
+        held[row] = bool(np.all(genome_map[leaves] >= 0))
+    kept = np.flatnonzero(held)
+    if in_place:
+        del source[DENDROGRAMS_GROUP]
+    if len(kept) < len(held):
+        lost = [
+            "the dendrogram of the genomes"
+            if of_genomes[row]
+            else f"that of the contigs of {genome_names[int(stored.genome[row])]}"
+            for row in np.flatnonzero(~held)
+        ]
+        shown = ", ".join(lost[:10]) + (", ..." if len(lost) > 10 else "")
+        logger.warning(
+            "Dropped %d of the %d dendrogram(s), whose genomes' contigs changed: "
+            "%s. %s",
+            len(lost),
+            len(held),
+            shown,
+            _RECOMPUTE,
+        )
+    if not len(kept):
+        return False
+    subset = _Stored(
+        parameters=stored.parameters,
+        depends_on=stored.depends_on,
+        genome=stored.genome[kept],
+        n_leaves=stored.n_leaves[kept],
+        unit=stored.unit[_gather(offsets, kept)],
+        merges=stored.merges[_gather(stored.merge_offset, kept)],
+    )
+    renumbered = _renumbered(subset, genome_map, contig_map)
+    assert renumbered is not None  # each unit of those kept has a new row
+    _write_group(
+        target.create_group(DENDROGRAMS_GROUP),
+        replace(renumbered, digests=map_digests(target, DENDROGRAM_DIGESTS)),
+    )
+    return True
+
+
 def carry_dendrograms(
     source: h5py.Group,
     target: h5py.Group,
