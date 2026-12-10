@@ -8,6 +8,7 @@ from typing import Literal, cast
 
 import rich_click as click
 
+from metacooler._defaults import DEFAULT_BINS_PER_DECADE, DEFAULT_CHUNKSIZE
 from metacooler.cli._options import (
     check_output,
     filter_option,
@@ -17,8 +18,6 @@ from metacooler.cli._options import (
     verbose_option,
 )
 from metacooler.cli.main import MetaCoolURI, cli
-from metacooler.ops.ps import DEFAULT_BINS_PER_DECADE
-from metacooler.schema import DEFAULT_CHUNKSIZE
 
 
 @cli.command(name="ps", help="Export/plot P(s), contact probability vs distance.")

@@ -16,9 +16,9 @@ from pathlib import Path
 
 import rich_click as click
 
+from metacooler._defaults import DEFAULT_CHUNKSIZE
 from metacooler.cli._options import parse_comma_list, quiet_option, verbose_option
 from metacooler.cli.main import MetaCoolURI, cli
-from metacooler.schema import DEFAULT_CHUNKSIZE
 
 #: Defaults shown in ``--help``; the API's own live in metacooler.ops.normalize,
 #: which is not imported here so that ``--help`` stays fast.

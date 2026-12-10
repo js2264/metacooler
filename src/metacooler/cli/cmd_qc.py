@@ -7,6 +7,7 @@ from pathlib import Path
 
 import rich_click as click
 
+from metacooler._defaults import DEFAULT_CHUNKSIZE, DEFAULT_DISTANCE_THRESHOLD
 from metacooler.cli._options import (
     check_output,
     force_option,
@@ -14,8 +15,6 @@ from metacooler.cli._options import (
     verbose_option,
 )
 from metacooler.cli.main import MetaCoolURI, cli
-from metacooler.qc import DEFAULT_DISTANCE_THRESHOLD
-from metacooler.schema import DEFAULT_CHUNKSIZE
 
 # Rows of the summary table, as (label, key) pairs, in reading order.
 _TABLE_ROWS = (

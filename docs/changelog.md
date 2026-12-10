@@ -35,6 +35,10 @@ may break the interface, a patch release never does.
 
 ### Changed
 
+- **`metacooler --help` answers in a fifth of the time** (0.2 s rather than
+  0.9 s), each command's help too: no help page imports numpy, pandas, h5py
+  or cooler any more, which the defaults of a few commands' options had
+  loaded. ([#53](https://github.com/js2264/metacooler/pull/53))
 - **`binnify --level genome` stores the sequences of its contigs, the
   genomes:** each genome's contigs joined end to end, longest first, as
   `sequences export --layout stitched --spacer 0` writes them, with their

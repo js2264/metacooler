@@ -106,7 +106,8 @@ metacooler's own, each in full in [docs/internals.md](docs/internals.md):
   ([#lazy-api](docs/internals.md#lazy-api)).
 - **Commands** register themselves (`cmd_<name>.py`, an import line and a
   `COMMAND_GROUPS` entry in `cli/main.py`), with a one-line `help=`, no `cls=`,
-  their heavy imports inside the function, a `MetaCoolURI` argument
+  their heavy imports inside the function (an option's default from
+  `metacooler._defaults`), a `MetaCoolURI` argument
   (`require_entry=True` for one map), and `cli/_options.py`'s shared options and
   `check_output(..., inputs=...)` ([#commands](docs/internals.md#commands),
   [#cli-helpers](docs/internals.md#cli-helpers)).

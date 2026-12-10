@@ -7,6 +7,7 @@ from typing import Literal, cast
 
 import rich_click as click
 
+from metacooler._defaults import DEFAULT_CHUNKSIZE, DEFAULT_DISTANCE_THRESHOLD
 from metacooler.cli._options import (
     check_output,
     contig_metadata_format_option,
@@ -19,8 +20,6 @@ from metacooler.cli._options import (
 )
 from metacooler.cli._provenance import load_metadata_file, reconstruct_command
 from metacooler.cli.main import MetaCoolURI, cli
-from metacooler.qc import DEFAULT_DISTANCE_THRESHOLD
-from metacooler.schema import DEFAULT_CHUNKSIZE
 
 # Spelled out rather than imported from metacooler.io.collect (which a test pins
 # it to): that import would load cooler on every CLI start-up.

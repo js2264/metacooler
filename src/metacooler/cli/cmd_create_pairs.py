@@ -7,6 +7,11 @@ from typing import Literal, cast
 
 import rich_click as click
 
+from metacooler._defaults import (
+    DEFAULT_BINS_PER_DECADE,
+    DEFAULT_CHUNKSIZE,
+    PAIRS_DISTANCE_THRESHOLD,
+)
 from metacooler.cli._options import (
     check_output,
     nproc_option,
@@ -14,9 +19,6 @@ from metacooler.cli._options import (
 )
 from metacooler.cli._provenance import load_metadata_file, reconstruct_command
 from metacooler.cli.cmd_create import create, shared_options
-from metacooler.ps import DEFAULT_BINS_PER_DECADE
-from metacooler.qc import PAIRS_DISTANCE_THRESHOLD
-from metacooler.schema import DEFAULT_CHUNKSIZE
 
 
 @create.command(

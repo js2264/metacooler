@@ -30,6 +30,7 @@ src/metacooler/
 ├── dendrogram.py  # hierarchical clustering arithmetic: distances, linkage, Newick
 ├── fingerprints.py # the fingerprint of each genome's contigs (/genomes/fingerprint)
 ├── stats.py       # statistics of groups of contigs, pure numpy: N50, marker quality (miComplete's)
+├── _defaults.py   # the defaults the command line's options show, importing nothing (#commands)
 ├── cli/           # one file per command: cmd_<name>.py; logging_utils.py, stderr's logging
 ├── io/            # file read/write: create, collect, reassign, annotate, clusters, extract,
 │                  # dump, flatten, network, merge, mmetacool, contigs, genomes, colspec, weights,
@@ -70,7 +71,7 @@ src/metacooler/
 
 ### Commands register themselves { #commands }
 
-**CLI commands self-register**: each `cli/cmd_<name>.py` imports `cli` from `cli/main.py` and decorates with `@cli.command()`; `main.py` imports every `cmd_*` module at the bottom to trigger registration, and lists it in `COMMAND_GROUPS`. Adding a command = new file + one import line + one entry in the right group. A command's `help=` is one line (it is what `metacooler -h` lists); details belong in its options' help. Don't pass `cls=` to `@cli.command()`: commands are `MetaCoolerCommand` (the group's `command_class`), whose `format_options` starts every panel's help text at one column (`cli/_help_layout.py`; rich alone spreads each panel's spare width over all its columns, so no two panels lined up — `tests/test_cli_help_layout.py` checks every page). Heavy imports (`MetaCooler`, `io`/`ops` modules) go inside the command function, not at module level, so `--help` stays fast.
+**CLI commands self-register**: each `cli/cmd_<name>.py` imports `cli` from `cli/main.py` and decorates with `@cli.command()`; `main.py` imports every `cmd_*` module at the bottom to trigger registration, and lists it in `COMMAND_GROUPS`. Adding a command = new file + one import line + one entry in the right group. A command's `help=` is one line (it is what `metacooler -h` lists); details belong in its options' help. Don't pass `cls=` to `@cli.command()`: commands are `MetaCoolerCommand` (the group's `command_class`), whose `format_options` starts every panel's help text at one column (`cli/_help_layout.py`; rich alone spreads each panel's spare width over all its columns, so no two panels lined up — `tests/test_cli_help_layout.py` checks every page). Heavy imports (`MetaCooler`, `io`/`ops` modules, and anything that imports numpy, pandas, h5py or cooler: `schema`, `qc`, `ps`) go inside the command function, not at module level, so `--help` stays fast: `main.py` imports every command's module, so one module-level import is paid by every help page (they took it from 0.2 s to 0.9 s). An option's default comes from `metacooler._defaults`, which imports nothing and which `schema`, `qc` and `ps` re-export (`DEFAULT_CHUNKSIZE`, `LAYOUT_CHOICES`, the QC thresholds, `DEFAULT_BINS_PER_DECADE`); `tests/test_cli_imports.py` renders every help page in an interpreter of its own and fails if one of them loads.
 
 ### URI arguments { #uri-arguments }
 
