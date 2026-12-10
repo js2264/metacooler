@@ -1439,14 +1439,16 @@ metacooler clusters add gut.metacool --round final --replace --members members.t
 
 ### `links` { #links }
 
-Add a set of links between a map's units, from a table, or drop sets
-(`/links`, see [the format](format.md#links)): each link joins a source and a
-target, genomes, contigs or the clusters of a round, with the columns of the
-table. **API:** `metacooler.write_links`, `metacooler.drop_links`, and
-`metacooler.io.links.read_links_table` for the table.
+Add a set of links between a map's units, from a table, list the sets, or
+drop them (`/links`, see [the format](format.md#links)): each link joins a
+source and a target, genomes, contigs or the clusters of a round, with the
+columns of the table. **API:** `metacooler.write_links`,
+`metacooler.drop_links`, `metacooler.io.links.read_links_table` for the table,
+and `MetaCooler.link_sets` for the list.
 
 ```console
 metacooler links add METACOOL_PATH NAME --table TABLE --ends SOURCE,TARGET [OPTIONS]
+metacooler links list METACOOL_PATH [--json]
 metacooler links drop METACOOL_PATH NAME... | --all
 ```
 
@@ -1459,12 +1461,19 @@ metacooler links drop METACOOL_PATH NAME... | --all
 | `--depends-on` | — | What the links were found from, repeatable: `pixels`, `genome_id`, `contigs/COLUMN`, `bins/WEIGHT`, `clusters/ROUND`; what the ends are made of is added. An edit that changes one drops the set, or the links that no longer hold ([reassign](format.md#links-reassign)). |
 | `--tool` | — | The tool that found the links, which the warnings name. |
 | `--replace` | off | Replace the map's set of that name. |
+| `--json` (`list`) | off | Print the sets as JSON, with their parameters and, by name, the units each left unresolved. |
 | `--all` (`drop`) | off | Drop every set. |
+
+`links list` prints the map's sets by name, a row each: its ends, `→` one way
+or `↔` both, its links and its own columns, the tool that found them and what
+from (`depends_on`), and, once an edit dropped some of its links, how many
+units it says nothing of any more (`unresolved`).
 
 ```bash
 # metaTOR's table of hosts, found from the contacts
 metacooler links add gut.metacool hosts --table mge_hosts.txt --columns mge,mag \
     --ends clusters/mge,genomes --depends-on pixels --tool "metator host"
+metacooler links list gut.metacool
 ```
 
 ### `dendrogram` { #dendrogram }
@@ -1614,20 +1623,22 @@ and `zoomify` keep them, unless they were balanced (no weight is carried);
 
 ### `markers` { #markers }
 
-Store or remove the marker genes found on the map's contigs, kept in its
-[`/markers` group](format.md#markers): the markers of each marker set, the
+Store, list or remove the marker genes found on the map's contigs, kept in
+its [`/markers` group](format.md#markers): the markers of each marker set, the
 markers found on each contig, and how the genes of each contig were called.
 metacooler computes from them the quality of every genome, every cluster and
 any group of contigs, each time it is read: their
 [statistics](format.md#statistics). **API:** `metacooler.write_markers` and
 `metacooler.drop_markers` (`metacooler.io.markers`); the markers are read
-back with `MetaCooler.markers`, a `metacooler.Markers`, and printed by
-[`dump -t markers`](#dump); the statistics are `MetaCooler.genome_stats()`,
+back with `MetaCooler.markers`, a `metacooler.Markers`, printed by
+[`dump -t markers`](#dump), and their sets listed by
+`metacooler.io.markers.describe_marker_sets`; the statistics are `MetaCooler.genome_stats()`,
 `cluster_stats()` and `group_stats()`, and [`dump -t genomes` and
 `-t clusters`](#dump) print them.
 
 ```console
 metacooler markers add  METACOOL_PATH --sets FILE --hits FILE [--genes FILE] [OPTIONS]
+metacooler markers list METACOOL_PATH [--json]
 metacooler markers drop METACOOL_PATH [OPTIONS]
 ```
 
@@ -1645,13 +1656,18 @@ three tab-separated tables list, each with a header line naming its columns:
   and, optional, `n_genes` and `called_in`, a number shared by the contigs
   whose genes were called together, as one genome.
 
-Either replaces the map's markers, if any. `markers drop` removes them, even
+Either replaces the map's markers, if any. `markers list` prints the sets,
+in the order a tie keeps them, a row each: how it makes a quality
+(`micomplete`), its markers, the contigs they were found on and the genomes
+whose quality it gives — the set kept for each, of those with a marker
+present —, and the tool that found them. `markers drop` removes them, even
 those that no longer match the map (whose contigs an earlier metacooler
 renamed or moved).
 
 ```bash
 metacooler markers add gut_T0.metacool --sets sets.tsv --hits hits.tsv \
     --genes genes.tsv --tool hmmsearch
+metacooler markers list gut_T0.metacool
 metacooler dump gut_T0.metacool -t genomes -H
 metacooler markers drop gut_T0.metacool
 ```
@@ -1662,6 +1678,7 @@ metacooler markers drop gut_T0.metacool
 | `--hits FILE` | `add` | The markers found on the contigs; *required*. |
 | `--genes FILE` | `add` | How the genes of the contigs were called. Unknown (`-1`) without. |
 | `--tool TEXT` | `add` | The tool that found the markers, which the warning of an edit that drops them names. |
+| `--json` | `list` | Print the sets as JSON, with all of how the markers were found (their `parameters`). |
 | `-v, --verbose` / `-q, --quiet` | all | Debug logging / warnings and errors only. |
 
 The markers are of the contigs, whatever genome they are in: every writer that
@@ -1672,17 +1689,19 @@ with a warning. See [the format](format.md#markers).
 
 ### `taxonomy` { #taxonomy }
 
-Store or remove the lineages of the map's genomes, kept in its
+Store, list or remove the lineages of the map's genomes, kept in its
 [`/taxonomy` group](format.md#taxonomy): for each genome a tool classified,
 the taxon at each rank — `domain`, `realm`, `kingdom`, `phylum`, `class`,
 `order`, `family`, `genus`, `species` — and the tool, its version and its
 database. A genome has one lineage at most, a MAG or a mobile element alike.
 **API:** `metacooler.write_taxonomy`, `metacooler.drop_taxonomy` and
 `metacooler.read_lineages` (`metacooler.io.taxonomy`); the lineages are read
-back with `MetaCooler.taxonomy` and printed by [`dump -t taxonomy`](#dump).
+back with `MetaCooler.taxonomy`, printed by [`dump -t taxonomy`](#dump), and
+the tools that found them listed by `metacooler.io.taxonomy.describe_sources`.
 
 ```console
 metacooler taxonomy add  METACOOL_PATH TABLE... -f FORMAT [OPTIONS]
+metacooler taxonomy list METACOOL_PATH [--json]
 metacooler taxonomy drop METACOOL_PATH [OPTIONS]
 ```
 
@@ -1706,13 +1725,16 @@ format:
 Each genome the tables classify takes its lineage, in place of the one it had;
 the others keep theirs. A genome of the tables the map has not is skipped,
 with a warning, as is `__unbinned__`; a genome the tool did not classify keeps
-the lineage it had. `taxonomy drop` removes every lineage.
+the lineage it had. `taxonomy list` prints the tools that found the lineages,
+a row for each tool, version and database, with the genomes it classified.
+`taxonomy drop` removes every lineage.
 
 ```bash
 metacooler taxonomy add gut_T0.metacool gtdbtk.bac120.summary.tsv \
     gtdbtk.ar53.summary.tsv -f gtdbtk --tool-version 2.4.0 --database R220
 metacooler taxonomy add gut_T0.metacool genomad/assembly_summary/assembly_virus_summary.tsv \
     -f genomad --tool-version 1.8.0
+metacooler taxonomy list gut_T0.metacool
 metacooler dump gut_T0.metacool -t taxonomy -H
 metacooler taxonomy drop gut_T0.metacool
 ```
@@ -1723,6 +1745,7 @@ metacooler taxonomy drop gut_T0.metacool
 | `--tool TEXT` | `add` | The tool that classified the genomes: `GTDB-Tk` for `gtdbtk` and `geNomad` for `genomad` without it; *required* with `table`. |
 | `--tool-version TEXT` | `add` | Its version. |
 | `--database TEXT` | `add` | Its database and release, such as `R220`. |
+| `--json` | `list` | Print the tools as JSON. |
 | `-v, --verbose` / `-q, --quiet` | all | Debug logging / warnings and errors only. |
 
 A lineage describes the contigs its genome held when the tool classified it:

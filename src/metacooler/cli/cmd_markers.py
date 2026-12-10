@@ -1,13 +1,14 @@
-"""metacooler markers command: store or drop the marker genes of a map."""
+"""metacooler markers command: store, list or drop the marker genes of a map."""
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
 import rich_click as click
 
-from metacooler.cli._options import quiet_option, verbose_option
+from metacooler.cli._options import map_name, quiet_option, verbose_option
 from metacooler.cli.main import MetaCoolURI, cli
 
 logger = logging.getLogger("metacooler")
@@ -20,11 +21,11 @@ _TABLE = click.Path(exists=True, dir_okay=False, path_type=Path)
 
 @cli.group(
     name="markers",
-    help="Store or drop the marker genes found on a map's contigs.",
+    help="Store, list or drop the marker genes found on a map's contigs.",
 )
 def markers() -> None:
-    """Store or drop the marker genes found on a map's contigs (``/markers``,
-    see docs/format.md#markers)."""
+    """Store, list or drop the marker genes found on a map's contigs
+    (``/markers``, see docs/format.md#markers)."""
 
 
 @markers.command(name="add", help="Store the marker genes of tables.")
@@ -104,6 +105,63 @@ def markers_add(
         parameters={"tool": tool} if tool else None,
         commands=[reconstruct_command()],
     )
+
+
+@markers.command(name="list", help="List the marker sets of a map.")
+@click.argument("metacool_path", type=_ENTRY_URI)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the sets as JSON, with all of how the markers were found.",
+)
+@verbose_option
+@quiet_option
+def markers_list(metacool_path: str, as_json: bool, verbose: bool, quiet: bool) -> None:
+    """List the marker sets of a map, in the order a tie keeps them.
+
+    \b
+    For each, how it makes a quality, its markers, the contigs they were
+    found on and the genomes whose quality it gives; and the tool that found
+    them.
+    """
+    from rich.console import Console
+    from rich.table import Table
+
+    from metacooler.cli.logging_utils import setup_logging
+    from metacooler.io.markers import describe_marker_sets
+
+    setup_logging(verbose, command_name="metacooler markers list", quiet=quiet)
+    sets = describe_marker_sets(metacool_path)
+    if as_json:
+        click.echo(json.dumps(sets, indent=2))
+        return
+    if not sets:
+        click.echo(
+            f"No marker genes in {metacool_path}; store them with 'metacooler "
+            "markers add', or a tool's (metator markers)."
+        )
+        return
+    table = Table(title=f"Marker sets: {map_name(metacool_path)}")
+    # Fold rather than truncate: a listing that cuts names is no listing.
+    table.add_column("Set", overflow="fold")
+    table.add_column("Formula")
+    for column in ("Markers", "Contigs", "Genomes"):
+        table.add_column(column, justify="right")
+    table.add_column("Tool", overflow="fold")
+    for entry in sets:
+        tool = " ".join(
+            str(entry[key]) for key in ("tool", "version") if entry[key] is not None
+        )
+        table.add_row(
+            str(entry["name"]),
+            str(entry["formula"]),
+            f"{entry['n_markers']:,}",
+            f"{entry['n_contigs']:,}",
+            f"{entry['n_genomes']:,}",
+            tool or "-",
+        )
+    Console().print(table)
 
 
 @markers.command(name="drop", help="Remove the marker genes of a map.")

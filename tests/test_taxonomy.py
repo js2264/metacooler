@@ -762,6 +762,37 @@ def test_tree_shows_them(classified: Path):
     assert "taxonomy/" in result.output
 
 
+def test_taxonomy_list(classified: Path):
+    """One row per tool, version and database, in the order of the first
+    genome each classified, with the genomes it classified."""
+    runner = CliRunner()
+    result = runner.invoke(
+        cli, ["taxonomy", "list", str(classified)], env={"COLUMNS": "200"}
+    )
+    assert result.exit_code == 0, result.output
+    output = flat(result.output)
+    for row in (
+        "Lineage sources: map.metacool",
+        "Tool ┃ Version ┃ Database ┃ Genomes",
+        "GTDB-Tk 2.4.0 R220 2",
+        "geNomad 1.8 - 1",
+    ):
+        assert row in output, output
+    result = runner.invoke(cli, ["taxonomy", "list", str(classified), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == [
+        {"tool": "GTDB-Tk", "version": "2.4.0", "database": "R220", "n_genomes": 2},
+        {"tool": "geNomad", "version": "1.8", "database": "", "n_genomes": 1},
+    ]
+    assert runner.invoke(cli, ["taxonomy", "drop", str(classified)]).exit_code == 0
+    result = runner.invoke(cli, ["taxonomy", "list", str(classified)])
+    assert result.exit_code == 0, result.output
+    assert "No lineages in" in flat(result.output)
+    assert "'metacooler taxonomy add'" in flat(result.output)
+    result = runner.invoke(cli, ["taxonomy", "list", str(classified), "--json"])
+    assert json.loads(result.output) == []
+
+
 def test_taxonomy_add_and_drop(tmp_path: Path):
     path = _map(tmp_path / "map.metacool")
     summary = _gtdbtk(tmp_path / "gtdbtk.bac120.summary.tsv", [("MAG_A", BACILLUS)])

@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from collections import Counter
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -457,6 +458,37 @@ def write_taxonomy(
         entry["tool"],
         uri,
     )
+
+
+def describe_sources(source: MetaCooler | str | Path) -> list[dict[str, object]]:
+    """Describe what found the lineages of a map's genomes: each tool,
+    version and database, and how many genomes it classified.
+    ``metacooler taxonomy list`` prints them.
+
+    Args:
+        source: ``file.metacool``, ``file.mmetacool::entries/<name>``, or an
+            open ``MetaCooler``.
+
+    Returns:
+        One dict per source, in the order of the first genome each
+        classified: ``tool``, ``version`` and ``database``, each empty if
+        unknown, and ``n_genomes``, the genomes whose lineage it found, of
+        those shown (``MetaCooler.taxonomy``). Empty when the map has no
+        lineages.
+    """
+    from metacooler.api import MetaCooler
+
+    mc = source if isinstance(source, MetaCooler) else MetaCooler(source)
+    taxonomy = mc.taxonomy
+    if taxonomy is None:
+        return []
+    # A genome's source, each counted in the order it first comes.
+    keys = [taxonomy[key].astype(str).tolist() for key in TAXONOMY_SOURCE_KEYS]
+    counts = Counter(zip(*keys, strict=True))
+    return [
+        {**dict(zip(TAXONOMY_SOURCE_KEYS, key, strict=True)), "n_genomes": n}
+        for key, n in counts.items()
+    ]
 
 
 def drop_taxonomy(uri: str | Path) -> bool:

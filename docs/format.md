@@ -494,8 +494,8 @@ stored with what it found of each link. [metaTOR](https://github.com/koszullab/m
 takes, and whether the genome hosts it. A tool stores each of its sets with
 `metacooler.write_links` and removes one with `metacooler.drop_links`
 (`metacooler.io.links`); they are read back with `MetaCooler.link_sets` and
-`MetaCooler.links(name)`, the units named, and printed by
-`metacooler dump -t links`.
+`MetaCooler.links(name)`, the units named, printed by
+`metacooler dump -t links`, and listed by `metacooler links list`.
 
 ```
 /links
@@ -744,8 +744,9 @@ stores those it finds as miComplete finds those of a bin, in its sets of 105
 bacterial and 131 archaeal markers. A tool stores them with
 `metacooler.write_markers` and removes them with `metacooler.drop_markers`
 (`metacooler.io.markers`); `metacooler markers add` stores those that tables
-list. They are read back with `MetaCooler.markers`, the contigs named, and
-printed by `metacooler dump -t markers`.
+list. They are read back with `MetaCooler.markers`, the contigs named,
+printed by `metacooler dump -t markers`, and their sets listed by
+`metacooler markers list`.
 
 The markers are stored by contig, so that those of a group of contigs are
 those of its contigs, summed: the quality of any group — a genome, a cluster
@@ -893,8 +894,9 @@ genome has one lineage at most, a MAG or a mobile element alike. A tool stores
 them with `metacooler.write_taxonomy` and removes them with
 `metacooler.drop_taxonomy` (`metacooler.io.taxonomy`); `metacooler taxonomy
 add` stores those of a tool's tables, which `metacooler.read_lineages` reads.
-They are read back with `MetaCooler.taxonomy`, the genomes named, and printed
-by `metacooler dump -t taxonomy`.
+They are read back with `MetaCooler.taxonomy`, the genomes named, printed by
+`metacooler dump -t taxonomy`, and the tools that found them listed by
+`metacooler taxonomy list`.
 
 ```
 /taxonomy

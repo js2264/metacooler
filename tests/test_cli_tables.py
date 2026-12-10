@@ -13,13 +13,15 @@ import pandas as pd
 import pytest
 from _cli_output import flat
 from click.testing import CliRunner
-from test_links import _map
+from test_links import HOST_ENDS, HOSTS, _map
 
 from metacooler._version import __version__
 from metacooler.api import MetaCooler
+from metacooler.cli._options import map_name
 from metacooler.cli.main import cli
 from metacooler.io.clusters import describe_rounds, write_clusters
 from metacooler.io.dump import dump_table
+from metacooler.io.links import write_links
 from metacooler.schema import validate
 
 
@@ -41,6 +43,13 @@ def mapped(built: Path, tmp_path: Path) -> Path:
 def _run(*args: object) -> tuple[int, str]:
     result = CliRunner().invoke(cli, [str(arg) for arg in args])
     return result.exit_code, flat(result.output)
+
+
+def _json(*args: object) -> Any:
+    """What a command prints with --json, read back."""
+    result = CliRunner().invoke(cli, [str(arg) for arg in args] + ["--json"])
+    assert result.exit_code == 0, result.output
+    return json.loads(result.output)
 
 
 def _write(path: Path, text: str) -> Path:
@@ -293,10 +302,10 @@ def test_what_a_round_read_from_tables_refuses(tmp_path: Path):
 # ---------------------------------------------------------------------------
 
 
-def _list(path: Path, *args: str) -> str:
+def _list(path: Path) -> str:
     """``clusters list``'s output, wide enough for a row to hold one line."""
     result = CliRunner().invoke(
-        cli, ["clusters", "list", str(path), *args], env={"COLUMNS": "200"}
+        cli, ["clusters", "list", str(path)], env={"COLUMNS": "200"}
     )
     assert result.exit_code == 0, result.output
     return result.output
@@ -355,7 +364,8 @@ def test_clusters_list(mapped: Path, tmp_path: Path):
     ):
         assert row in output, output
     assert "Date" not in output
-    assert json.loads(_list(mapped, "--json")) == rounds
+    assert "Clustering rounds: map.metacool" in output
+    assert _json("clusters", "list", mapped) == rounds
 
 
 def test_clusters_list_with_dates_or_none(mapped: Path):
@@ -377,7 +387,7 @@ def test_clusters_list_with_dates_or_none(mapped: Path):
     output = flat(_list(mapped))
     assert "No clustering rounds in" in output
     assert "add one with 'metacooler clusters add'" in output
-    assert json.loads(_list(mapped, "--json")) == []
+    assert _json("clusters", "list", mapped) == []
 
 
 # ---------------------------------------------------------------------------
@@ -521,6 +531,63 @@ def test_a_link_set_of_the_maps_name(mapped: Path, tmp_path: Path):
     )
     assert code != 0
     assert "has a link set 'x' already" in output
+
+
+# ---------------------------------------------------------------------------
+# links list
+# ---------------------------------------------------------------------------
+
+
+def test_links_list(mapped: Path):
+    """One row per set, by name: its ends, one way or both, its links and
+    columns, its tool and what it was found from."""
+    write_links(
+        mapped,
+        "hosts",
+        HOSTS,
+        ends=HOST_ENDS,
+        parameters={"tool": "metator host", "min_share": 10},
+        depends_on="pixels",
+    )
+    write_links(
+        mapped,
+        "near",
+        pd.DataFrame({"source": ["MAG_B"], "target": ["MAG_A"]}),
+        ends=("genomes", "genomes"),
+        directed=False,
+    )
+    result = CliRunner().invoke(
+        cli, ["links", "list", str(mapped)], env={"COLUMNS": "200"}
+    )
+    assert result.exit_code == 0, result.output
+    output = flat(result.output)
+    for row in (
+        "Link sets: map.metacool",
+        "Set ┃ Ends ┃ Links ┃ Columns ┃ Tool ┃ Depends on ┃",
+        "hosts clusters/mge → genomes 3 signal, contigs, host, note metator host "
+        "pixels, clusters/mge, genome_id",
+        "near genomes ↔ genomes 1 - - genome_id",
+    ):
+        assert row in output, output
+    assert "Unresolved" not in output
+    listed = _json("links", "list", mapped)
+    assert listed == [
+        {"name": name, **entry, "ends": list(entry["ends"])}
+        for name, entry in MetaCooler(mapped).link_sets.items()
+    ]
+    assert listed[0]["parameters"] == {"tool": "metator host", "min_share": 10}
+    code, output = _run("links", "drop", mapped, "--all")
+    assert code == 0, output
+    code, output = _run("links", "list", mapped)
+    assert code == 0, output
+    assert "No link sets in" in output
+    assert "add one with 'metacooler links add'" in output
+    assert _json("links", "list", mapped) == []
+
+
+def test_a_listing_names_a_map_by_its_file_and_entry():
+    assert map_name("results/gut.metacool") == "gut.metacool"
+    assert map_name("results/gut.mmetacool::entries/T0") == "gut.mmetacool::entries/T0"
 
 
 # ---------------------------------------------------------------------------

@@ -11,6 +11,7 @@ import rich_click as click
 
 from metacooler.cli._options import (
     contigs_format_option,
+    map_name,
     option_given,
     quiet_option,
     verbose_option,
@@ -234,7 +235,7 @@ def clusters_list(
         )
         return
     dated = any(entry["date"] is not None for entry in rounds)
-    table = Table(title=f"Clustering rounds: {metacool_path}")
+    table = Table(title=f"Clustering rounds: {map_name(metacool_path)}")
     # Fold rather than truncate: a listing that cuts names is no listing.
     table.add_column("Round", overflow="fold")
     table.add_column("Tool", overflow="fold")

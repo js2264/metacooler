@@ -1,13 +1,15 @@
-"""metacooler links command: add link sets to a map from tables, or drop them."""
+"""metacooler links command: add link sets to a map from tables, list them, or
+drop them."""
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
 import rich_click as click
 
-from metacooler.cli._options import quiet_option, verbose_option
+from metacooler.cli._options import map_name, quiet_option, verbose_option
 from metacooler.cli.main import MetaCoolURI, cli
 
 logger = logging.getLogger("metacooler")
@@ -20,11 +22,11 @@ _TABLE = click.Path(exists=True, dir_okay=False, path_type=Path)
 
 @cli.group(
     name="links",
-    help="Add sets of links between a map's units from tables, or drop them.",
+    help="Add sets of links between a map's units from tables, list them, or drop them.",
 )
 def links() -> None:
     """Add sets of links between a map's genomes, contigs and clusters from
-    tables, or drop them (``/links``, see docs/format.md#links)."""
+    tables, list them, or drop them (``/links``, see docs/format.md#links)."""
 
 
 @links.command(name="add", help="Add a link set from a table.")
@@ -142,6 +144,65 @@ def links_add(
         depends_on=list(depends_on),
         commands=[reconstruct_command()],
     )
+
+
+@links.command(name="list", help="List the link sets of a map.")
+@click.argument("metacool_path", type=_ENTRY_URI)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the sets as JSON, with their parameters and their unresolved units.",
+)
+@verbose_option
+@quiet_option
+def links_list(metacool_path: str, as_json: bool, verbose: bool, quiet: bool) -> None:
+    """List the link sets of a map, by name.
+
+    \b
+    For each, what its sources and targets are (-> one way, <-> both), its
+    links and its own columns, the tool that found them and what from; and,
+    if an edit dropped some, how many units it left unresolved.
+    """
+    from rich.console import Console
+    from rich.table import Table
+
+    from metacooler.api import MetaCooler
+    from metacooler.cli.logging_utils import setup_logging
+
+    setup_logging(verbose, command_name="metacooler links list", quiet=quiet)
+    sets = MetaCooler(metacool_path).link_sets
+    if as_json:
+        listed = [{"name": name, **entry} for name, entry in sets.items()]
+        click.echo(json.dumps(listed, indent=2))
+        return
+    if not sets:
+        click.echo(
+            f"No link sets in {metacool_path}; add one with 'metacooler links "
+            "add', or a tool's (metator host)."
+        )
+        return
+    unresolved = any(entry["unresolved"] for entry in sets.values())
+    table = Table(title=f"Link sets: {map_name(metacool_path)}")
+    # Fold rather than truncate: a listing that cuts names is no listing.
+    for column in ("Set", "Ends"):
+        table.add_column(column, overflow="fold")
+    table.add_column("Links", justify="right")
+    for column in ("Columns", "Tool", "Depends on"):
+        table.add_column(column, overflow="fold")
+    if unresolved:
+        table.add_column("Unresolved", justify="right")
+    for name, entry in sets.items():
+        table.add_row(
+            name,
+            (" → " if entry["directed"] else " ↔ ").join(entry["ends"]),
+            f"{entry['n_links']:,}",
+            ", ".join(entry["columns"]) or "-",
+            str(entry["parameters"].get("tool") or "-"),
+            ", ".join(entry["depends_on"]) or "-",
+            *([f"{len(entry['unresolved']):,}"] if unresolved else []),
+        )
+    Console().print(table)
 
 
 @links.command(name="drop", help="Remove link sets of a map.")

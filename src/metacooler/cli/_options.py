@@ -215,6 +215,13 @@ def check_output(
         raise click.ClickException(str(exc)) from exc
 
 
+def map_name(uri: str) -> str:
+    """A map's name for the title of a listing: its file's name, then its
+    entry if it is one of a collection's (``maps.mmetacool::entries/T0``)."""
+    path, _, entry = uri.partition("::")
+    return Path(path).name + (f"::{entry}" if entry else "")
+
+
 def option_given(name: str) -> bool:
     """Whether the option whose parameter is *name* was typed on the command line.
 

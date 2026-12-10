@@ -1,13 +1,15 @@
-"""metacooler taxonomy command: store or drop the lineages of a map's genomes."""
+"""metacooler taxonomy command: store, list or drop the lineages of a map's
+genomes."""
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
 import rich_click as click
 
-from metacooler.cli._options import quiet_option, verbose_option
+from metacooler.cli._options import map_name, quiet_option, verbose_option
 from metacooler.cli.main import MetaCoolURI, cli
 
 logger = logging.getLogger("metacooler")
@@ -21,10 +23,10 @@ _FORMATS = ("gtdbtk", "genomad", "table")
 
 @cli.group(
     name="taxonomy",
-    help="Store or drop the lineages of a map's genomes.",
+    help="Store, list or drop the lineages of a map's genomes.",
 )
 def taxonomy() -> None:
-    """Store or drop the lineages of a map's genomes (``/taxonomy``, see
+    """Store, list or drop the lineages of a map's genomes (``/taxonomy``, see
     docs/format.md#taxonomy)."""
 
 
@@ -114,6 +116,50 @@ def taxonomy_add(
         database=database,
         commands=[reconstruct_command()],
     )
+
+
+@taxonomy.command(
+    name="list", help="List the tools that found the lineages of a map's genomes."
+)
+@click.argument("metacool_path", type=_ENTRY_URI)
+@click.option("--json", "as_json", is_flag=True, help="Print the tools as JSON.")
+@verbose_option
+@quiet_option
+def taxonomy_list(
+    metacool_path: str, as_json: bool, verbose: bool, quiet: bool
+) -> None:
+    """List the tools that found the lineages of a map's genomes: each with
+    its version and database, and the genomes it classified."""
+    from rich.console import Console
+    from rich.table import Table
+
+    from metacooler.cli.logging_utils import setup_logging
+    from metacooler.io.taxonomy import describe_sources
+
+    setup_logging(verbose, command_name="metacooler taxonomy list", quiet=quiet)
+    sources = describe_sources(metacool_path)
+    if as_json:
+        click.echo(json.dumps(sources, indent=2))
+        return
+    if not sources:
+        click.echo(
+            f"No lineages in {metacool_path}; store them with 'metacooler "
+            "taxonomy add'."
+        )
+        return
+    table = Table(title=f"Lineage sources: {map_name(metacool_path)}")
+    # Fold rather than truncate: a listing that cuts names is no listing.
+    for column in ("Tool", "Version", "Database"):
+        table.add_column(column, overflow="fold")
+    table.add_column("Genomes", justify="right")
+    for entry in sources:
+        table.add_row(
+            str(entry["tool"]),
+            str(entry["version"] or "-"),
+            str(entry["database"] or "-"),
+            f"{entry['n_genomes']:,}",
+        )
+    Console().print(table)
 
 
 @taxonomy.command(name="drop", help="Remove the lineages of a map's genomes.")

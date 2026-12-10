@@ -17,7 +17,12 @@ from pathlib import Path
 import rich_click as click
 
 from metacooler._defaults import DEFAULT_CHUNKSIZE
-from metacooler.cli._options import parse_comma_list, quiet_option, verbose_option
+from metacooler.cli._options import (
+    map_name,
+    parse_comma_list,
+    quiet_option,
+    verbose_option,
+)
 from metacooler.cli.main import MetaCoolURI, cli
 
 #: Defaults shown in ``--help``; the API's own live in metacooler.ops.normalize,
@@ -406,7 +411,7 @@ def normalize_list_cmd(metacool_path: str, verbose: bool, quiet: bool) -> None:
             "'metacooler normalize ice'."
         )
         return
-    table = Table(title=f"Weights: {Path(metacool_path.split('::')[0]).name}")
+    table = Table(title=f"Weights: {map_name(metacool_path)}")
     for column in ("Name", "Method", "Details", "Masked bins", "Depends on"):
         # Fold rather than truncate: a listing that cuts names is no listing.
         table.add_column(column, overflow="fold")

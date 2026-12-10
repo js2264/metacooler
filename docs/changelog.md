@@ -32,12 +32,20 @@ may break the interface, a patch release never does.
   records written. `MetaCooler.sequences.fetch` reads ranges too. See
   [`sequences export`](cli.md#sequences-export).
   ([#53](https://github.com/js2264/metacooler/pull/53))
-- **`metacooler clusters list`: the clustering rounds of a map**, in the
-  order they were made, a row each: the tool that made it, its clusters, the
-  contigs they hold and their length, whether it is a curation round, and
-  whether its clusters are the map's genomes; `--json` adds all that each
-  round stores, its parameters included.
-  `metacooler.io.clusters.describe_rounds` returns the same.
+- **`clusters list`, `links list`, `markers list` and `taxonomy list`**, as
+  `normalize list` lists the weights: a row per clustering round (the tool
+  that made it, its clusters, the contigs they hold and their length, whether
+  it is a curation round, whether its clusters are the map's genomes), per
+  link set (its ends, its links and columns, its tool, what it was found
+  from, the units it left unresolved), per marker set (its markers, the
+  contigs they were found on, the genomes whose quality it gives) and per
+  tool that found the lineages (its version and database, the genomes it
+  classified). `--json` prints them for a script, with what each stores.
+  `metacooler.io.clusters.describe_rounds`,
+  `metacooler.io.markers.describe_marker_sets` and
+  `metacooler.io.taxonomy.describe_sources` return the same, and
+  `MetaCooler.link_sets` the link sets. Their titles, and `normalize list`'s,
+  name a map by its file, and its entry in a collection.
   ([#53](https://github.com/js2264/metacooler/pull/53))
 
 ### Changed
