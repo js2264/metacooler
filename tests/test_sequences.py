@@ -11,6 +11,7 @@ them; and the writers that keep the contigs carry them.
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import json
@@ -32,6 +33,7 @@ from click.testing import CliRunner
 import metacooler
 from metacooler.api import MetaCooler
 from metacooler.cli.main import cli
+from metacooler.io import fasta as fasta_module
 from metacooler.io.create import from_cool, from_pairs
 from metacooler.io.fasta import write_fasta
 from metacooler.io.merge import merge
@@ -496,6 +498,30 @@ def test_create_leaves_out_a_byte_that_is_no_base(
     assert MetaCooler(path).sequences is None
     assert "hold a byte that is no base" in caplog.text
     assert "The sequences of the contigs are not stored in the map" in caplog.text
+
+
+def test_a_copy_that_cannot_be_written_fails_create(
+    tmp_path: Path, assembly: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """A gzip-compressed assembly that cannot be copied plain fails create,
+    rather than give a map without its sequences, with a message that says
+    where it was copied and what to do, and names no option create lacks."""
+    packed = tmp_path / "assembly.fa.gz"
+    packed.write_bytes(gzip.compress(assembly.read_bytes()))
+
+    def full(source, target, length=0):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(fasta_module.shutil, "copyfileobj", full)
+    scratch = tmp_path / "scratch"
+    path = tmp_path / "full.metacool"
+    with pytest.raises(OSError, match="Cannot write the plain copy") as error:
+        _map(path, fasta=packed, temp_dir=scratch)
+    assert error.value.errno == errno.ENOSPC
+    assert f"into the temporary directory {scratch}: No space left" in str(error.value)
+    assert "--temp-dir" not in str(error.value)
+    assert not path.exists()
+    assert not any(scratch.iterdir())
 
 
 def test_an_assembly_is_checked_against_the_md5s(

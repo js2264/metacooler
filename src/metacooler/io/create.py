@@ -3286,7 +3286,8 @@ def from_pairs(
             bases than its length in the map, a byte that is no base -- leaves
             the map without them, with a warning.
         temp_dir: Where to copy a gzip-compressed or piped *fasta*, plain, to
-            read it (default: the system temporary directory).
+            read it (default: the system temporary directory). The copy has no
+            name, and nothing is left of it, even when the run is killed.
 
     Raises:
         ValueError: If *nproc* is below 1, no pairs file is given, the pairs
@@ -3294,6 +3295,10 @@ def from_pairs(
             names no contig of the assembly (checked before any pair is read),
             or *fasta* is not FASTA, or names a record with no name, with a
             name that is not text, or with the name of another record.
+        OSError: If a gzip-compressed or piped *fasta* cannot be copied plain
+            into *temp_dir* (by default the system's temporary directory),
+            with a message that says where and what to do: the map is not
+            written rather than written without its sequences.
         FileNotFoundError: If a pairs file does not exist -- checked before
             any is read, so a typo in the last of several libraries does not
             cost a binning pass over the others.

@@ -33,8 +33,8 @@ them through pyfaidx up to metacooler 0.6.0, a trailing space a base).
 The assembly is read once, to find its records, and each record is then copied
 from it: a plain file is mapped in memory; a gzip-compressed one (gzip or
 bgzip), or one that is no regular file (a pipe, ``<(zcat ...)``), is first
-copied, plain, into a private temporary directory. Nothing is written next to
-it.
+copied, plain, into a temporary file that has no name, which nothing can leave
+behind. Nothing is written next to it.
 """
 
 from __future__ import annotations
@@ -698,8 +698,13 @@ def _assembly(
     path: Path, temp_dir: Path | None
 ) -> Generator[bytes | mmap.mmap, None, None]:
     """The bytes of the assembly, mapped in memory: a plain file as it is; a
-    gzip-compressed one, or a pipe, copied plain into a private temporary
-    directory first (in *temp_dir*, by default the system's)."""
+    gzip-compressed one, or a pipe, copied plain first into a temporary file
+    of *temp_dir* (by default the system's temporary directory).
+
+    The copy has no name: it is unlinked as it is made (``O_TMPFILE`` on
+    Linux), so that a command killed while it reads the assembly (SIGKILL,
+    the kernel's out-of-memory killer) leaves nothing of it behind.
+    """
     if stat.S_ISREG(os.stat(path).st_mode):
         with open(path, "rb") as handle:
             compressed = handle.read(len(_GZIP_MAGIC)) == _GZIP_MAGIC
@@ -707,22 +712,35 @@ def _assembly(
             with _mapped(path) as data:
                 yield data
             return
-    if temp_dir is not None:
-        temp_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="metacooler-fasta-", dir=temp_dir) as tmp:
-        plain = Path(tmp) / "assembly.fa"
-        _copy_plain(path, plain)
-        with _mapped(plain) as data:
+    directory = Path(tempfile.gettempdir()) if temp_dir is None else temp_dir
+    try:
+        if temp_dir is not None:
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        copy = tempfile.TemporaryFile(prefix="metacooler-fasta-", dir=temp_dir)  # noqa: SIM115
+    except OSError as exc:
+        raise _copy_failed(path, directory, exc, given=temp_dir is not None) from exc
+    with copy:
+        _copy_plain(path, copy, directory, given=temp_dir is not None)
+        copy.flush()
+        with _mapped_handle(copy) as data:
             yield data
 
 
-def _copy_plain(source: Path, target: Path) -> None:
-    """Copy *source*, decompressed if it is gzip, into *target*: read once, as
-    a pipe can be.
+def _copy_plain(source: Path, copy: BinaryIO, directory: Path, *, given: bool) -> None:
+    """Copy *source*, decompressed if it is gzip, into *copy*, a temporary
+    file of *directory*: read once, as a pipe can be.
+
+    Args:
+        source: The assembly.
+        copy: The file its plain copy is written to.
+        directory: Where *copy* lies, for the messages.
+        given: Whether the caller chose *directory* (a temporary directory
+            given) rather than the system's, for an error.
 
     Raises:
         ValueError: If *source* is compressed but cannot be decompressed.
-        OSError: If *target* cannot be written, named in the message.
+        OSError: If the copy cannot be written, with a message that names
+            *directory* (see :func:`_copy_failed`).
     """
     with open(source, "rb") as handle:
         compressed = handle.peek(len(_GZIP_MAGIC))[: len(_GZIP_MAGIC)] == _GZIP_MAGIC
@@ -730,31 +748,60 @@ def _copy_plain(source: Path, target: Path) -> None:
             "%s %s into %s.",
             "Decompressing" if compressed else "Copying",
             source,
-            target.parent,
+            directory,
         )
         reader = gzip.GzipFile(fileobj=handle) if compressed else handle
         try:
-            with open(target, "wb") as copy:
-                shutil.copyfileobj(reader, copy, _COPY_BUFFER)
+            shutil.copyfileobj(reader, copy, _COPY_BUFFER)
         except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
             raise ValueError(f"Cannot decompress {source}: {exc}") from exc
         except OSError as exc:
-            raise OSError(
-                exc.errno,
-                f"Cannot copy {source} into {target}, its plain copy (the "
-                f"temporary directory is --temp-dir's): {exc.strerror or exc}",
-            ) from exc
+            raise _copy_failed(source, directory, exc, given=given) from exc
+
+
+def _copy_failed(
+    source: Path, directory: Path, exc: OSError, *, given: bool
+) -> OSError:
+    """The error of a plain copy of *source* that cannot be written in
+    *directory*: its cause, where, and what to do. It names no option, which
+    the caller may not have (``create`` has none): a temporary directory
+    *given* by the caller (``--temp-dir``, metaTOR's and hicstuff's
+    ``--tmpdir``, ``temp_dir=``), or the system's, which ``TMPDIR`` sets."""
+    where = (
+        f"the temporary directory {directory}"
+        if given
+        else f"the system's temporary directory, {directory}"
+    )
+    instead = (
+        "give another temporary directory"
+        if given
+        else "set TMPDIR to another directory"
+    )
+    return OSError(
+        exc.errno,
+        f"Cannot write the plain copy of {source} into {where}: "
+        f"{exc.strerror or exc}. A gzip-compressed or piped assembly is copied "
+        "plain to be read, which takes as much space as the plain assembly: "
+        f"free space there, or {instead} with room for it.",
+    )
 
 
 @contextlib.contextmanager
 def _mapped(path: Path) -> Generator[bytes | mmap.mmap, None, None]:
     """A file's bytes, read-only, mapped in memory (an empty file: ``b""``)."""
-    with open(path, "rb") as handle:
-        if os.fstat(handle.fileno()).st_size:
-            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                yield data
-        else:
-            yield b""
+    with open(path, "rb") as handle, _mapped_handle(handle) as data:
+        yield data
+
+
+@contextlib.contextmanager
+def _mapped_handle(handle: BinaryIO) -> Generator[bytes | mmap.mmap, None, None]:
+    """The bytes of an open file, read-only, mapped in memory (an empty file:
+    ``b""``, which cannot be mapped)."""
+    if os.fstat(handle.fileno()).st_size:
+        with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            yield data
+    else:
+        yield b""
 
 
 class _AssemblyOnce:

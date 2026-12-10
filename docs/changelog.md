@@ -333,6 +333,18 @@ may break the interface, a patch release never does.
   `depends_on`, `normcc`'s `covariates` and `coefficients`, and the weights'
   boolean flags were unreadable, and no YAML reader but PyYAML's unsafe one
   could load them. ([#47](https://github.com/js2264/metacooler/pull/47))
+- **A gzip-compressed or piped assembly leaves no plain copy behind, and a
+  copy that cannot be written says where and what to do.** `fasta`,
+  `scaffolds export`, `sequences` and `create --fasta` copy such an assembly
+  plain to read it, into a temporary directory that a command killed while it
+  read (SIGKILL, the out-of-memory killer) left behind, the whole plain
+  assembly in it; the copy is now a file with no name, which the system
+  removes with the command, however it ends. A copy that cannot be written (a
+  full disk) still fails the command, rather than give a map without its
+  sequences, with a message that names the directory and says to free space
+  there, or to give another temporary directory or set `TMPDIR`: it named
+  `--temp-dir`, which `create` does not have.
+  ([#51](https://github.com/js2264/metacooler/pull/51))
 - **`create pairs --fasta` reads the contigs' lengths as the map stores their
   sequences, not through pyfaidx.** A contig's length is its number of bases:
   a space at the end of a line counted as one, so the map's contigs were
