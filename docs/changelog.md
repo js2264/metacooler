@@ -7,6 +7,13 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+### Added
+
+- **Release candidates**: a version can come first as `X.Y.ZrcN`
+  (`bump-my-version bump --new-version X.Y.Zrc1`), on PyPI, where pip and uv
+  install it only when asked (`pip install --pre metacooler`).
+  ([#52](https://github.com/js2264/metacooler/pull/52))
+
 ## [0.7.0] - 2026-12-10
 
 ### Added

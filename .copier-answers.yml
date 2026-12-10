@@ -1,5 +1,5 @@
 # Changes here are overwritten by `uvx copier update`: answer again there.
-_commit: v0.2.2
+_commit: v0.3.0
 _src_path: gh:js2264/chromokit
 authors:
 -   name: Jacques Serizay
@@ -53,5 +53,5 @@ status: 3 - Alpha
 test_apt: ''
 test_data: tests/data
 ty_required: true
-version: 0.4.0
+version: 0.7.0
 version_module: src/metacooler/_version.py
