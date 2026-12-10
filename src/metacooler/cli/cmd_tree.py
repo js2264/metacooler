@@ -54,6 +54,7 @@ def cmd_tree(metacool_path: str, verbose: bool, quiet: bool) -> None:
         "scaffolds",
         "markers",
         "taxonomy",
+        "sequences",
     )
     # What dump leaves out of a map's tables, and the tree too: the genomes'
     # fingerprint, and the index of the markers that development versions

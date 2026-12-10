@@ -6,13 +6,10 @@ import collections
 import contextlib
 import csv
 import dataclasses
-import gzip
 import itertools
 import logging
 import os
 import re
-import shutil
-import tempfile
 import time
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, TypeVar
@@ -21,7 +18,6 @@ import cooler
 import h5py
 import numpy as np
 import pandas as pd
-from pyfaidx import Fasta
 
 from metacooler.io._utils import (
     _finalize_metacool_file,
@@ -47,6 +43,7 @@ from metacooler.io.colspec import (
     parse_column_spec,
 )
 from metacooler.io.contigs import parse_contigs_table
+from metacooler.io.fasta import _AssemblyOnce
 from metacooler.io.genomes import parse_genomes_table
 from metacooler.ps import (
     DEFAULT_BINS_PER_DECADE,
@@ -147,22 +144,25 @@ logger = logging.getLogger("metacooler")
 
 def _read_contig_lengths(
     bins: pd.DataFrame | None = None,
-    fasta: str | Path | None = None,
+    fasta: str | Path | _AssemblyOnce | None = None,
     pairs: str | Path | Sequence[str | Path] | None = None,
 ) -> dict[str, int]:
     """Extract contig name → length mapping from one of three sources.
 
     Exactly one of *bins*, *fasta*, or *pairs* should be provided.  When
-    *fasta* is given, sequence lengths are read directly from the FASTA
-    index.  When *bins* is given, the maximum ``end`` value per contig is
-    used as the length.  When *pairs* is given, ``#chromsize:`` header
-    lines are parsed.
+    *fasta* is given, its records' lengths are read as the map's sequences
+    read them (:func:`metacooler.io.fasta._record_lengths`): each contig's
+    number of bases, every whitespace left out, in the assembly's order.
+    When *bins* is given, the maximum ``end`` value per contig is used as
+    the length.  When *pairs* is given, ``#chromsize:`` header lines are
+    parsed.
 
     Args:
         bins: Pre-loaded bins DataFrame with columns ``chrom``, ``start``,
             ``end``.  Lengths are inferred as ``max(end)`` per contig.
-        fasta: Path to a FASTA (or gzip-compressed ``.fa.gz``) file.  The
-            file is indexed with pyfaidx to retrieve exact sequence lengths.
+        fasta: A FASTA file, plain or gzip-compressed, or a pipe; or the
+            assembly of a ``create``, opened already, which it reads once.
+            Nothing is written beside it (no index).
         pairs: One or several ``.pairs`` (or ``.pairs.gz``) files whose
             headers contain ``#chromsize: <name> <length>`` lines; several
             headers are united by :func:`_merge_pairs_headers`.
@@ -172,37 +172,15 @@ def _read_contig_lengths(
 
     Raises:
         ValueError: If none of the three sources can provide contig lengths,
-            or two pairs files give one contig different lengths.
+            two pairs files give one contig different lengths, or *fasta* is
+            not FASTA, or names a record twice or not at all.
     """
     if fasta is not None:
-        logging.info("Extracting contig lengths from FASTA index")
-        fasta_path = Path(fasta)
-        if fasta_path.suffix == ".gz":
-            # pyfaidx doesn't handle plain gzip; stream-decompress to temp file
-            logging.info("Unzipping FASTA to temporary file for pyfaidx indexing")
-            tmp_fd = tempfile.NamedTemporaryFile(mode="wb", suffix=".fa", delete=False)  # noqa: SIM115
-            fa_path = Path(tmp_fd.name)
-            fai_path = fa_path.parent / (fa_path.name + ".fai")
-            fa = None
-            try:
-                with gzip.open(fasta_path, "rb") as gz:
-                    shutil.copyfileobj(gz, tmp_fd)
-                tmp_fd.close()
-                fa = Fasta(str(fa_path))
-                result = {name: len(record) for name, record in fa.items()}
-            finally:
-                with contextlib.suppress(Exception):
-                    if fa is not None:
-                        fa.close()
-                fa_path.unlink(missing_ok=True)
-                fai_path.unlink(missing_ok=True)
-            return result
-        fa = Fasta(str(fasta))
-        try:
-            return {name: len(record) for name, record in fa.items()}
-        finally:
-            with contextlib.suppress(Exception):
-                fa.close()
+        if isinstance(fasta, _AssemblyOnce):
+            logger.info("Reading the contigs' lengths from %s.", fasta.path)
+            return fasta.lengths()
+        with _AssemblyOnce(fasta) as assembly:
+            return _read_contig_lengths(fasta=assembly)
     if bins is not None:
         # Infer from max end per chrom
         return bins.groupby("chrom")["end"].max().to_dict()
@@ -219,7 +197,7 @@ def _read_contig_lengths(
 
 def _apply_reference_order(
     contig_lengths: dict[str, int],
-    fasta: str | Path | None = None,
+    fasta: str | Path | _AssemblyOnce | None = None,
     pairs: str | Path | Sequence[str | Path] | None = None,
 ) -> dict[str, int]:
     """Reorder *contig_lengths* to follow the FASTA / pairs-header contig order.
@@ -233,7 +211,8 @@ def _apply_reference_order(
 
     Args:
         contig_lengths: Mapping of contig name to length, in arbitrary order.
-        fasta: Assembly FASTA whose record order defines the reference order.
+        fasta: Assembly FASTA whose record order defines the reference order
+            (or the assembly of a ``create``, opened already).
         pairs: Pairs file(s) whose ``#chromsize:`` headers define the
             reference order when no *fasta* is available: several are united
             by :func:`_merge_pairs_headers`, in file order.
@@ -3180,6 +3159,8 @@ def from_pairs(
     force: bool = False,
     nproc: int = 1,
     keep_partial: bool = True,
+    sequences: bool = True,
+    temp_dir: str | Path | None = None,
 ) -> None:
     """Create a ``.metacool`` file from pairs, bins, and contig assignments.
 
@@ -3212,8 +3193,14 @@ def from_pairs(
             the contig and the genome names: ``CONTIG,GENOME[,noheader]``, each
             a 1-based position or a header name, or an alias (see
             :func:`metacooler.io.contigs.parse_contigs_table`).
-        fasta: Assembly fasta, for the contig lengths when *bins* is ``None``
-            and the pairs headers have no ``#chromsize:`` lines.
+        fasta: Assembly FASTA, plain or gzip-compressed (gzip or bgzip,
+            whatever its name), or a pipe: the contig lengths when *bins* is
+            ``None`` (rather than the pairs headers' ``#chromsize:`` lines),
+            the reference order of ``contig_ordering="fasta"``, and the
+            sequences the map stores (see *sequences*). It is read once, as
+            the map's sequences read it: a record is named by its header up to
+            the first whitespace, and its length is its number of bases, every
+            whitespace left out. Nothing is written beside it.
         assembly_name: Name for this assembly / metagenome.
         contig_ordering: Canonical ordering strategy.
         drop_unassigned: If ``True``, drop contigs not present in the contig
@@ -3291,11 +3278,27 @@ def from_pairs(
             run succeeds unless it was interrupted.  Only a process killed
             during those moves can leave them half done: the previous table
             still set aside, or the new table beside the previous map.
+        sequences: Store the sequences of the contigs from *fasta* in the map
+            (``/sequences``, see :mod:`metacooler.io.sequences`): their bases,
+            or with ``False`` the md5 of each alone, which names the assembly
+            without holding it. Without *fasta*, none. An assembly whose
+            sequences cannot be stored -- a contig with another number of
+            bases than its length in the map, a byte that is no base -- leaves
+            the map without them, with a warning.
+        temp_dir: Where to copy a gzip-compressed or piped *fasta*, plain, to
+            read it (default: the system temporary directory). The copy has no
+            name, and nothing is left of it, even when the run is killed.
 
     Raises:
         ValueError: If *nproc* is below 1, no pairs file is given, the pairs
-            files are not compatible (see *pairs*), or *contig_genome_map*
-            names no contig of the assembly (checked before any pair is read).
+            files are not compatible (see *pairs*), *contig_genome_map*
+            names no contig of the assembly (checked before any pair is read),
+            or *fasta* is not FASTA, or names a record with no name, with a
+            name that is not text, or with the name of another record.
+        OSError: If a gzip-compressed or piped *fasta* cannot be copied plain
+            into *temp_dir* (by default the system's temporary directory),
+            with a message that says where and what to do: the map is not
+            written rather than written without its sequences.
         FileNotFoundError: If a pairs file does not exist -- checked before
             any is read, so a typo in the last of several libraries does not
             cost a binning pass over the others.
@@ -3306,6 +3309,73 @@ def from_pairs(
             check; a file of the user's own of that name is refused alike.
             Checked before anything is read.
     """
+    # The assembly is read once, when first needed, for the contigs' lengths,
+    # their order and their sequences: a pipe can be read once only, and a
+    # gzip-compressed one is decompressed once.
+    with (
+        contextlib.nullcontext() if fasta is None else _AssemblyOnce(fasta, temp_dir)
+    ) as assembly:
+        _from_pairs(
+            uri,
+            bins=bins,
+            pairs=pairs,
+            contig_genome_map=contig_genome_map,
+            contig_table_format=contig_table_format,
+            assembly=assembly,
+            assembly_name=assembly_name,
+            contig_ordering=contig_ordering,
+            drop_unassigned=drop_unassigned,
+            filters=filters,
+            binsize=binsize,
+            genomes_table=genomes_table,
+            genomes_table_format=genomes_table_format,
+            pairs_kwargs=pairs_kwargs,
+            metadata=metadata,
+            chunksize=chunksize,
+            sort_in_memory=sort_in_memory,
+            qc=qc,
+            qc_distance_threshold=qc_distance_threshold,
+            ps=ps,
+            ps_bins_per_decade=ps_bins_per_decade,
+            force=force,
+            nproc=nproc,
+            keep_partial=keep_partial,
+            sequences=sequences,
+        )
+
+
+def _from_pairs(
+    uri: str | Path,
+    *,
+    bins: str | Path | pd.DataFrame | None,
+    pairs: str | Path | Sequence[str | Path] | None,
+    contig_genome_map: dict[str, str] | str | Path | None,
+    contig_table_format: str,
+    assembly: _AssemblyOnce | None,
+    assembly_name: str | None,
+    contig_ordering: Literal[
+        "genome-then-length", "genome-then-alpha", "fasta", "alpha"
+    ],
+    drop_unassigned: bool,
+    filters: Sequence[str] | None,
+    binsize: int | None,
+    genomes_table: str | Path | None,
+    genomes_table_format: str,
+    pairs_kwargs: dict | None,
+    metadata: dict | None,
+    chunksize: int,
+    sort_in_memory: bool | None,
+    qc: bool,
+    qc_distance_threshold: int,
+    ps: bool,
+    ps_bins_per_decade: int,
+    force: bool,
+    nproc: int,
+    keep_partial: bool,
+    sequences: bool,
+) -> None:
+    """:func:`from_pairs`, its assembly opened (*assembly*, read when first
+    needed, then kept until the map is written)."""
     if nproc < 1:
         raise ValueError(f"nproc must be at least 1, got {nproc}")
     uri = Path(uri)
@@ -3350,7 +3420,7 @@ def from_pairs(
     inputs = [
         *pairs_paths,
         bins if isinstance(bins, str | Path) else None,
-        fasta,
+        None if assembly is None else assembly.path,
         contig_genome_map if isinstance(contig_genome_map, str | Path) else None,
         genomes_table,
     ]
@@ -3376,9 +3446,11 @@ def from_pairs(
         # pairs headers: at binsize, or one per contig without it.
         if binsize is None:
             logger.info("No bins and no bin size given: one bin per contig.")
-        contig_lengths = _read_contig_lengths(fasta=fasta, pairs=pairs_paths)
+        contig_lengths = _read_contig_lengths(fasta=assembly, pairs=pairs_paths)
         assembly_source = (
-            f"the FASTA {fasta}" if fasta is not None else "the pairs header(s)"
+            f"the FASTA {assembly.path}"
+            if assembly is not None
+            else "the pairs header(s)"
         )
         bins_df = None
     else:
@@ -3402,7 +3474,7 @@ def from_pairs(
     # groupby("chrom") produced (alphabetical), not the FASTA order.
     if contig_ordering == "fasta" and bins_df is not None:
         contig_lengths = _apply_reference_order(
-            contig_lengths, fasta=fasta, pairs=pairs_paths
+            contig_lengths, fasta=assembly, pairs=pairs_paths
         )
 
     contig_lengths, bins_df = _drop_nonpositive_contigs(contig_lengths, bins_df)
@@ -3594,6 +3666,10 @@ def from_pairs(
                 qc_tally.contig_table(contigs_df["name"].to_numpy()),
             )
 
+        # --- The sequences of the contigs, from the assembly ---
+        if assembly is not None:
+            _store_assembly(staged, assembly, bases=sequences)
+
         # --- Validate ---
         logger.info("Validating created metacool file")
         validate(staged)
@@ -3626,6 +3702,29 @@ def from_pairs(
     logger.info(f"Created metacool file: {uri} ({_total_time_str(timer)} elapsed)")
 
 
+def _store_assembly(path: Path, assembly: _AssemblyOnce, *, bases: bool) -> None:
+    """Store the sequences of the contigs of the map written at *path* from
+    *assembly* (:func:`metacooler.io.sequences.store_sequences`), or say why
+    they are not: the map is the same without them.
+
+    Raises:
+        OSError: If a gzip-compressed or piped assembly cannot be copied plain
+            to be read: the map is not written (the message says where, and
+            what to do).
+    """
+    from metacooler.io.sequences import store_sequences
+
+    try:
+        with h5py.File(path, "r+") as f:
+            store_sequences(f, assembly.path, bases=bases, data=assembly.data)
+    except ValueError as exc:
+        logger.warning(
+            "The sequences of the contigs are not stored in the map: %s Store "
+            "them from the assembly with 'metacooler sequences add'.",
+            exc,
+        )
+
+
 def from_cool(
     cool_uri: str | Path,
     output: str | Path,
@@ -3645,6 +3744,9 @@ def from_cool(
     qc_distance_threshold: int = DEFAULT_DISTANCE_THRESHOLD,
     genomes_table_format: str = GENOMES_FORMAT_DEFAULT,
     keep_partial: bool = True,
+    fasta: str | Path | None = None,
+    sequences: bool = True,
+    temp_dir: str | Path | None = None,
 ) -> None:
     """Create a metacool file from an existing cool file.
 
@@ -3705,6 +3807,14 @@ def from_cool(
             (logged at ERROR).  ``False`` removes it instead, whatever stopped
             the run (``KeyboardInterrupt`` included), and logs that at INFO.
             The output path itself is never written by a failed run.
+        fasta: The assembly the cool file is of (FASTA, plain or
+            gzip-compressed), for the sequences the map stores (see
+            *sequences*). Every contig of the map must be in it, with as many
+            bases as its length; it may hold others.
+        sequences: Store the sequences of the contigs from *fasta*, as
+            :func:`from_pairs` does.
+        temp_dir: Where to copy a gzip-compressed or piped *fasta*, plain, to
+            store its sequences (default: the system temporary directory).
 
     Raises:
         ValueError: If ``cool_uri`` is not a valid cooler file, or
@@ -3713,7 +3823,7 @@ def from_cool(
     """
     cool_path = Path(cool_uri)
     output_path = Path(output)
-    inputs = [cool_uri, contig_genome_map, genomes_table]
+    inputs = [cool_uri, contig_genome_map, genomes_table, fasta]
     _refuse_staging_an_input(output_path, inputs)
     timer = time.perf_counter()
     _check_no_binning(
@@ -3931,6 +4041,11 @@ def from_cool(
                 qc_tally.genome_table(genomes["name"].to_numpy()),
                 qc_tally.contig_table(contigs["name"].to_numpy()),
             )
+
+        # --- The sequences of the contigs, from the assembly ---
+        if fasta is not None:
+            with _AssemblyOnce(fasta, temp_dir) as assembly:
+                _store_assembly(staged, assembly, bases=sequences)
 
         # --- Validate ---
         logger.info("Validating created metacool file")

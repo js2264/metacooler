@@ -72,8 +72,8 @@ from metacooler.schema import DEFAULT_CHUNKSIZE
 @click.option(
     "--fasta",
     type=click.Path(exists=True, path_type=Path),
-    help="Assembly FASTA. Used to extract contig lengths when --bins is an integer "
-    "or not given, and contig sizes are absent from the pairs header.",
+    help="Assembly FASTA (plain or gzip-compressed): the contig lengths and the "
+    "sequences the map stores.",
 )
 @click.option(
     "--assembly-name",
@@ -157,6 +157,7 @@ def cmd_create_pairs(
     ps: bool,
     ps_bins_per_decade: int,
     nproc: int,
+    sequences: bool,
 ) -> None:
     """
     Create a metacool file from pairs file(s), bins, and contig assignments.
@@ -226,4 +227,5 @@ def cmd_create_pairs(
         ps_bins_per_decade=ps_bins_per_decade,
         force=force,
         nproc=nproc,
+        sequences=sequences,
     )

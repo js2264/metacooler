@@ -61,6 +61,13 @@ if TYPE_CHECKING:
         read_agp,
         write_scaffolds,
     )
+    from metacooler.io.sequences import (
+        Sequences,
+        check_assembly,
+        drop_sequences,
+        export_sequences,
+        write_sequences,
+    )
     from metacooler.io.staging import (
         MapChangedError,
         MapLockedError,
@@ -121,6 +128,12 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     "write_markers",
     "drop_markers",
     "Markers",
+    # the sequences of the contigs (stored in /sequences)
+    "write_sequences",
+    "drop_sequences",
+    "export_sequences",
+    "check_assembly",
+    "Sequences",
     # the lineages of the genomes (stored in /taxonomy)
     "write_taxonomy",
     "drop_taxonomy",
@@ -268,6 +281,26 @@ def __getattr__(name: str) -> object:
         from metacooler.io.markers import Markers as _Markers
 
         return _Markers
+    if name == "write_sequences":
+        from metacooler.io.sequences import write_sequences as _write_sequences
+
+        return _write_sequences
+    if name == "drop_sequences":
+        from metacooler.io.sequences import drop_sequences as _drop_sequences
+
+        return _drop_sequences
+    if name == "export_sequences":
+        from metacooler.io.sequences import export_sequences as _export_sequences
+
+        return _export_sequences
+    if name == "check_assembly":
+        from metacooler.io.sequences import check_assembly as _check_assembly
+
+        return _check_assembly
+    if name == "Sequences":
+        from metacooler.io.sequences import Sequences as _Sequences
+
+        return _Sequences
     if name == "write_taxonomy":
         from metacooler.io.taxonomy import write_taxonomy as _write_taxonomy
 

@@ -26,14 +26,15 @@ genome, or in no cluster of the round, go to ``__unbinned__`` with
 A record is named, and measured, as the map's creator reads it: its name is
 the header up to the first whitespace, past any space after the ``>``
 (``> c1 desc`` is ``c1``, as for ``create`` and metaTOR), and a contig is the
-map's when the map's length counts either its sequence's bytes but line
-breaks (as pyfaidx does for ``create --fasta``) or its bases alone.
+map's when the map's length counts either its bases alone (as ``create
+--fasta`` counts them) or its sequence's bytes but line breaks (as it counted
+them through pyfaidx up to metacooler 0.6.0, a trailing space a base).
 
 The assembly is read once, to find its records, and each record is then copied
 from it: a plain file is mapped in memory; a gzip-compressed one (gzip or
 bgzip), or one that is no regular file (a pipe, ``<(zcat ...)``), is first
-copied, plain, into a private temporary directory. Nothing is written next to
-it.
+copied, plain, into a temporary file that has no name, which nothing can leave
+behind. Nothing is written next to it.
 """
 
 from __future__ import annotations
@@ -49,7 +50,7 @@ import stat
 import tempfile
 import zlib
 from collections import Counter
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -71,6 +72,7 @@ from metacooler.qc import UNBINNED_GENOME, unbinned_genome_id
 if TYPE_CHECKING:
     from metacooler.api import MetaCooler
     from metacooler.filters import Filter
+    from metacooler.io.sequences import StoredBases
 
 logger = logging.getLogger("metacooler")
 
@@ -124,7 +126,7 @@ class _Record:
 
 def write_fasta(
     uri: str | Path,
-    fasta: str | Path,
+    fasta: str | Path | None,
     out: str | Path,
     *,
     genomes: str | Sequence[str] | None = None,
@@ -142,7 +144,9 @@ def write_fasta(
 
     By default every genome of ``/genomes`` but ``__unbinned__`` gets a file,
     ``<out>/<genome>.fa``, holding its contigs' records exactly as they are in
-    *fasta* (header and line breaks included), in map order.
+    *fasta* (header and line breaks included), in map order. Without *fasta*,
+    the bases come from the map (``/sequences``): each contig a record
+    ``>name``, its bases 80 to a line.
 
     Each call reads the assembly once (and copies a gzip-compressed one
     first): give every group of a run to one call.
@@ -152,8 +156,9 @@ def write_fasta(
             (``file.mmetacool::entries/<name>``).
         fasta: The assembly the map was made from: FASTA, plain or compressed
             with gzip (or bgzip); a pipe is read too. Every contig written must
-            be in it, once, with the map's length. Nothing is written next to
-            it.
+            be in it, once, with the map's length -- and, when the map holds
+            the md5s of its contigs (``/sequences``), with their bases.
+            Nothing is written next to it. ``None``: the bases the map holds.
         out: The directory to write ``<name>.fa`` into, created if missing
             (files of other names in it are left alone); with *single_file*,
             the FASTA file to write (its directory created if missing).
@@ -199,9 +204,11 @@ def write_fasta(
         ValueError: If the arguments do not go together, a name cannot be
             that of a file or a record (or two names that of one file, case
             aside), the assembly is not FASTA, lacks a contig, names one twice
-            or gives one another length than the map, or a compressed one
-            cannot be decompressed (a :class:`metacooler.filters.FilterError`
-            for a filter that does not apply, or selects nothing).
+            or gives one another length or other bases than the map, or a
+            compressed one cannot be decompressed (a
+            :class:`metacooler.filters.FilterError` for a filter that does not
+            apply, or selects nothing); or, without *fasta*, the map holds no
+            bases of its contigs.
         FileExistsError: If an output exists and *force* is False.
         IsADirectoryError: If an output file is a directory.
         NotADirectoryError: If *out* is a file, without *single_file*.
@@ -229,8 +236,17 @@ def write_fasta(
     if isinstance(filters, str):
         filters = [filters]
     parsed = parse_filters(filters, tables=TABLES_WITH_CLUSTERS)
-    fasta, out = Path(fasta), Path(out)
+    fasta = None if fasta is None else Path(fasta)
+    out = Path(out)
     mc = MetaCooler(uri)
+    sequences = mc.sequences
+    if fasta is None and (sequences is None or not sequences.has_bases):
+        raise ValueError(
+            f"{mc.uri} holds "
+            + ("the md5s of its contigs alone" if sequences else "no sequences")
+            + ": give the assembly it was made from (--fasta), or store its "
+            "sequences in it first (metacooler sequences add)."
+        )
     contigs = mc.contigs
     if groups is not None:
         selection = _given_groups(mc, contigs, groups, unbinned=unbinned)
@@ -240,17 +256,37 @@ def write_fasta(
         selection = _genome_groups(mc, contigs, genomes, parsed, unbinned)
     _check_names(selection, files=not single_file, headers=stitch or single_file)
     destinations = _destinations(
-        selection, out, single_file=single_file, force=force, inputs=[uri, fasta]
+        selection,
+        out,
+        single_file=single_file,
+        force=force,
+        inputs=[uri] if fasta is None else [uri, fasta],
     )
 
     names = contigs["name"].to_numpy(dtype=object)
     lengths = contigs["length"].to_numpy(dtype=np.int64)
     wanted = np.unique(np.concatenate([group.contig_ids for group in selection]))
     temp = None if temp_dir is None else Path(temp_dir)
-    with _assembly(fasta, temp) as data:
-        records = _find_records(data, {str(names[i]) for i in wanted}, fasta)
-        _check_lengths(data, records, names[wanted], lengths[wanted], fasta, mc.uri)
-        writer = _Writer(data, records, names, lengths, stitch=stitch, spacer=spacer)
+    with contextlib.ExitStack() as stack:
+        if fasta is None:
+            from metacooler.io.sequences import StoredBases
+
+            stored = stack.enter_context(StoredBases(mc))
+            writer = _Writer(
+                b"", {}, names, lengths, stitch=stitch, spacer=spacer, stored=stored
+            )
+        else:
+            data = stack.enter_context(_assembly(fasta, temp))
+            records = _find_records(data, {str(names[i]) for i in wanted}, fasta)
+            _check_lengths(data, records, names[wanted], lengths[wanted], fasta, mc.uri)
+            if sequences is not None:
+                from metacooler.io.sequences import check_records
+
+                md5 = sequences.contigs["md5"].to_numpy(dtype=object)
+                check_records(data, records, names[wanted], md5[wanted], fasta, mc.uri)
+            writer = _Writer(
+                data, records, names, lengths, stitch=stitch, spacer=spacer
+            )
         if single_file:
             out.parent.mkdir(parents=True, exist_ok=True)
             plan = [(out, lambda handle: writer.write_all(handle, selection))]
@@ -662,8 +698,13 @@ def _assembly(
     path: Path, temp_dir: Path | None
 ) -> Generator[bytes | mmap.mmap, None, None]:
     """The bytes of the assembly, mapped in memory: a plain file as it is; a
-    gzip-compressed one, or a pipe, copied plain into a private temporary
-    directory first (in *temp_dir*, by default the system's)."""
+    gzip-compressed one, or a pipe, copied plain first into a temporary file
+    of *temp_dir* (by default the system's temporary directory).
+
+    The copy has no name: it is unlinked as it is made (``O_TMPFILE`` on
+    Linux), so that a command killed while it reads the assembly (SIGKILL,
+    the kernel's out-of-memory killer) leaves nothing of it behind.
+    """
     if stat.S_ISREG(os.stat(path).st_mode):
         with open(path, "rb") as handle:
             compressed = handle.read(len(_GZIP_MAGIC)) == _GZIP_MAGIC
@@ -671,22 +712,35 @@ def _assembly(
             with _mapped(path) as data:
                 yield data
             return
-    if temp_dir is not None:
-        temp_dir.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="metacooler-fasta-", dir=temp_dir) as tmp:
-        plain = Path(tmp) / "assembly.fa"
-        _copy_plain(path, plain)
-        with _mapped(plain) as data:
+    directory = Path(tempfile.gettempdir()) if temp_dir is None else temp_dir
+    try:
+        if temp_dir is not None:
+            temp_dir.mkdir(parents=True, exist_ok=True)
+        copy = tempfile.TemporaryFile(prefix="metacooler-fasta-", dir=temp_dir)  # noqa: SIM115
+    except OSError as exc:
+        raise _copy_failed(path, directory, exc, given=temp_dir is not None) from exc
+    with copy:
+        _copy_plain(path, copy, directory, given=temp_dir is not None)
+        copy.flush()
+        with _mapped_handle(copy) as data:
             yield data
 
 
-def _copy_plain(source: Path, target: Path) -> None:
-    """Copy *source*, decompressed if it is gzip, into *target*: read once, as
-    a pipe can be.
+def _copy_plain(source: Path, copy: BinaryIO, directory: Path, *, given: bool) -> None:
+    """Copy *source*, decompressed if it is gzip, into *copy*, a temporary
+    file of *directory*: read once, as a pipe can be.
+
+    Args:
+        source: The assembly.
+        copy: The file its plain copy is written to.
+        directory: Where *copy* lies, for the messages.
+        given: Whether the caller chose *directory* (a temporary directory
+            given) rather than the system's, for an error.
 
     Raises:
         ValueError: If *source* is compressed but cannot be decompressed.
-        OSError: If *target* cannot be written, named in the message.
+        OSError: If the copy cannot be written, with a message that names
+            *directory* (see :func:`_copy_failed`).
     """
     with open(source, "rb") as handle:
         compressed = handle.peek(len(_GZIP_MAGIC))[: len(_GZIP_MAGIC)] == _GZIP_MAGIC
@@ -694,43 +748,117 @@ def _copy_plain(source: Path, target: Path) -> None:
             "%s %s into %s.",
             "Decompressing" if compressed else "Copying",
             source,
-            target.parent,
+            directory,
         )
         reader = gzip.GzipFile(fileobj=handle) if compressed else handle
         try:
-            with open(target, "wb") as copy:
-                shutil.copyfileobj(reader, copy, _COPY_BUFFER)
+            shutil.copyfileobj(reader, copy, _COPY_BUFFER)
         except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
             raise ValueError(f"Cannot decompress {source}: {exc}") from exc
         except OSError as exc:
-            raise OSError(
-                exc.errno,
-                f"Cannot copy {source} into {target}, its plain copy (the "
-                f"temporary directory is --temp-dir's): {exc.strerror or exc}",
-            ) from exc
+            raise _copy_failed(source, directory, exc, given=given) from exc
+
+
+def _copy_failed(
+    source: Path, directory: Path, exc: OSError, *, given: bool
+) -> OSError:
+    """The error of a plain copy of *source* that cannot be written in
+    *directory*: its cause, where, and what to do. It names no option, which
+    the caller may not have (``create`` has none): a temporary directory
+    *given* by the caller (``--temp-dir``, metaTOR's and hicstuff's
+    ``--tmpdir``, ``temp_dir=``), or the system's, which ``TMPDIR`` sets."""
+    where = (
+        f"the temporary directory {directory}"
+        if given
+        else f"the system's temporary directory, {directory}"
+    )
+    instead = (
+        "give another temporary directory"
+        if given
+        else "set TMPDIR to another directory"
+    )
+    return OSError(
+        exc.errno,
+        f"Cannot write the plain copy of {source} into {where}: "
+        f"{exc.strerror or exc}. A gzip-compressed or piped assembly is copied "
+        "plain to be read, which takes as much space as the plain assembly: "
+        f"free space there, or {instead} with room for it.",
+    )
 
 
 @contextlib.contextmanager
 def _mapped(path: Path) -> Generator[bytes | mmap.mmap, None, None]:
     """A file's bytes, read-only, mapped in memory (an empty file: ``b""``)."""
-    with open(path, "rb") as handle:
-        if os.fstat(handle.fileno()).st_size:
-            with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
-                yield data
-        else:
-            yield b""
+    with open(path, "rb") as handle, _mapped_handle(handle) as data:
+        yield data
 
 
-def _find_records(
-    data: bytes | mmap.mmap, wanted: set[str], fasta: Path
-) -> dict[str, _Record]:
-    """Where the records named in *wanted* lie in the assembly, in one pass.
+@contextlib.contextmanager
+def _mapped_handle(handle: BinaryIO) -> Generator[bytes | mmap.mmap, None, None]:
+    """The bytes of an open file, read-only, mapped in memory (an empty file:
+    ``b""``, which cannot be mapped)."""
+    if os.fstat(handle.fileno()).st_size:
+        with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as data:
+            yield data
+    else:
+        yield b""
+
+
+class _AssemblyOnce:
+    """An assembly that a writer reads once, when it first needs it: its bytes
+    (:func:`_assembly`) and the length of each of its records.
+
+    ``create pairs --fasta`` reads its assembly for the contigs' lengths, for
+    their order and for their sequences: all three from one read, as a pipe
+    can be read, and one decompression of a gzip-compressed one, kept until
+    :meth:`close` (it is a context manager).
+
+    Args:
+        path: The assembly: FASTA, plain or gzip-compressed, or a pipe.
+        temp_dir: Where a gzip-compressed or piped one is copied plain
+            (default: the system temporary directory).
+    """
+
+    def __init__(self, path: str | Path, temp_dir: str | Path | None = None) -> None:
+        self.path = Path(path)
+        self._temp_dir = None if temp_dir is None else Path(temp_dir)
+        self._stack = contextlib.ExitStack()
+        self._data: bytes | mmap.mmap | None = None
+        self._lengths: dict[str, int] | None = None
+
+    def __enter__(self) -> _AssemblyOnce:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Unmap the assembly, and remove its plain copy, if any."""
+        self._data = None
+        self._stack.close()
+
+    @property
+    def data(self) -> bytes | mmap.mmap:
+        """The assembly's bytes, read on first use."""
+        if self._data is None:
+            self._data = self._stack.enter_context(_assembly(self.path, self._temp_dir))
+        return self._data
+
+    def lengths(self) -> dict[str, int]:
+        """The name and number of bases of each record, in the assembly's
+        order (:func:`_record_lengths`)."""
+        if self._lengths is None:
+            self._lengths = _record_lengths(self.data, self.path)
+        return self._lengths
+
+
+def _headers(data: bytes | mmap.mmap, fasta: Path) -> Iterator[tuple[int, bytes, int]]:
+    """The header of each record of the assembly, in one pass: where the
+    record starts (its ``>``), its name, and where its name ends.
 
     Raises:
-        ValueError: If *data* is not FASTA, lacks a contig of *wanted*, or
-            names one by several records.
+        ValueError: If *data* is not FASTA: its first text is not a record.
     """
-    keys = {name.encode("ascii"): name for name in wanted}  # names are ASCII
     first = _FIRST_TEXT.search(data)
     at = -1 if first is None else first.start()
     if at < 0 or data[at : at + 1] != b">" or (at and data[at - 1 : at] != b"\n"):
@@ -738,14 +866,91 @@ def _find_records(
             f"{fasta} is not a FASTA file: it does not start with a record, a "
             "line that starts with '>' (plain or gzip-compressed FASTA)."
         )
+    head = _FIRST_HEADER.match(data, at)
+    assert head is not None  # data[at] is ">"
+    yield at, head.group(1), head.end()
+    for match in _HEADER.finditer(data, at):
+        yield match.start() + 1, match.group(1), match.end()
+
+
+def _record_lengths(data: bytes | mmap.mmap, fasta: Path) -> dict[str, int]:
+    """The name and number of bases of each record of the assembly, in its
+    order, as the map's sequences count them: a record named as
+    :func:`_find_records` names it, its bases its sequence but whitespace
+    (:func:`_bases`).
+
+    Raises:
+        ValueError: If *data* is not FASTA, or a record has no name, a name
+            that is not text (UTF-8), or the name of another record.
+    """
+    lengths: dict[str, int] = {}
+    twice: set[str] = set()
+    unnamed = 0
+    pending: tuple[str, int, int] | None = None
+    for start, raw, after in chain(_headers(data, fasta), [(len(data), b"", -1)]):
+        if pending is not None:
+            name, at, after_name = pending
+            record = _record(data, at, after_name, start)
+            if name in lengths:
+                twice.add(name)
+            else:
+                lengths[name] = _count_bases(data, record.sequence, record.end)
+            pending = None
+        if after < 0:  # past the last record
+            break
+        if not raw:
+            unnamed += 1
+            continue
+        try:
+            name = raw.decode()
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"{fasta} names a record with bytes that are not text: {raw!r}. "
+                "A contig's name is ASCII."
+            ) from exc
+        pending = (name, start, after)
+    if unnamed:
+        raise ValueError(
+            f"{unnamed} record(s) of {fasta} have no name: their line is a '>' "
+            "and no text."
+        )
+    if twice:
+        raise ValueError(
+            f"{len(twice)} contig name(s) are given to several records of "
+            f"{fasta}: {_shown(sorted(twice))}."
+        )
+    return lengths
+
+
+def _count_bases(data: bytes | mmap.mmap, start: int, end: int) -> int:
+    """How many bases lie from *start* to *end*: every byte but whitespace,
+    counted a slice at a time, so that no long contig is copied whole."""
+    return sum(
+        len(data[at : min(at + _COPY_BUFFER, end)].translate(None, _WHITESPACE))
+        for at in range(start, end, _COPY_BUFFER)
+    )
+
+
+def _find_records(
+    data: bytes | mmap.mmap, wanted: set[str], fasta: Path, *, of: str = "to write"
+) -> dict[str, _Record]:
+    """Where the records named in *wanted* lie in the assembly, in one pass.
+
+    Args:
+        data: The assembly's bytes.
+        wanted: The names of the records to find.
+        fasta: The assembly's path, for an error.
+        of: What the contigs are, for an error: ``to write``, ``of the map``.
+
+    Raises:
+        ValueError: If *data* is not FASTA, lacks a contig of *wanted*, or
+            names one by several records.
+    """
+    keys = {name.encode("ascii"): name for name in wanted}  # names are ASCII
     records: dict[str, _Record] = {}
     twice: set[str] = set()
     pending: tuple[str, int, int] | None = None
-    head = _FIRST_HEADER.match(data, at)
-    assert head is not None  # data[at] is ">"
-    headers = [(at, head.group(1), head.end())]
-    others = ((m.start() + 1, m.group(1), m.end()) for m in _HEADER.finditer(data, at))
-    for start, raw, after in chain(headers, others):
+    for start, raw, after in _headers(data, fasta):
         if pending is not None:
             records[pending[0]] = _record(data, *pending[1:], start)
             pending = None
@@ -760,12 +965,12 @@ def _find_records(
     missing = sorted(wanted - set(records))
     if missing:
         raise ValueError(
-            f"{len(missing)} contig(s) to write are not in {fasta}: "
+            f"{len(missing)} contig(s) {of} are not in {fasta}: "
             f"{_shown(missing)}. Give the assembly the map was made from."
         )
     if twice:
         raise ValueError(
-            f"{len(twice)} contig(s) to write are named by several records of "
+            f"{len(twice)} contig(s) {of} are named by several records of "
             f"{fasta}: {_shown(sorted(twice))}."
         )
     return records
@@ -793,9 +998,10 @@ def _check_lengths(
     """Refuse an assembly that gives a contig another length than the map.
 
     A map's length counts a contig's sequence as the tool that made it read
-    the assembly: every byte but line breaks (pyfaidx, which ``create
-    --fasta`` reads it with, counts a trailing space as a base), or its bases
-    alone. Either is the map's contig.
+    the assembly: its bases alone (``create --fasta``), or every byte but
+    line breaks (pyfaidx, which ``create --fasta`` read it with up to
+    metacooler 0.6.0, counts a trailing space as a base). Either is the map's
+    contig.
     """
     wrong = []
     for name, length in zip(names.tolist(), lengths.tolist(), strict=True):
@@ -838,7 +1044,8 @@ class _Wrapped:
 
 
 class _Writer:
-    """Writes groups of records from the assembly, and counts them."""
+    """Writes groups of records from the assembly, or from the bases the map
+    holds (*stored*), and counts them."""
 
     def __init__(
         self,
@@ -849,6 +1056,7 @@ class _Writer:
         *,
         stitch: bool,
         spacer: int,
+        stored: StoredBases | None = None,
     ) -> None:
         self.data = data
         self._records = records
@@ -856,6 +1064,7 @@ class _Writer:
         self.lengths = lengths
         self.stitch = stitch
         self.spacer = b"N" * spacer
+        self.stored = stored
         #: What was written: contigs, records and bases (spacers aside).
         self.contigs = 0
         self.records = 0
@@ -878,8 +1087,7 @@ class _Writer:
                 ids = ids[np.argsort(-self.lengths[ids], kind="stable")]
             handle.write(f">{group.name}\n".encode())
             wrapped = _Wrapped(handle)
-            for i, name in enumerate(self.names[ids].tolist()):
-                bases = _bases(self.data, self._records[name])
+            for i, bases in enumerate(self._bases_of(ids)):
                 if i and self.spacer:
                     wrapped.write(self.spacer)
                 wrapped.write(bases)
@@ -888,6 +1096,15 @@ class _Writer:
             self.records += 1
             return
         head = b">" if prefix is None else f">{prefix}{SINGLE_FILE_SEPARATOR}".encode()
+        if self.stored is not None:
+            from metacooler.io.sequences import wrapped as lines
+
+            names = self.names[ids].tolist()
+            for name, bases in zip(names, self.stored.bases(ids), strict=True):
+                handle.write(head + f"{name}\n".encode() + lines(bases))
+            self.bases += int(self.lengths[ids].sum())
+            self.records += len(ids)
+            return
         for name in self.names[ids].tolist():
             record = self._records[name]
             body = self.data[record.start : record.end]
@@ -896,6 +1113,14 @@ class _Writer:
             handle.write(head + body[1:])
         self.bases += int(self.lengths[ids].sum())
         self.records += len(ids)
+
+    def _bases_of(self, ids: np.ndarray) -> Iterable[bytes]:
+        """The bases of the contigs of *ids*, in that order."""
+        if self.stored is not None:
+            return self.stored.bases(ids)
+        return (
+            _bases(self.data, self._records[name]) for name in self.names[ids].tolist()
+        )
 
 
 def _write_files(plan: Sequence[tuple[Path, Callable[[BinaryIO], None]]]) -> None:

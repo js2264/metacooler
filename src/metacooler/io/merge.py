@@ -30,6 +30,7 @@ from metacooler.io.columns import refresh_genomes
 from metacooler.io.links import carry_links, contact_free_sets, links_digest
 from metacooler.io.markers import carry_markers, markers_digest
 from metacooler.io.scaffolds import carry_scaffolds, scaffolds_digest
+from metacooler.io.sequences import carry_sequences, sequences_digest
 from metacooler.io.staging import (
     MapChangedError,
     check_inputs_unchanged,
@@ -57,7 +58,9 @@ from metacooler.schema import (
     METACOOLER_FORMAT,
     METACOOLER_FORMAT_URL,
     METACOOLER_FORMAT_VERSION,
+    SEQUENCES_GROUP,
     _attr,
+    has_sequence_bases,
     validate,
 )
 from metacooler.uri import parse_uri
@@ -206,6 +209,12 @@ def _open_uri(uri: str) -> Generator[h5py.Group, None, None]:
     file_path, group_path = parse_uri(uri)
     with h5py.File(file_path, "r") as f:
         yield f[group_path] if group_path != "/" else f
+
+
+def _holds_bases(grp: h5py.Group) -> bool:
+    """Whether the map holds the bases of its contigs, not their md5s alone."""
+    node = grp.get(SEQUENCES_GROUP)
+    return isinstance(node, h5py.Group) and has_sequence_bases(node)
 
 
 def _merged_count_dtype(uris: list[str]) -> np.dtype:
@@ -742,7 +751,9 @@ def merge(
     pixel, *output* is written with none, as ``merge_coolers`` would write
     it).  Metacooler-specific groups (``genomes``, ``contigs``,
     ``genome_offset``, format attributes) are then copied from the first
-    input file.
+    input file.  The sequences of the contigs (``/sequences``) of every input
+    that holds them must be the same: the output holds those of the first
+    input that holds their bases, or else their md5s.
 
     The inputs' contact-quality statistics are summed too -- the
     ``metadata["qc"]`` block and the ``qc_*`` columns of ``/genomes`` and
@@ -772,8 +783,9 @@ def merge(
     Raises:
         ValueError: If fewer than two inputs are provided, if the
             ``contigs``, ``genomes`` or ``bins`` tables differ across files,
-            if the resolutions differ, or if the ``contig-ordering`` or
-            ``storage-mode`` attribute is inconsistent.
+            if the resolutions differ, if the ``contig-ordering`` or
+            ``storage-mode`` attribute is inconsistent, or if two inputs hold
+            other sequences of their contigs.
         MetaCoolerFormatError: If any input file fails the metacooler
             format validation check.
     """
@@ -811,6 +823,11 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         scaffolds_first = scaffolds_digest(f0, weights_first)
         markers_first = markers_digest(f0)
         taxonomy_first = taxonomy_digest(f0)
+        # The sequences of the contigs: of every input that holds them, the
+        # same. The merged map's are of the first input that holds their
+        # bases, or else their md5s.
+        sequences_first = sequences_digest(f0)
+        sequences_from = (first, _holds_bases(f0)) if sequences_first else None
         # ``contig-ordering`` may be absent or explicitly null; normalise both
         # sides of the comparison so a missing attribute does not later become
         # ``f.attrs[...] = None``, which h5py rejects with a raw TypeError.
@@ -907,6 +924,19 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
                     first,
                     first,
                 )
+            sequences = sequences_digest(f)
+            if not sequences:
+                pass
+            elif sequences_from is None:
+                sequences_first, sequences_from = sequences, (inp, _holds_bases(f))
+            elif sequences != sequences_first:
+                raise ValueError(
+                    f"Sequences mismatch: {sequences_from[0]} and {inp} hold other "
+                    "bases for the same contigs, as their md5s record: they are "
+                    "not maps of one assembly."
+                )
+            elif not sequences_from[1] and _holds_bases(f):
+                sequences_from = (inp, True)
             differences = _metadata_differences(metadata_digests, _metadata_digests(f))
             if differences:
                 logger.warning(
@@ -987,6 +1017,11 @@ def _merge_into(inputs: list[str], output: str | Path) -> None:
         # lineages of its genomes, which are the same genomes.
         carry_markers(fsrc, fdst)
         carry_taxonomy(fsrc, fdst)
+        # The sequences of the contigs, from the input that holds the most of
+        # them.
+        if sequences_from is not None:
+            with _open_uri(sequences_from[0]) as fseq:
+                carry_sequences(fseq, fdst)
 
         # Strip cooler's enum dtype from bins/chrom — cooler.merge_coolers()
         # always writes bins/chrom as an HDF5 enum type, which is inconsistent

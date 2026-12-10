@@ -8,6 +8,7 @@ Single home for the idioms that were previously copy-pasted across
 from __future__ import annotations
 
 import functools
+import re
 from collections.abc import Iterable
 from pathlib import Path
 
@@ -65,13 +66,19 @@ GENOMES_FORMAT_HELP = (
 )
 
 
+# A comma that separates two values: one after a backslash is part of a value.
+_SEPARATOR = re.compile(r"(?<!\\),")
+
+
 def parse_comma_list(ctx, param, value):
     """Parse a comma-separated or repeated multi-value option into a flat list.
 
-    Accepts both ``--genomes a,b`` and ``--genomes a --genomes b``.  An
-    explicitly supplied but wholly empty value (``--genomes ''``) is rejected
-    rather than silently disabling the filter, which used to turn an unset
-    shell variable into "dump everything".
+    Accepts both ``--genomes a,b`` and ``--genomes a --genomes b``.  A comma
+    after a backslash is part of a value, not a separator: a contig named
+    ``a,b``, legal in FASTA, is ``--contigs 'a\\,b'``.  An explicitly
+    supplied but wholly empty value (``--genomes ''``) is rejected rather than
+    silently disabling the filter, which used to turn an unset shell variable
+    into "dump everything".
 
     Args:
         ctx: Click context (unused, part of the callback signature).
@@ -89,7 +96,7 @@ def parse_comma_list(ctx, param, value):
         return []
     result: list[str] = []
     for v in value:
-        result.extend(v.split(","))
+        result.extend(part.replace("\\,", ",") for part in _SEPARATOR.split(v))
     parsed = [x.strip() for x in result if x.strip()]
     if not parsed:
         name = param.opts[0] if param.opts else param.name

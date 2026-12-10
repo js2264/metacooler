@@ -47,6 +47,11 @@ from metacooler.qc import DEFAULT_DISTANCE_THRESHOLD
     ),
 )
 @click.option(
+    "--fasta",
+    type=click.Path(exists=True, path_type=Path),
+    help="Assembly FASTA (plain or gzip-compressed), whose sequences the map stores.",
+)
+@click.option(
     "--assembly-name",
     type=str,
     help="Name for this assembly / metagenome, stored in file attrs.",
@@ -95,6 +100,8 @@ def cmd_create_cool(
     quiet: bool,
     qc: bool,
     qc_threshold: str,
+    fasta: Path | None,
+    sequences: bool,
 ) -> None:
     """Create a metacool file from an existing cool file.
 
@@ -111,7 +118,7 @@ def cmd_create_cool(
     check_output(
         output,
         force,
-        inputs=[cool_path, contigs, genomes_table, metadata],
+        inputs=[cool_path, contigs, genomes_table, fasta, metadata],
         defer_removal=True,
     )
     try:
@@ -148,4 +155,6 @@ def cmd_create_cool(
         sort_in_memory=sort_in_memory,
         qc=qc,
         qc_distance_threshold=qc_distance_threshold,
+        fasta=fasta,
+        sequences=sequences,
     )

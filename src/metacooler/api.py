@@ -32,6 +32,7 @@ from metacooler.schema import (
     MARKERS_GROUP,
     NO_GENOME,
     SCAFFOLDS_GROUP,
+    SEQUENCES_GROUP,
     TAXONOMY_GROUP,
     _decode_table_group,
     _decode_text,
@@ -58,6 +59,7 @@ if TYPE_CHECKING:
     from metacooler.io.columns import GenomeCheck
     from metacooler.io.markers import Markers, _Stored
     from metacooler.io.scaffolds import Scaffolds
+    from metacooler.io.sequences import Sequences
 
 T = TypeVar("T")
 
@@ -1105,22 +1107,23 @@ class MetaCooler:
     def unmatched_groups(self) -> dict[str, list[str]]:
         """What the map holds but does not show, since it no longer matches
         the map's units: each link set, and ``/clusters``, ``/dendrograms``,
-        ``/scaffolds`` and ``/markers``, whose recorded digests are not the
-        map's.
+        ``/scaffolds``, ``/markers`` and ``/sequences``, whose recorded
+        digests are not the map's.
 
         A writer that knows nothing of such a group -- metacooler 0.6 or
         earlier, another tool -- kept it as it was while it renamed, moved or
         reordered the genomes, contigs or clusters its ids are rows of: they
         would name other units. The readers do as if the map did not hold it
         (:attr:`link_sets`, :attr:`clusters`, :attr:`dendrograms`,
-        :attr:`scaffolds`, :attr:`markers`, ...), and say so once; ``metacooler check`` names
-        it; the writers that carry or renumber it drop it. Write it again
-        with the tool that wrote it.
+        :attr:`scaffolds`, :attr:`markers`, :attr:`sequences`, ...), and say
+        so once; ``metacooler check`` names it; the writers that carry or
+        renumber it drop it. Write it again with the tool that wrote it.
 
         Returns:
             By path (``links/<name>``, ``clusters``, ``dendrograms``,
-            ``scaffolds``, ``markers``), what changed: ``genomes``, ``contigs`` or
-            ``clusters/<round>``. Empty when everything matches.
+            ``scaffolds``, ``markers``, ``sequences``), what changed:
+            ``genomes``, ``contigs`` or ``clusters/<round>``. Empty when
+            everything matches.
         """
         return copy.deepcopy(self._unmatched)
 
@@ -1338,6 +1341,41 @@ class MetaCooler:
             if not self._shows(grp, MARKERS_GROUP):
                 return None
             return stored_markers(grp)
+
+    # ------------------------------------------------------------------
+    # The sequences of the contigs (see docs/format.md#sequences)
+    # ------------------------------------------------------------------
+
+    @property
+    def sequences(self) -> Sequences | None:
+        """The sequences of the map's contigs, or ``None`` without them.
+
+        A :class:`~metacooler.Sequences`: the length and the md5 of each
+        contig (``contigs``), and, unless the map holds those digests alone
+        (``has_bases``), the bases, read when asked for (``fetch``,
+        ``items``). ``create --fasta`` and :func:`metacooler.write_sequences`
+        store them. Read once and kept (the bases excepted), and checked on
+        every read as :attr:`genomes` is.
+
+        Sequences whose contigs changed since they were written
+        (:attr:`unmatched_groups`) are not shown: ``None``, with a warning.
+        """
+        from metacooler.io.sequences import Sequences
+
+        kept = self._sequences
+        if kept is None:
+            return None
+        return Sequences(self, kept[0].copy(), kept[1])
+
+    @_cached
+    def _sequences(self) -> tuple[pd.DataFrame, bool] | None:
+        from metacooler.io.sequences import read_sequences
+
+        with self.open() as grp:
+            if not self._shows(grp, SEQUENCES_GROUP):
+                return None
+            sequences = read_sequences(self, grp)
+        return sequences.contigs, sequences.has_bases
 
     @property
     def aggregates(self) -> dict[str, list[str]]:

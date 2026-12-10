@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import h5py
 import pytest
+from click.testing import CliRunner
 
+from metacooler.cli.main import cli
 from metacooler.io.mmetacool import (
     add_entry,
     copy_entry,
@@ -132,6 +135,73 @@ class TestMoveEntry:
         create_mmetacool(out, {"entry": tiny_metacooler})
         with pytest.raises(ValueError, match="same"):
             move_entry(out, "entry", "entry")
+
+
+class TestNoDeadSpace:
+    """An entry removed or replaced leaves no byte of it in the collection,
+    which is written anew without it: a deletion would leave its bytes as
+    space the file no longer uses, which ``rm`` and ``mv`` over an entry
+    did."""
+
+    @pytest.fixture
+    def sizes(self, tmp_path: Path, tiny_metacooler: Path) -> tuple[int, int]:
+        """The size of a collection of one entry, and of one entry."""
+        one = tmp_path / "one.mmetacool"
+        two = tmp_path / "two.mmetacool"
+        create_mmetacool(one, {"b": tiny_metacooler})
+        create_mmetacool(two, {"a": tiny_metacooler, "b": tiny_metacooler})
+        return os.path.getsize(one), os.path.getsize(two) - os.path.getsize(one)
+
+    def _two(self, tmp_path: Path, tiny_metacooler: Path) -> Path:
+        out = tmp_path / "edited.mmetacool"
+        create_mmetacool(out, {"a": tiny_metacooler, "b": tiny_metacooler})
+        return out
+
+    def test_remove(self, tmp_path, tiny_metacooler, sizes):
+        one, entry = sizes
+        out = self._two(tmp_path, tiny_metacooler)
+        remove_entry(out, "a")
+        assert list_entries(out) == ["b"]
+        assert os.path.getsize(out) < one + entry // 2
+
+    def test_rm(self, tmp_path, tiny_metacooler, sizes):
+        one, entry = sizes
+        out = self._two(tmp_path, tiny_metacooler)
+        result = CliRunner().invoke(cli, ["rm", "-f", f"{out}::entries/a"])
+        assert result.exit_code == 0, result.output
+        assert list_entries(out) == ["b"]
+        assert os.path.getsize(out) < one + entry // 2
+
+    def test_move_over_an_entry(self, tmp_path, tiny_metacooler, sizes):
+        one, entry = sizes
+        out = self._two(tmp_path, tiny_metacooler)
+        move_entry(out, "a", "b", overwrite=True)
+        assert list_entries(out) == ["b"]
+        assert os.path.getsize(out) < one + entry // 2
+
+    def test_add_over_an_entry(self, tmp_path, tiny_metacooler, sizes):
+        one, entry = sizes
+        out = tmp_path / "edited.mmetacool"
+        create_mmetacool(out, {"b": tiny_metacooler})
+        add_entry(out, "b", tiny_metacooler, overwrite=True)
+        assert list_entries(out) == ["b"]
+        assert os.path.getsize(out) < one + entry // 2
+
+    def test_copy_over_an_entry(self, tmp_path, tiny_metacooler, sizes):
+        one, entry = sizes
+        out = self._two(tmp_path, tiny_metacooler)
+        copy_entry(out, "a", "b", overwrite=True)
+        assert sorted(list_entries(out)) == ["a", "b"]
+        assert os.path.getsize(out) < one + entry + entry // 2
+
+    def test_copy_over_an_entry_of_another_file(self, tmp_path, tiny_metacooler, sizes):
+        one, entry = sizes
+        source = self._two(tmp_path, tiny_metacooler)
+        out = tmp_path / "other.mmetacool"
+        create_mmetacool(out, {"b": tiny_metacooler})
+        copy_entry_cross_file(source, "a", out, "b", overwrite=True)
+        assert list_entries(out) == ["b"]
+        assert os.path.getsize(out) < one + entry // 2
 
 
 class TestListEntries:

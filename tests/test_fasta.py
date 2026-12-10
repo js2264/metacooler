@@ -697,8 +697,9 @@ def test_a_space_after_the_header_mark(mapped, tmp_path):
 
 @pytest.mark.parametrize("counted", ["with", "without"])
 def test_trailing_spaces_count_as_create_counted_them(tmp_path, counted):
-    """pyfaidx (create --fasta) counts a trailing space as a base: a map made
-    so holds the longer length; one made from the bases alone, the shorter.
+    """pyfaidx, which create --fasta read the assembly with up to metacooler
+    0.6.0, counts a trailing space as a base: a map made so holds the longer
+    length; one made from the bases alone (create --fasta now), the shorter.
     Either is the map's contig; stitched, the bases alone."""
     bases = "ACGT" * 25  # 100 bp, in 4 lines of 25 and a space each
     text = ">s1\n" + "".join(bases[i : i + 25] + " \n" for i in range(0, 100, 25))
@@ -747,7 +748,13 @@ def test_a_piped_assembly(mapped, tmp_path, compressed):
     assert scratch.is_dir() and not list(scratch.iterdir())  # created, then emptied
 
 
-def test_a_copy_that_cannot_be_written_names_where(mapped, tmp_path, monkeypatch):
+@pytest.mark.parametrize("given", [True, False], ids=["temp-dir", "system"])
+def test_a_copy_that_cannot_be_written_names_where(
+    mapped, tmp_path, monkeypatch, given
+):
+    """The copy fails the command, with a message that says where it was
+    written and what to do, and names no option: ``create``, metaTOR and
+    hicstuff, which call it too, have no ``--temp-dir``."""
     path, assembly = mapped
     packed = tmp_path / "assembly.fa.gz"
     packed.write_bytes(gzip.compress(assembly.read_bytes()))
@@ -756,10 +763,61 @@ def test_a_copy_that_cannot_be_written_names_where(mapped, tmp_path, monkeypatch
         raise OSError(errno.ENOSPC, "No space left on device")
 
     monkeypatch.setattr(fasta_module.shutil, "copyfileobj", full)
-    with pytest.raises(OSError, match=r"its plain copy .*No space left") as error:
-        write_fasta(path, packed, tmp_path / "out", temp_dir=tmp_path / "scratch")
+    system = tmp_path / "system"
+    system.mkdir()
+    monkeypatch.setattr(fasta_module.tempfile, "tempdir", str(system))
+    scratch = tmp_path / "scratch" if given else None
+    with pytest.raises(OSError, match=r"plain copy of .*No space left") as error:
+        write_fasta(path, packed, tmp_path / "out", temp_dir=scratch)
+    message = str(error.value)
     assert error.value.errno == errno.ENOSPC
-    assert str(tmp_path / "scratch") in str(error.value)
+    assert f"Cannot write the plain copy of {packed} into " in message
+    if given:
+        assert f"the temporary directory {scratch}: No space left" in message
+        assert "give another temporary directory with room for it" in message
+    else:
+        assert f"the system's temporary directory, {system}: No space" in message
+        assert "set TMPDIR to another directory with room for it" in message
+    assert "--temp-dir" not in message
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_temporary_directory_that_cannot_hold_the_copy(mapped, tmp_path):
+    """A temporary directory that cannot be made is named alike."""
+    path, assembly = mapped
+    packed = tmp_path / "assembly.fa.gz"
+    packed.write_bytes(gzip.compress(assembly.read_bytes()))
+    taken = tmp_path / "a-file"
+    taken.write_text("not a directory")
+    with pytest.raises(OSError, match=r"plain copy of .* into the temporary") as error:
+        write_fasta(path, packed, tmp_path / "out", temp_dir=taken)
+    assert f"the temporary directory {taken}: " in str(error.value)
+
+
+@pytest.mark.parametrize("compressed", [True, False], ids=["gzip", "pipe"])
+def test_the_plain_copy_has_no_name(mapped, tmp_path, monkeypatch, compressed):
+    """The plain copy of a gzip-compressed or piped assembly is a file that
+    has no name, from the moment it is made: a command killed while it reads
+    the assembly (SIGKILL, the out-of-memory killer), which no ``finally``
+    outlives, leaves nothing of it behind."""
+    _, assembly = mapped
+    data = assembly.read_bytes()
+    if compressed:
+        source = tmp_path / "assembly.fa.gz"
+        source.write_bytes(gzip.compress(data))
+        feeder = None
+    else:
+        source = tmp_path / "pipe"
+        feeder = _fifo(source, data)
+    system = tmp_path / "system"
+    system.mkdir()
+    monkeypatch.setattr(fasta_module.tempfile, "tempdir", str(system))
+    with fasta_module._assembly(source, None) as read:
+        assert bytes(read[:]) == data
+        assert list(system.iterdir()) == []  # nothing named, while it is read
+    assert list(system.iterdir()) == []
+    if feeder is not None:
+        feeder.join(timeout=10)
 
 
 # ---------------------------------------------------------------------------

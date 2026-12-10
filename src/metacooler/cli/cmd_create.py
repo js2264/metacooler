@@ -22,7 +22,8 @@ def shared_options(*, qc_threshold: int, qc_threshold_help: str):
 
     Adds: ``-o/--output``, ``--contigs``, ``--contigs-format``, ``--genomes``,
     ``--genomes-format``, ``--filter``, ``--metadata``, ``--qc/--no-qc``,
-    ``--qc-threshold``, ``-f/--force``, ``-v/--verbose``, ``-q/--quiet``.
+    ``--qc-threshold``, ``--sequences/--no-sequences``, ``-f/--force``,
+    ``-v/--verbose``, ``-q/--quiet``.
 
     The filter/force/verbose/quiet options come from
     :mod:`metacooler.cli._options` so they stay identical to every other
@@ -97,6 +98,15 @@ def shared_options(*, qc_threshold: int, qc_threshold_help: str):
                 "Distance splitting short- from long-range intra-contig "
                 f"contacts, {qc_threshold_help} Accepts [cyan]bp/kb/Mb/Gb[/cyan] "
                 "suffixes."
+            ),
+        ),
+        click.option(
+            "--sequences/--no-sequences",
+            default=True,
+            show_default=True,
+            help=(
+                "Store the sequences of the contigs from [cyan]--fasta[/cyan] "
+                "in the map, or only their md5s."
             ),
         ),
         force_option,

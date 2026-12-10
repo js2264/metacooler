@@ -20,7 +20,7 @@ A few conventions hold across the whole CLI:
 | `-f, --force` | Overwrite the output if it already exists. Available on **every** command that writes a file, including `dump`, `network`, and `show`. An output that is one of the command's own inputs is refused even with `-f`, and `create`, `reassign` and `annotate` keep the previous file until the new one has been written and validated. |
 | `-v, --verbose` | Enable debug logging. Available on every command. Logging goes to stderr: metacooler writes no log file. |
 | `-q, --quiet` | Suppress informational logging; warnings and errors are still printed. Available on every command. With both, `-q` wins. |
-| `--genomes`, `--contigs` | Multi-value filters: repeat the flag or pass a comma-separated list (`--genomes MAG_01,MAG_02`). An explicitly empty value (`--genomes ''`) is **rejected** — it used to silently disable the filter, which turned an unset shell variable into a full dump. |
+| `--genomes`, `--contigs` | Multi-value filters: repeat the flag or pass a comma-separated list (`--genomes MAG_01,MAG_02`). A comma after a backslash is part of a name, not a separator: a contig named `a,b` is `--contigs 'a\,b'` (in single quotes, so that the shell keeps the backslash). An explicitly empty value (`--genomes ''`) is **rejected** — it used to silently disable the filter, which turned an unset shell variable into a full dump. |
 | `--filter` | Select by *property* rather than by name — see [Filtering with `--filter`](#filter) below. Available on `create pairs`, `create cool`, `collect`, `extract`, `fasta`, `dump`, `network`, `aggregate`, `ps`, `show`, and `dendrogram`. |
 
 !!! warning "A bare `.mmetacool` path is rejected"
@@ -189,7 +189,8 @@ metacooler create pairs --pairs P [--pairs P2 ...] [--bins B] [--contigs C] -o O
 | `--genomes-format` | `genome_name` | Which column of `--genomes` holds the genome names: a 1-based position or a header name, plus `,noheader` when the table has no header line — e.g. `Name` for CheckM2's `quality_report.tsv`, `user_genome` for GTDB-Tk's summary. The default also reads a `genome` column, as `dump -t genomes -H` names it, in a table without `genome_name`; in a table `dump` wrote, the columns it computed (`length`, `n_contigs`, `n_bins`, the QC columns) are left out. |
 | `--metadata` | — | JSON or YAML file of free-form metadata to embed. May **not** contain a key metacooler writes itself: `commands` (the provenance record), `qc` (the contact-quality block), `reassign` or `annotate` (those commands' histories). |
 | `--contig-order` | `genome-then-length` | `genome-then-length`, `genome-then-alpha`, `fasta`, or `alpha`. See [Contig ordering](concepts.md#contig-ordering). |
-| `--fasta` | — | Assembly FASTA, used for contig lengths when `--bins` is an integer or left out and the pairs headers have no `#chromsize:` lines. |
+| `--fasta` | — | Assembly FASTA, plain or gzip-compressed whatever its name, or a pipe (`<(zcat ...)`): the contig lengths when `--bins` is an integer or left out, rather than the pairs headers' `#chromsize:` lines, and the sequences the map stores (`--sequences`). A contig's length is its number of bases: a space or a blank line is none. Read once, and nothing is written beside it; a gzip-compressed or piped one is copied plain into the system's temporary directory (`TMPDIR`) to be read, a copy as large as the plain assembly that no run leaves behind, even killed: the map is not written if it has no room for it. |
+| `--sequences / --no-sequences` | on | Store the sequences of the contigs from `--fasta` in the map (`/sequences`, see [the format](format.md#sequences)), so that [`fasta`](#fasta), [`sequences export`](#sequences) and MetaTOR need no assembly but the map: a quarter of a byte per base. `--no-sequences` stores the md5 of each contig's bases alone, which names the assembly without holding it. Without `--fasta`, neither. An assembly that gives a contig another number of bases than its length in the map, or holds a byte that is no base, is not stored, with a warning: the map is written without it. |
 | `--assembly-name` | — | Name for this assembly / metagenome. Stored in the standard cooler `genome-assembly` attribute (reported as `assembly` by `info`). |
 | `--drop-unassigned` | off | Drop contigs absent from the contig table instead of collecting them under `__unbinned__`. |
 | `--filter` | — | Keep only the genomes/contigs matching an expression, *before* anything is binned — e.g. `--filter "contigs.length >= 5kb"`. Repeatable. See [Filtering with `--filter`](#filter). `genomes.n_bins` is not available here. |
@@ -405,13 +406,15 @@ metacooler create cool --cool IN.cool [--contigs C] -o OUT.metacool [OPTIONS]
 | `--filter` | — | Keep only the genomes/contigs matching an expression, *before* the bins are remapped. Repeatable. Same semantics and caveats as `create pairs`. |
 | `--qc / --no-qc` | on | Tally contact-quality statistics off the pixel stream being copied, and store them in `metadata.qc` plus the `qc_*` columns of `/genomes` and `/contigs`. A cool file has no read positions left, so intra-contig distances are measured between bin midpoints and the block records `source="pixels"`. See [`qc`](#qc). |
 | `--qc-threshold` | `10000` | Distance separating short- from long-range intra-contig contacts, measured between bin midpoints: long-range from this distance on. At or below the bin size little but the diagonal is short-range, and a warning says so. Accepts `bp/kb/Mb/Gb` suffixes. |
+| `--fasta` | — | The assembly the cool file is of (FASTA, plain or gzip-compressed): the sequences the map stores (`--sequences`). Every contig of the map must be in it, with as many bases as its length. |
+| `--sequences / --no-sequences` | on | As `create pairs`: store the sequences of the contigs from `--fasta`, or with `--no-sequences` their md5s alone. |
 | `--nproc` | `1` | Parallel reader threads for pixel remapping. |
 | `--sort-strategy` | `auto` | As `create pairs`, but `nnz` is known up front so the 100 M-pixel threshold is compared directly. |
 | `-f, --force` | off | Overwrite the output if it already exists. |
 | `-v, --verbose` / `-q, --quiet` | off | Debug logging / suppress INFO logging. |
 
-- There is no `--fasta` option: contig lengths always come from the cool file's
-  own bins table.
+- Contig lengths always come from the cool file's own bins table: `--fasta` is
+  read for the sequences alone.
 - `--contig-order cool` is the only ordering that round-trips row order exactly;
   the default regroups contigs by genome. Without `--contigs`, it gives back the
   cool file's contigs, bins and pixels unchanged, plus the genome layer with one
@@ -594,11 +597,12 @@ does.
 An edit of the map itself — `reassign --inplace`, `annotate --inplace`,
 `normalize`, `metadata add|remove|load`, `qc --store`, `clusters add|drop`,
 `links add|drop`, `dendrogram`, `scaffolds add|drop`, `markers add|drop`,
-`taxonomy add|drop`, the collection commands `cp`, `mv` and `rm` and, from
-Python, `store_weights`,
+`taxonomy add|drop`, `sequences add|drop`, the collection commands `cp`, `mv`
+and `rm` and, from Python, `store_weights`,
 `write_clusters`, `drop_clusters`, `write_dendrograms`, `drop_dendrograms`,
 `write_links`, `drop_links`, `write_scaffolds`, `drop_scaffolds`,
-`write_markers`, `drop_markers`, `write_taxonomy`, `drop_taxonomy` and the
+`write_markers`, `drop_markers`, `write_taxonomy`, `drop_taxonomy`,
+`write_sequences`, `drop_sequences` and the
 entry functions — never writes the map: under the map's
 lock, taken before it reads the map, it writes a **staged copy** in a private
 directory beside it, validates it in full, and renames it over the map. So the
@@ -1362,8 +1366,8 @@ a history of constant size (see [the format](format.md#history)).
 
 ## Store results in a map { #results }
 
-Six commands store what other tools found of a map's contigs and genomes in
-the map itself, each in an optional group of its own, which every later edit
+Seven commands store what other tools found of a map's contigs and genomes,
+and the sequences of its contigs, in the map itself, each in an optional group of its own, which every later edit
 keeps as long as it holds (see [the format](format.md)); `dump` prints them,
 and [`summary`](#summary) says which a map holds. Each edits the map in place,
 through a staged copy, under its lock (see [Edit an existing map](#edit)).
@@ -1376,6 +1380,7 @@ through a staged copy, under its lock (see [Edit an existing map](#edit)).
 | [`scaffolds`](#scaffolds) | The `/scaffolds` group: the scaffolds of the genomes, as pieces of their contigs. | An AGP file. |
 | [`markers`](#markers) | The `/markers` group: the marker genes found on the contigs, from which metacooler computes the quality of any group of them. | Tables of marker sets and hits. |
 | [`taxonomy`](#taxonomy) | The `/taxonomy` group: the lineage of each genome a tool classified. | GTDB-Tk, geNomad or any table. |
+| [`sequences`](#sequences) | The `/sequences` group: the bases of the contigs, or their md5s alone. | The assembly. |
 
 ### `clusters` { #clusters }
 
@@ -1563,15 +1568,16 @@ if any. `scaffolds drop` removes them, even those that no longer match the
 map (whose genomes or contigs an earlier metacooler moved), which keep it from
 validating. `scaffolds export` writes them as AGP 2.1 — a gap of type
 `scaffold`, linked, its evidence `proximity_ligation` for scaffolds found from
-the contacts —, or writes their sequences as FASTA from the assembly the map
-was made from, or both.
+the contacts —, or writes their sequences as FASTA from the sequences the map
+stores ([`/sequences`](format.md#sequences)) or from the assembly it was made
+from, or both.
 
 ```bash
 metacooler scaffolds add gut_T0.metacool --agp mag_12.agp \
     --circular mag_12_s1 --depends-on pixels --tool yahs
 metacooler scaffolds export gut_T0.metacool --agp gut_T0.agp
-metacooler scaffolds export gut_T0.metacool --fasta assembly.fa.gz \
-    -o mag_12.scaffolds.fa --genomes MAG_12
+metacooler scaffolds export gut_T0.metacool -o mag_12.scaffolds.fa --genomes MAG_12
+metacooler scaffolds export gut_T0.metacool --fasta assembly.fa.gz -o scaffolds.fa
 metacooler scaffolds drop gut_T0.metacool
 ```
 
@@ -1582,8 +1588,8 @@ metacooler scaffolds drop gut_T0.metacool
 | `--depends-on ENTRY` | `add` | What else than the contigs of their genomes the scaffolds were found from (comma-separated or repeated), so that an edit that changes it drops them: `pixels` (the contacts), `bins.<name>` (a weight the contacts were balanced with) or `contigs.<name>` (a column of the map). |
 | `--tool TEXT` | `add` | The tool that found the scaffolds, which the warning of an edit that drops them names. |
 | `--agp FILE` | `export` | Write the scaffolds to this AGP 2.1 file. |
-| `--fasta ASSEMBLY` | `export` | The assembly the map was made from — FASTA, plain or gzip-compressed, or a pipe (`<(zcat ...)`) — to write the scaffolds' sequences from, to `-o`. Every contig of a scaffold must be in it, with the map's length. |
-| `-o, --output FILE` | `export` | With `--fasta`: the FASTA file to write, one record per scaffold, its pieces reverse-complemented where they are, its gaps as `N`, wrapped at 80 columns, `[topology=circular]` after the name of a circular one. |
+| `--fasta ASSEMBLY` | `export` | The assembly the map was made from — FASTA, plain or gzip-compressed, or a pipe (`<(zcat ...)`) — to write the scaffolds' sequences from, to `-o`. Every contig of a scaffold must be in it, with the map's length, and with the bases whose md5s the map records if it stores its sequences. Default: the sequences the map stores; a map that stores none, or their md5s alone, needs it. |
+| `-o, --output FILE` | `export` | The FASTA file to write, one record per scaffold, its pieces reverse-complemented where they are, its gaps as `N`, wrapped at 80 columns, `[topology=circular]` after the name of a circular one. |
 | `--genomes NAME` | `export` | Write the scaffolds of these genomes alone (comma-separated or repeated). Default: every scaffold. |
 | `--temp-dir DIR` | `export` | Directory for the plain copy of a gzip-compressed or piped assembly (default: the system temporary directory). |
 | `-f, --force` | `export` | Overwrite the AGP and FASTA files. |
@@ -1718,6 +1724,66 @@ the same genome, or the one it became when [`reassign`](#reassign) renamed or
 renumbered it — and drops it, with a warning, when no genome holds them any
 more. A genome whose contigs another tool changed shows none, and
 [`check`](#check) reports it. See [the format](format.md#taxonomy).
+
+### `sequences` { #sequences }
+
+Store, check, export or remove the sequences of the map's contigs, kept in its
+[`/sequences` group](format.md#sequences): the bases of each contig as the
+assembly has them — upper and lower case, N and every other symbol — packed
+four to a byte, or the md5 of each alone. A map that stores them needs no
+assembly beside it: [`fasta`](#fasta) writes the contigs of each genome from
+them, `sequences export` writes them all, and MetaTOR reads them. `create`
+stores them from its `--fasta` (see [`create pairs`](#create-pairs)).
+**API:** `metacooler.write_sequences`, `metacooler.drop_sequences`,
+`metacooler.export_sequences` and `metacooler.check_assembly`
+(`metacooler.io.sequences`); they are read back with `MetaCooler.sequences`,
+a `metacooler.Sequences`.
+
+```console
+metacooler sequences add    METACOOL_PATH --fasta ASSEMBLY [--md5-only] [OPTIONS]
+metacooler sequences check  METACOOL_PATH [--fasta ASSEMBLY] [OPTIONS]
+metacooler sequences export METACOOL_PATH -o OUT [--format fasta|2bit] [--contigs C] [OPTIONS]
+metacooler sequences drop   METACOOL_PATH [OPTIONS]
+```
+
+`sequences add` stores the sequences of the map's contigs from the assembly
+the map was made from, in place of those it holds, if any: every contig of
+the map must be in it, once, with as many bases as its length in the map (its
+other records are not stored). `sequences check` reads the bases the map
+stores and checks the md5 of each, or, with `--fasta`, checks that an assembly
+holds the bases whose md5s the map records; it exits non-zero, naming the
+contigs, when one is not. `sequences export` writes the bases the map stores,
+of every contig or of those `--contigs` names, as one FASTA file, each record
+the contig's name and its bases, 80 a line, or as one UCSC `.2bit` file, which
+has no symbol but A, C, G, T and N: every other is written as an N.
+`sequences drop` removes them, even those that no longer match the map. `add`
+and `drop` write the map anew beside it, under its lock, the sequences left
+out: no byte of those they replace or remove is left in the map.
+
+```bash
+metacooler sequences add gut_T0.metacool --fasta assembly.fa.gz
+metacooler sequences check gut_T0.metacool --fasta other_assembly.fa
+metacooler sequences export gut_T0.metacool -o assembly.2bit
+metacooler sequences drop gut_T0.metacool
+```
+
+| Option | Subcommands | Description |
+|--------|-------------|-------------|
+| `--fasta FILE` | `add`, `check` | The assembly the map was made from: FASTA, plain or gzip-compressed, or a pipe (`<(zcat assembly.fa.gz)`); *required* with `add`. |
+| `--md5-only` | `add` | Store the md5 of each contig's bases alone, not the bases: a few bytes per contig, which name the assembly without holding it. |
+| `--temp-dir DIR` | `add`, `check` | Where a gzip-compressed or piped assembly is copied, plain, before it is read (default: the system temporary directory); created if missing. |
+| `-o, --output FILE` | `export` | The file to write; *required*. |
+| `--format` | `export` | `fasta` or `2bit`. Default: `2bit` for a `.2bit` output, `fasta` otherwise. |
+| `--contigs` | `export` | Contig name(s) to write, comma-separated or repeated, in the order given, each once (a comma in a name: `'a\,b'`). Default: every contig, in map order. |
+| `-f, --force` | `export` | Overwrite the output if it exists. |
+| `-v, --verbose` / `-q, --quiet` | all | Debug logging / warnings and errors only. |
+
+The sequences are of the contigs, whatever genome they are in: every writer
+that keeps the contigs keeps them — [`reassign`](#reassign) as they are, or
+their rows moved when it re-groups the contigs, `binnify` by contig,
+`zoomify` (each level holds its own) and `merge`, which refuses inputs whose
+sequences differ — and `binnify --level genome`, which makes other contigs,
+drops them, with a warning. See [the format](format.md#sequences).
 
 ## Combine and re-bin { #combine }
 
@@ -1997,16 +2063,17 @@ metacooler extract gut_T0.metacool --filter "genomes.length > 1Mb" --split -o bi
 ### `fasta` { #fasta }
 
 Write the contig sequences of each genome — or of each cluster of a clustering
-round — as FASTA, from the assembly the map was made from. **API:**
+round — as FASTA, from the sequences the map stores ([`/sequences`](format.md#sequences))
+or from the assembly the map was made from. **API:**
 `metacooler.write_fasta` (`metacooler.io.fasta.write_fasta`).
 
 ```console
-metacooler fasta METACOOL_PATH --fasta ASSEMBLY -o OUT_DIR [OPTIONS]
+metacooler fasta METACOOL_PATH [--fasta ASSEMBLY] -o OUT_DIR [OPTIONS]
 ```
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--fasta` | *required* | The assembly the map was made from: FASTA, plain or compressed with gzip (or bgzip), or a pipe (`<(zcat assembly.fa.gz)`). Every contig written must be in it, once, with the map's length: otherwise nothing is written, and the error names them. Nothing is written next to it. |
+| `--fasta` | the map's sequences | The assembly the map was made from: FASTA, plain or compressed with gzip (or bgzip), or a pipe (`<(zcat assembly.fa.gz)`). Every contig written must be in it, once, with the map's length, and with the bases whose md5 the map records if it stores its sequences: otherwise nothing is written, and the error names them. Nothing is written next to it. Left out, the bases are those the map stores, and each record is the contig's name and its bases, 80 a line; a map that stores none, or their md5s alone, needs it. |
 | `-o, --output` | *required* | Directory to write one `<name>.fa` into per genome or cluster; its other files are left alone. With `--single-file`, the FASTA file to write. Created if missing. |
 | `--genomes` | every genome but `__unbinned__` | Genome name(s) to write; with `--round`, cluster name(s) of that round. |
 | `--filter` | — | Narrow the selection (see [Filtering with `--filter`](#filter)): `genomes.<column>` selects genomes, `contigs.<column>` the contigs written; with `--round`, `clusters.<column>` selects clusters, over the round's table as `dump -t clusters` prints it (its tool's columns, `length`, `n_contigs`, `genome`, …). |
@@ -2015,14 +2082,16 @@ metacooler fasta METACOOL_PATH --fasta ASSEMBLY -o OUT_DIR [OPTIONS]
 | `--stitch` | off | One record per genome or cluster, named after it: its contigs' bases, longest first (contigs of one length in map order), joined by `--spacer` N, wrapped at 80 columns. |
 | `--spacer` | `100` | Number of N between two stitched contigs; only with `--stitch`. |
 | `--single-file` | off | Every record in one FASTA file, `-o`: a contig record's header line becomes `<genome>\|<header line>`; a stitched record keeps its genome's or cluster's name. |
-| `--temp-dir` | system temp (`TMPDIR`) | Where a gzip-compressed or piped assembly is copied, plain, before it is read; created if missing. It needs room for the whole assembly, decompressed. |
+| `--temp-dir` | system temp (`TMPDIR`) | Where a gzip-compressed or piped assembly is copied, plain, before it is read; created if missing. It needs room for the whole assembly, decompressed. The copy has no name, so that no run leaves it behind, even killed. |
 | `-f, --force` | off | Overwrite the output files that exist. The map and the assembly are never outputs, even with `-f`. |
 | `-v, --verbose` / `-q, --quiet` | off | Debug logging / suppress INFO logging. |
 
-**The records.** By default each contig's record is copied byte for byte: its
-header line, description included, and its line breaks, as they are in the
+**The records.** With `--fasta`, each contig's record is copied byte for byte:
+its header line, description included, and its line breaks, as they are in the
 assembly, so a tool that wrote its FASTA files record by record from the same
-assembly gets the same bytes. A genome's or a cluster's contigs come in map
+assembly gets the same bytes. Without, each record is written from the bases
+the map stores: `>name`, then its bases as the assembly had them (case, N and
+every other symbol), 80 a line. A genome's or a cluster's contigs come in map
 order (the rows of `/contigs`); the unbinned contigs come last. A stitched
 record takes them longest first instead, contigs of one length in map order:
 a cluster may span genomes (metaTOR's `mge` round does), and their order in
@@ -2032,9 +2101,10 @@ ends without a line break gets one.
 **Names and lengths.** A record's name is its header up to the first
 whitespace, past any space after the `>` (`> c1 desc` is `c1`), as `create`
 and metaTOR read it. A contig is the map's when the map's length counts its
-sequence as the tool that made the map did: every byte but the line breaks (as
-`create --fasta` counts it, through pyfaidx: a trailing space is a base), or
-its bases alone. A stitched record holds the bases alone.
+sequence as the tool that made the map did: its bases alone (as `create
+--fasta` counts them), or every byte but the line breaks (as `create --fasta`
+counted it up to metacooler 0.6.0, through pyfaidx: a trailing space a base).
+A stitched record holds the bases alone.
 
 **What is checked, and when.** The map is read first, to select the genomes or
 clusters. Then the outputs are checked: names that cannot be file names (`..`,
@@ -2054,7 +2124,10 @@ Each run reads the whole assembly once, and copies a compressed or piped one
 first: from Python, give every group of a run to one `write_fasta` call.
 
 ```bash
-# One file per MAG, the contigs as they are
+# One file per MAG, from the sequences the map stores
+metacooler fasta gut_T0.metacool -o mags
+
+# One file per MAG, the contigs as they are in the assembly
 metacooler fasta gut_T0.metacool --fasta assembly.fa.gz -o mags
 
 # The MAGs above 90 % completeness, each as one stitched sequence
@@ -2546,9 +2619,10 @@ clustering round they are, if one is (`MetaCooler.genome_round`) —; then,
 marked `✔` held or `✗` not, its clustering rounds (the curation rounds
 starred), link sets, dendrograms, scaffolds, marker genes (how many genomes
 are ≥90 % complete and ≤5 % redundant, and ≥50 % and ≤10 %, as the MIMAG
-tiers), lineages, [aggregates](#annotate-aggregates), normalization weights
-and contact-quality block — and, for a part the map does not hold, the
-command that adds it. A group that no longer matches the map is marked `!`.
+tiers), lineages, the sequences of the contigs (their bases, or their md5s
+alone), [aggregates](#annotate-aggregates), normalization weights and
+contact-quality block — and, for a part the map does not hold, the command
+that adds it. A group that no longer matches the map is marked `!`.
 **API:** `metacooler.ops.summary.summarize`.
 
 | Option | Default | Description |
@@ -2567,6 +2641,7 @@ gut.metacool
  Scaffolds   ✔  3,210 scaffolds of 140 genome(s)
  Markers     ✔  98 genome(s) ≥90% complete ≤5% redundant, 21 more ≥50% ≤10% (bacteria_odb10)
  Taxonomy    ✔  135 of 142 genomes (GTDB-Tk)
+ Sequences   ✔  the bases of its 25,113 contigs
  Aggregates  ✔  gc (mean), depth (mean, share)
  Weights     ✔  ice
  QC          ✔  61.2% within contigs, 8.7% between the contigs of a genome, 30.1% between genomes
@@ -2797,7 +2872,7 @@ metacooler check METACOOL_PATH [--deep]
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--deep` | off | Also scan the **whole** pixel table instead of the three sampled windows, and reconcile `attrs['sum']` with the stored counts. O(nnz) — slow on large files. |
+| `--deep` | off | Also scan the **whole** pixel table instead of the three sampled windows, and reconcile `attrs['sum']` with the stored counts. O(nnz) — slow on large files. And read the bases the map stores, if any, and check the md5 of each. |
 | `-v, --verbose` / `-q, --quiet` | off | Debug logging / suppress INFO logging. |
 
 This is the reporting front end to the same validators that run on every file
@@ -2814,7 +2889,8 @@ per entry, tagged with the entry name.
 | `dtypes` | The 16 core columns are stored in a usable dtype **kind**. `validate` casts on read, so a `bins/start` written as float64 or a `genome_id` written as a string passes it and fails much later inside cooler. |
 | `cooler-compat` | `cooler.Cooler()` opens the file — the central metacooler invariant that a `.metacool` is always also a cooler. |
 | `genome rows` | Every `/genomes` row, and every lineage of `/taxonomy`, describes the contigs its genome holds now: its stored fingerprint is theirs ([Fingerprints](format.md#fingerprints)). A stale row's results are not shown, nor a stale lineage. |
-| `group ids` | No link set, `/clusters`, `/dendrograms`, `/scaffolds` or `/markers` names genomes, contigs or clusters that changed since it was written: its recorded digests are the map's ([Digests](format.md#digests)). One that does is not shown. |
+| `group ids` | No link set, `/clusters`, `/dendrograms`, `/scaffolds`, `/markers` or `/sequences` names genomes, contigs or clusters that changed since it was written: its recorded digests are the map's ([Digests](format.md#digests)). One that does is not shown. |
+| `sequences` (`--deep`) | The bases the map stores have the md5s it records ([`/sequences`](format.md#sequences)): left out for a map that stores none, or their md5s alone. |
 | `pixels` (`--deep`) | Every pixel, not a sample: in range, upper-triangular, sorted by `(bin1_id, bin2_id)` across chunk boundaries, in the `bin1_offset` slot that claims it, and summing to `attrs['sum']`. |
 
 Exits `0` when everything passed, `1` otherwise, listing the checks that failed.
@@ -2827,7 +2903,7 @@ metacooler check gut_T0.metacool
 # ✓ dtypes: 16 core columns are stored in usable types
 # ✓ cooler-compat: cooler.Cooler() opens it: 44 chroms (= contigs), 661 bins, 36249 pixels
 # ✓ genome rows: every /genomes and /taxonomy row describes the contigs its genome holds
-# ✓ group ids: no link set, /clusters, /dendrograms, /scaffolds or /markers names units that changed since it was written
+# ✓ group ids: no link set, /clusters, /dendrograms, /scaffolds, /markers or /sequences names units that changed since it was written
 # gut_T0.metacool: OK (7 checks passed)
 
 metacooler check --deep gut_T0.metacool        # + a full pixel scan
@@ -2903,6 +2979,9 @@ metacooler mv combined.mmetacool::entries/rep1_backup combined.mmetacool::entrie
 ### `rm` { #rm }
 
 Remove an entry from a `.mmetacool` file (asks for confirmation unless `-f`).
+The collection is written anew without it, beside it, and replaces it: the file
+shrinks by the entry's size, where a deletion would leave its bytes as space
+the file no longer uses. An entry that `cp` or `mv` replaces is left out alike.
 **API:** `metacooler.remove_entry`.
 
 ```bash

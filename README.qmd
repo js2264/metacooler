@@ -168,7 +168,8 @@ display(Markdown(f"```yaml\n{content}\n```"))
 - **Export P(s)**: contact probability vs genomic distance, pooled or per MAG, as a table and a log-log plot (`ps`). `create pairs` writes the per-MAG curve at base-pair resolution beside the output as `<output>.ps.tsv`
 - **Cooler compatibility**: soft link `chroms → contigs`, `format="HDF5::Cooler"`, standard `indexes/chrom_offset`
 - **Canonical contig ordering**: configurable (`genome-then-length`, `genome-then-alpha`, `fasta`, `alpha`; `cool` for `create cool` and `collect`)
-- **Export sequences**: `fasta` writes the contigs of each genome, or of each cluster of a clustering round, from the assembly: each record as it is, or stitched into one sequence per genome
+- **Keep the sequences of the contigs**: `create --fasta` stores the bases of each contig in `/sequences`, two bits a base (its lower-case runs, its runs of N and any other symbol kept apart), with their md5s — `--no-sequences` keeps the md5s alone, which name the assembly without holding it; `sequences add|check|export|drop` store, check, write as FASTA or 2bit, and remove them, every command that keeps the contigs keeps them, and `fasta`, `scaffolds export` and MetaTOR read them, so the map is all they need — `MetaCooler.sequences`
+- **Export sequences**: `fasta` writes the contigs of each genome, or of each cluster of a clustering round, from the sequences the map stores or from the assembly: each record as it is, or stitched into one sequence per genome
 - **Collect single-genome maps**: `collect` stacks one `.cool` per genome into a metacool file, renaming contigs `<genome>__<contig>` so shared names cannot collide
 - **Unassigned contigs**: default to `__unbinned__` genome
 - **Re-attributable bins**: `reassign` swaps in a new contig-to-genome table on an existing file — the `/genomes` table and the contig layout are rebuilt, the contacts are not recomputed

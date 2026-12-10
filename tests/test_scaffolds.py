@@ -1358,7 +1358,9 @@ def test_export_refuses_what_it_cannot_write(scaffolded: Path, tmp_path: Path):
     out = tmp_path / "out.agp"
     with pytest.raises(ValueError, match="Nothing to write"):
         export_scaffolds(scaffolded)
-    with pytest.raises(ValueError, match="give fasta and assembly together"):
+    with pytest.raises(ValueError, match="give fasta too"):
+        export_scaffolds(scaffolded, assembly=assembly)
+    with pytest.raises(ValueError, match="holds no sequences: give the assembly"):
         export_scaffolds(scaffolded, fasta=out)
     with pytest.raises(ValueError, match="agp and fasta are one file"):
         export_scaffolds(scaffolded, agp=out, fasta=out, assembly=assembly)
@@ -1372,6 +1374,33 @@ def test_export_refuses_what_it_cannot_write(scaffolded: Path, tmp_path: Path):
     drop_scaffolds(scaffolded)
     with pytest.raises(ValueError, match="holds no scaffolds"):
         export_scaffolds(scaffolded, agp=out, force=True)
+
+
+def test_export_fasta_from_the_sequences_the_map_stores(
+    scaffolded: Path, tmp_path: Path
+):
+    """Without an assembly, the bases are those the map stores; with one, they
+    must be those whose md5s it records."""
+    from metacooler.io.sequences import write_sequences
+
+    assembly = tmp_path / "assembly.fa"
+    sequences = _assembly(assembly)
+    write_sequences(scaffolded, assembly)
+    stored, given = tmp_path / "stored.fa", tmp_path / "given.fa"
+    export_scaffolds(scaffolded, fasta=stored)
+    export_scaffolds(scaffolded, fasta=given, assembly=assembly)
+    assert stored.read_text() == given.read_text()
+    assert _records(stored.read_text())["sB1"] == (
+        sequences["b1"] + "N" * 6 + _reverse_complement(sequences["b2"][100:3000])
+    )
+    other = tmp_path / "other.fa"
+    line = sequences["a2"][:70]
+    changed = ("C" if line[0] in "Aa" else "A") + line[1:]
+    other.write_text(assembly.read_text().replace(line, changed, 1))
+    with pytest.raises(ValueError, match=r"other bases in .* as their md5s record"):
+        export_scaffolds(scaffolded, fasta=tmp_path / "out.fa", assembly=other)
+    _run("scaffolds", "export", str(scaffolded), "-o", str(tmp_path / "cli.fa"))
+    assert (tmp_path / "cli.fa").read_text() == stored.read_text()
 
 
 def test_export_fasta_refuses_another_assembly(scaffolded: Path, tmp_path: Path):
@@ -1565,14 +1594,19 @@ def test_the_export_command(scaffolded: Path, tmp_path: Path):
     assert _records(fasta.read_text())["sA2 [topology=circular]"] == sequences["a3"]
     for arguments, message in (
         ([], "Nothing to write"),
-        (["--fasta", str(assembly)], "pass both"),
-        (["-o", str(fasta)], "pass both"),
+        (["--fasta", str(assembly)], "pass -o too"),
     ):
         result = CliRunner().invoke(
             cli, ["scaffolds", "export", str(scaffolded), *arguments]
         )
         assert result.exit_code == 2
         assert message in flat(result.output)
+    # A map that stores no sequences needs the assembly.
+    result = CliRunner().invoke(
+        cli, ["scaffolds", "export", str(scaffolded), "-o", str(fasta), "-f"]
+    )
+    assert result.exit_code == 1
+    assert "holds no sequences" in flat(result.output)
 
 
 def test_dump_writes_the_scaffolds_and_their_pieces(scaffolded: Path):

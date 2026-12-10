@@ -259,6 +259,7 @@ click.rich_click.COMMAND_GROUPS = {
                 "scaffolds",
                 "markers",
                 "taxonomy",
+                "sequences",
             ],
         },
         {
@@ -338,6 +339,7 @@ from metacooler.cli import (  # noqa: E402, F401
     cmd_report,
     cmd_rm,
     cmd_scaffolds,
+    cmd_sequences,
     cmd_show,
     cmd_stack,
     cmd_summary,
