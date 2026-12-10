@@ -293,11 +293,11 @@ exactly, which `MetaCooler.clusters` and `dump -t clusters` add after
 it always says which clusters the map's current genomes are, whatever made
 them, and follows a `reassign`; `__unbinned__` is no genome. A stored
 `table/genome` is refused. Likewise **the round the genomes are**
-(`MetaCooler.genome_round`, which `metacooler summary` shows): the last round
-that holds one cluster per genome with contigs, with exactly its contigs. No
-pointer from `/genomes` to a round is stored: it would repeat
-`/contigs/genome_id`, and an edit by a tool that knows nothing of it would
-make it wrong.
+(`MetaCooler.genome_round`, which `metacooler summary` and `clusters list`
+show): the last round that holds one cluster per genome with contigs, with
+exactly its contigs. No pointer from `/genomes` to a round is stored: it would
+repeat `/contigs/genome_id`, and an edit by a tool that knows nothing of it
+would make it wrong.
 
 **`members/`**, one row per membership, sorted by `(cluster_id, contig_id)`,
 each pair at most once:

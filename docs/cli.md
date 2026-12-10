@@ -851,8 +851,9 @@ metacooler summary gut.metacool                                    # genomes: ..
 ```
 
 `dump -t clusters` gives each cluster's `genome`, the genome of the map whose
-contigs it holds exactly, and `summary` (`MetaCooler.genome_round`) the round
-the genomes are: both are computed on read, never stored. A binning tool that
+contigs it holds exactly, and `summary` and `clusters list`
+(`MetaCooler.genome_round`) the round the genomes are: both are computed on
+read, never stored. A binning tool that
 writes its run's rounds again — `metator pipeline` on the curated map —
 replaces its own rounds and keeps the curation rounds.
 
@@ -1384,17 +1385,19 @@ through a staged copy, under its lock (see [Edit an existing map](#edit)).
 
 ### `clusters` { #clusters }
 
-Add a clustering round to a map, from a table, or drop rounds
-(`/clusters`, see [the format](format.md#clusters)): the bins of another
+Add a clustering round to a map, from a table, list its rounds, or drop
+them (`/clusters`, see [the format](format.md#clusters)): the bins of another
 binner to compare with the map's genomes (`dump -t clusters` names the genome
 each cluster is), a curation made elsewhere, a round to make the genomes with
 [`reassign --round`](#reassign-round). **API:** `metacooler.write_clusters`
-(`replace=False`), `metacooler.drop_clusters`, and
-`metacooler.io.clusters.read_round` for the tables.
+(`replace=False`), `metacooler.drop_clusters`,
+`metacooler.io.clusters.read_round` for the tables, and
+`metacooler.io.clusters.describe_rounds` for the list.
 
 ```console
 metacooler clusters add METACOOL_PATH --round NAME --contigs TABLE [OPTIONS]
 metacooler clusters add METACOOL_PATH --round NAME --members TABLE [OPTIONS]
+metacooler clusters list METACOOL_PATH [--json]
 metacooler clusters drop METACOOL_PATH ROUND... | --all
 ```
 
@@ -1409,17 +1412,23 @@ metacooler clusters drop METACOOL_PATH ROUND... | --all
 | `--clusters-format` | `cluster` | Its column of the clusters' names. |
 | `--tool` | — | The tool that made the clusters, stored with the round. |
 | `--replace` | off | Replace the map's round of that name. |
+| `--json` (`list`) | off | Print the rounds as JSON: for each, what the table shows, unrounded, and `stored`, the round as the map holds it, its `parameters` included. |
 | `--all` (`drop`) | off | Drop every round, curation rounds included. |
 
 The round goes after the map's rounds, as a [curation
 round](format.md#curation-rounds), which a binner's next run of
-`write_clusters` keeps. `clusters drop` removes the rounds it names: the link
-sets found from one go with it, and a cluster split from one of its clusters
-loses its parent.
+`write_clusters` keeps. `clusters list` prints the map's rounds in the order
+they were made, a row each: the tool that made it and its version, its date
+if it stores one, its clusters, the contigs in one of them at least and their
+length, whether it is a curation round, and whether its clusters are the
+map's genomes (`MetaCooler.genome_round`). `clusters drop` removes the rounds
+it names: the link sets found from one go with it, and a cluster split from
+one of its clusters loses its parent.
 
 ```bash
 # The bins of vamb, next to metaTOR's, then each compared with the genomes
 metacooler clusters add gut.metacool --round vamb --contigs vamb_clusters.tsv --contigs-format vamb --tool vamb
+metacooler clusters list gut.metacool
 metacooler dump gut.metacool -t clusters
 
 # The round final of another map, with its clusters' columns, from its dumps
@@ -2688,7 +2697,7 @@ What a map holds, a line for each part: its assembly, its contacts, its
 genomes — how much of the assembly they hold, what is left unbinned, and the
 clustering round they are, if one is (`MetaCooler.genome_round`) —; then,
 marked `✔` held or `✗` not, its clustering rounds (the curation rounds
-starred), link sets, dendrograms, scaffolds, marker genes (how many genomes
+starred; [`clusters list`](#clusters) details them), link sets, dendrograms, scaffolds, marker genes (how many genomes
 are ≥90 % complete and ≤5 % redundant, and ≥50 % and ≤10 %, as the MIMAG
 tiers), lineages, the sequences of the contigs (their bases, or their md5s
 alone), [aggregates](#annotate-aggregates), normalization weights and

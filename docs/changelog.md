@@ -32,6 +32,13 @@ may break the interface, a patch release never does.
   records written. `MetaCooler.sequences.fetch` reads ranges too. See
   [`sequences export`](cli.md#sequences-export).
   ([#53](https://github.com/js2264/metacooler/pull/53))
+- **`metacooler clusters list`: the clustering rounds of a map**, in the
+  order they were made, a row each: the tool that made it, its clusters, the
+  contigs they hold and their length, whether it is a curation round, and
+  whether its clusters are the map's genomes; `--json` adds all that each
+  round stores, its parameters included.
+  `metacooler.io.clusters.describe_rounds` returns the same.
+  ([#53](https://github.com/js2264/metacooler/pull/53))
 
 ### Changed
 

@@ -4,6 +4,7 @@ docs/cli.md#links)."""
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import Any
@@ -14,9 +15,10 @@ from _cli_output import flat
 from click.testing import CliRunner
 from test_links import _map
 
+from metacooler._version import __version__
 from metacooler.api import MetaCooler
 from metacooler.cli.main import cli
-from metacooler.io.clusters import write_clusters
+from metacooler.io.clusters import describe_rounds, write_clusters
 from metacooler.io.dump import dump_table
 from metacooler.schema import validate
 
@@ -284,6 +286,98 @@ def test_what_a_round_read_from_tables_refuses(tmp_path: Path):
     for kwargs, error, message in cases:
         with pytest.raises(error, match=message):
             read_round("x", **kwargs)
+
+
+# ---------------------------------------------------------------------------
+# clusters list
+# ---------------------------------------------------------------------------
+
+
+def _list(path: Path, *args: str) -> str:
+    """``clusters list``'s output, wide enough for a row to hold one line."""
+    result = CliRunner().invoke(
+        cli, ["clusters", "list", str(path), *args], env={"COLUMNS": "200"}
+    )
+    assert result.exit_code == 0, result.output
+    return result.output
+
+
+def test_clusters_list(mapped: Path, tmp_path: Path):
+    """One row per round, in order: its tool, its clusters, the contigs they
+    hold, a contig of two clusters once, and their length; whether it is a
+    curation round, and whether its clusters are the genomes."""
+    members = _write(
+        tmp_path / "members.tsv", "cluster\tcontig\nK1\ta1\nK1\ta2\nK2\ta2\n"
+    )
+    genomes = _write(
+        tmp_path / "genomes.tsv",
+        "contig_name\tgenome_name\n"
+        + "".join(
+            f"{c}\t{c[0].upper()}\n" for c in ("a1", "a2", "a3", "b1", "b2", "b3", "c1")
+        ),
+    )
+    for name, option, table in (
+        ("shared", "--members", members),
+        ("final", "--contigs", genomes),
+    ):
+        code, output = _run("clusters", "add", mapped, "--round", name, option, table)
+        assert code == 0, output
+    rounds = describe_rounds(mapped)
+    assert [
+        (r["name"], r["n_clusters"], r["n_contigs"], r["length"], r["curation"])
+        for r in rounds
+    ] == [
+        ("bins", 2, 6, 15_000, False),
+        ("mge", 2, 3, 5_000, False),
+        ("shared", 2, 2, 6_000, True),
+        ("final", 3, 7, 17_000, True),
+    ]
+    assert [r["genomes"] for r in rounds] == [False, False, False, True]
+    assert rounds[0]["tool"] is None
+    assert rounds[0]["stored"] == {"name": "bins"}
+    assert rounds[2]["tool"] == "metacooler clusters add"
+    assert rounds[2]["version"] == __version__
+    assert rounds[2]["stored"] == {
+        "name": "shared",
+        "tool": "metacooler clusters add",
+        "version": __version__,
+        "curation": True,
+        "parameters": {"members": str(members)},
+    }
+    output = flat(_list(mapped))
+    tool = f"metacooler clusters add {__version__}"
+    for row in (
+        "Round ┃ Tool ┃ Clusters ┃ Contigs ┃ Length ┃ Curation ┃ Genomes",
+        "bins - 2 6 15.0 kb no no",
+        "mge - 2 3 5.0 kb no no",
+        f"shared {tool} 2 2 6.0 kb yes no",
+        f"final {tool} 3 7 17.0 kb yes yes",
+    ):
+        assert row in output, output
+    assert "Date" not in output
+    assert json.loads(_list(mapped, "--json")) == rounds
+
+
+def test_clusters_list_with_dates_or_none(mapped: Path):
+    """A date shows when a round stores one; a map without rounds says how
+    to add one, and its JSON is an empty list."""
+    write_clusters(
+        mapped,
+        [{"name": "final", "tool": "metator", "version": "1.3", "date": "2026-11-02"}],
+        pd.DataFrame({"round": ["final"], "name": ["bin_1"]}),
+        pd.DataFrame(
+            {"round": ["final"] * 2, "cluster": ["bin_1"] * 2, "contig": ["a1", "u1"]}
+        ),
+    )
+    output = flat(_list(mapped))
+    assert "Round ┃ Tool ┃ Date ┃ Clusters" in output
+    assert "final metator 1.3 2026-11-02 1 2 3.0 kb no no" in output
+    code, output = _run("clusters", "drop", mapped, "--all")
+    assert code == 0, output
+    output = flat(_list(mapped))
+    assert "No clustering rounds in" in output
+    assert "add one with 'metacooler clusters add'" in output
+    assert json.loads(_list(mapped, "--json")) == []
 
 
 # ---------------------------------------------------------------------------

@@ -1,7 +1,9 @@
-"""metacooler clusters command: add clustering rounds to a map, or drop them."""
+"""metacooler clusters command: add clustering rounds to a map, list them, or
+drop them."""
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
@@ -25,11 +27,11 @@ _TABLE = click.Path(exists=True, dir_okay=False, path_type=Path)
 
 @cli.group(
     name="clusters",
-    help="Add clustering rounds to a map from tables, or drop them.",
+    help="Add clustering rounds to a map from tables, list them, or drop them.",
 )
 def clusters() -> None:
-    """Add clustering rounds to a map from tables, or drop them (``/clusters``,
-    see docs/format.md#clusters)."""
+    """Add clustering rounds to a map from tables, list them, or drop them
+    (``/clusters``, see docs/format.md#clusters)."""
 
 
 @clusters.command(name="add", help="Add a clustering round from tables.")
@@ -191,6 +193,74 @@ def clusters_add(
         members,
         replace=False,
     )
+
+
+@clusters.command(name="list", help="List the clustering rounds of a map.")
+@click.argument("metacool_path", type=_ENTRY_URI)
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print the rounds as JSON, with all that each stores (its parameters).",
+)
+@verbose_option
+@quiet_option
+def clusters_list(
+    metacool_path: str, as_json: bool, verbose: bool, quiet: bool
+) -> None:
+    """List the clustering rounds of a map, in the order they were made.
+
+    \b
+    For each, the tool that made it, its clusters, the contigs they hold and
+    their length, whether it is a curation round, and whether its clusters
+    are the map's genomes.
+    """
+    from rich.console import Console
+    from rich.table import Table
+
+    from metacooler.cli.logging_utils import setup_logging
+    from metacooler.io.clusters import describe_rounds
+    from metacooler.ops.summary import bp
+
+    setup_logging(verbose, command_name="metacooler clusters list", quiet=quiet)
+    rounds = describe_rounds(metacool_path)
+    if as_json:
+        click.echo(json.dumps(rounds, indent=2))
+        return
+    if not rounds:
+        click.echo(
+            f"No clustering rounds in {metacool_path}; add one with "
+            "'metacooler clusters add', or a binner's."
+        )
+        return
+    dated = any(entry["date"] is not None for entry in rounds)
+    table = Table(title=f"Clustering rounds: {metacool_path}")
+    # Fold rather than truncate: a listing that cuts names is no listing.
+    table.add_column("Round", overflow="fold")
+    table.add_column("Tool", overflow="fold")
+    if dated:
+        table.add_column("Date", overflow="fold")
+    for column in ("Clusters", "Contigs", "Length"):
+        table.add_column(column, justify="right")
+    table.add_column("Curation")
+    table.add_column("Genomes")
+    for entry in rounds:
+        tool = " ".join(
+            str(entry[key]) for key in ("tool", "version") if entry[key] is not None
+        )
+        length = entry["length"]
+        assert isinstance(length, int)
+        table.add_row(
+            str(entry["name"]),
+            tool or "-",
+            *([str(entry["date"] or "-")] if dated else []),
+            f"{entry['n_clusters']:,}",
+            f"{entry['n_contigs']:,}",
+            bp(length),
+            "yes" if entry["curation"] else "no",
+            "yes" if entry["genomes"] else "no",
+        )
+    Console().print(table)
 
 
 @clusters.command(name="drop", help="Remove clustering rounds of a map.")
