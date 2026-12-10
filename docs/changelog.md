@@ -7,6 +7,8 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+## [0.7.0] - 2026-12-10
+
 ### Added
 
 - **The sequences of the contigs, stored in the map: a map needs no assembly
