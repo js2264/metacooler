@@ -2979,6 +2979,9 @@ metacooler mv combined.mmetacool::entries/rep1_backup combined.mmetacool::entrie
 ### `rm` { #rm }
 
 Remove an entry from a `.mmetacool` file (asks for confirmation unless `-f`).
+The collection is written anew without it, beside it, and replaces it: the file
+shrinks by the entry's size, where a deletion would leave its bytes as space
+the file no longer uses. An entry that `cp` or `mv` replaces is left out alike.
 **API:** `metacooler.remove_entry`.
 
 ```bash

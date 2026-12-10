@@ -362,6 +362,12 @@ may break the interface, a patch release never does.
   contigs' lengths, their order and their sequences, and no index (`.fai`) is
   written beside it any more.
   ([#51](https://github.com/js2264/metacooler/pull/51))
+- **`rm` shrinks a collection by the entry it removes**, and `mv` by an entry
+  it replaces: they deleted the entry in place, which left its bytes in the
+  file as space it no longer used (removing a 56 MB entry took 74 bytes off
+  the file). The collection is now written anew without the entry, as `cp`
+  now writes it without an entry it replaces.
+  ([#51](https://github.com/js2264/metacooler/pull/51))
 
 ## [0.6.0] - 2026-12-06
 

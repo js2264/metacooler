@@ -1,14 +1,30 @@
-"""MMetaCooler I/O operations — create, add, remove, copy, move, list."""
+"""MMetaCooler I/O operations — create, add, remove, copy, move, list.
+
+An edit of a collection is staged under its lock, and the staged file replaces
+it (see :mod:`metacooler.io.staging`).  An edit that removes or replaces an
+entry writes the collection anew without it, so that no byte of the entry is
+left in the file, as a deletion would leave them, as space the file no longer
+uses; one that only adds an entry writes it to the staged file as it is, as it
+frees nothing.
+"""
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import os
+from collections.abc import Generator, Sequence
 from pathlib import Path
 
 import h5py
 
-from metacooler.io.staging import check_unchanged, staged_inplace, writing_output
+from metacooler.io.staging import (
+    check_unchanged,
+    copy_fresh,
+    lock,
+    staged_inplace,
+    writing_output,
+)
 from metacooler.schema import (
     MMETACOOLER_FORMAT,
     MMETACOOLER_FORMAT_VERSION,
@@ -212,22 +228,40 @@ def add_entry(
     mmetacool = _require_mmetacool(mmetacool)
 
     source = MetaCooler(metacool)
-    with (
-        staged_inplace(mmetacool, validate_groups=[f"entries/{name}"]) as staged,
-        h5py.File(staged, "a") as dst,
-    ):
-        grp = dst.require_group("entries")
-        if name in grp:
-            if not overwrite:
-                raise KeyError(
-                    f"Entry {name!r} already exists. Use overwrite=True to replace."
-                )
-            del grp[name]
-        with h5py.File(metacool, "r") as src_f:
-            _copy_map(src_f["/"], grp, name)
-        # The source copied is the source checked (MapChangedError otherwise).
-        check_unchanged(source)
+    with lock(mmetacool):
+        if name in list_entry_names(mmetacool) and not overwrite:
+            raise KeyError(
+                f"Entry {name!r} already exists. Use overwrite=True to replace."
+            )
+        with (
+            _staged_for(mmetacool, name, [f"entries/{name}"]) as staged,
+            h5py.File(staged, "a") as dst,
+        ):
+            with h5py.File(metacool, "r") as src_f:
+                _copy_map(src_f["/"], dst.require_group("entries"), name)
+            # The source copied is the source checked (MapChangedError otherwise).
+            check_unchanged(source)
     logger.info("Added entry %r to %s", name, mmetacool)
+
+
+@contextlib.contextmanager
+def _staged_for(
+    mmetacool: Path, name: str, validate_groups: Sequence[str]
+) -> Generator[Path, None, None]:
+    """Stage *mmetacool*, whose lock this thread holds, for a write of its entry
+    *name* (see :func:`metacooler.io.staging.staged_inplace`): written anew
+    without the entry when it has one, which the write replaces, so that no
+    byte of it is left in the file, as a deletion would leave them, as space
+    the file no longer uses; as it is otherwise, as an entry added frees
+    nothing (and the staged file of an edit session is then written itself,
+    not copied)."""
+    replaced = name in list_entry_names(mmetacool)
+    with staged_inplace(
+        mmetacool, copy=not replaced, validate_groups=validate_groups
+    ) as staged:
+        if replaced:
+            copy_fresh(mmetacool, staged, without=[f"entries/{name}"])
+        yield staged
 
 
 def remove_entry(mmetacool: Path, name: str) -> None:
@@ -243,17 +277,12 @@ def remove_entry(mmetacool: Path, name: str) -> None:
         KeyError: If *name* does not exist.
     """
     mmetacool = _require_mmetacool(mmetacool)
-    if name not in list_entry_names(mmetacool):
-        raise KeyError(f"Entry {name!r} not found in {mmetacool}")
-    # The other entries are copied as they are: nothing to validate anew.
-    with (
-        staged_inplace(mmetacool, validate_groups=[]) as staged,
-        h5py.File(staged, "a") as f,
-    ):
-        grp = f.require_group("entries")
-        if name not in grp:
+    with lock(mmetacool):
+        if name not in list_entry_names(mmetacool):
             raise KeyError(f"Entry {name!r} not found in {mmetacool}")
-        del grp[name]
+        # The other entries are copied as they are: nothing to validate anew.
+        with staged_inplace(mmetacool, copy=False, validate_groups=[]) as staged:
+            copy_fresh(mmetacool, staged, without=[f"entries/{name}"])
     logger.info("Removed entry %r from %s", name, mmetacool)
 
 
@@ -282,21 +311,31 @@ def copy_entry(
         raise ValueError("Source and destination cannot be the same.")
     mmetacool = _require_mmetacool(mmetacool)
 
-    with (
-        staged_inplace(mmetacool, validate_groups=[f"entries/{dst}"]) as staged,
-        h5py.File(staged, "a") as f,
-    ):
-        grp = f.require_group("entries")
-        if src not in grp:
-            raise KeyError(f"Source entry {src!r} not found.")
-        if dst in grp:
-            if not overwrite:
-                raise KeyError(
-                    f"Destination entry {dst!r} already exists. Use overwrite=True."
-                )
-            del grp[dst]
-        _copy_map(grp[src], grp, dst)
+    with lock(mmetacool):
+        _check_source_and_destination(mmetacool, src, dst, overwrite)
+        with (
+            _staged_for(mmetacool, dst, [f"entries/{dst}"]) as staged,
+            h5py.File(staged, "a") as f,
+        ):
+            grp = f["entries"]
+            _copy_map(grp[src], grp, dst)
     logger.info("Copied entry %r → %r in %s", src, dst, mmetacool)
+
+
+def _check_source_and_destination(
+    mmetacool: Path, src: str, dst: str, overwrite: bool
+) -> None:
+    """Refuse a copy or a move of the entry *src* of *mmetacool* to *dst* when
+    *src* is not one of its entries, or *dst* is and *overwrite* is False.
+
+    Raises:
+        KeyError: If so.
+    """
+    names = list_entry_names(mmetacool)
+    if src not in names:
+        raise KeyError(f"Source entry {src!r} not found.")
+    if dst in names and not overwrite:
+        raise KeyError(f"Destination entry {dst!r} already exists. Use overwrite=True.")
 
 
 def move_entry(
@@ -310,7 +349,8 @@ def move_entry(
     An HDF5 link rename (:meth:`h5py.Group.move`) in a staged copy of the
     collection, which replaces it, under its lock (see
     :mod:`metacooler.io.staging`): the collection is copied once, fresh, as
-    by every in-place edit, so a failure leaves it as it was.
+    by every in-place edit, so a failure leaves it as it was, and an entry it
+    replaces is left out of the copy.
 
     Args:
         mmetacool: Path to the ``.mmetacool`` file.
@@ -329,20 +369,13 @@ def move_entry(
         raise ValueError("Source and destination cannot be the same.")
     mmetacool = _require_mmetacool(mmetacool)
 
-    with (
-        staged_inplace(mmetacool, validate_groups=[f"entries/{dst}"]) as staged,
-        h5py.File(staged, "a") as f,
-    ):
-        grp = f.require_group("entries")
-        if src not in grp:
-            raise KeyError(f"Source entry {src!r} not found.")
-        if dst in grp:
-            if not overwrite:
-                raise KeyError(
-                    f"Destination entry {dst!r} already exists. Use overwrite=True."
-                )
-            del grp[dst]
-        grp.move(src, dst)
+    with lock(mmetacool):
+        _check_source_and_destination(mmetacool, src, dst, overwrite)
+        with (
+            _staged_for(mmetacool, dst, [f"entries/{dst}"]) as staged,
+            h5py.File(staged, "a") as f,
+        ):
+            f["entries"].move(src, dst)
     logger.info("Moved entry %r → %r in %s", src, dst, mmetacool)
 
 
@@ -401,20 +434,19 @@ def copy_entry_cross_file(
     if src_name not in list_entry_names(src_file):
         raise KeyError(f"Source entry {src_name!r} not found in {src_file}")
     source = MetaCooler(f"{src_file}::entries/{src_name}")
-    with (
-        staged_inplace(dst_file, validate_groups=[f"entries/{dst_name}"]) as staged,
-        h5py.File(src_file, "r") as sf,
-        h5py.File(staged, "a") as df,
-    ):
-        grp = df.require_group("entries")
-        if dst_name in grp:
-            if not overwrite:
-                raise KeyError(
-                    f"Destination entry {dst_name!r} already exists in {dst_file}."
-                )
-            del grp[dst_name]
-        _copy_map(sf[f"entries/{src_name}"], grp, dst_name)
-        # The source copied is the source checked (MapChangedError otherwise).
-        check_unchanged(source)
+    with lock(dst_file):
+        if dst_name in list_entry_names(dst_file) and not overwrite:
+            raise KeyError(
+                f"Destination entry {dst_name!r} already exists in {dst_file}."
+            )
+        with (
+            _staged_for(dst_file, dst_name, [f"entries/{dst_name}"]) as staged,
+            h5py.File(src_file, "r") as sf,
+            h5py.File(staged, "a") as df,
+        ):
+            grp = df.require_group("entries")
+            _copy_map(sf[f"entries/{src_name}"], grp, dst_name)
+            # The source copied is the source checked (MapChangedError otherwise).
+            check_unchanged(source)
 
     logger.info("Copied %s::%s → %s::%s", src_file, src_name, dst_file, dst_name)
