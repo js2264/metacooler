@@ -8,6 +8,7 @@ from pathlib import Path
 import rich_click as click
 
 from metacooler.cli._options import (
+    check_output,
     force_option,
     parse_comma_list,
     quiet_option,
@@ -128,36 +129,16 @@ def scaffolds_drop(metacool_path: str, verbose: bool, quiet: bool) -> None:
         logger.warning("%s holds no scaffolds: nothing to drop.", metacool_path)
 
 
-@scaffolds.command(
-    name="export",
-    help="Write the scaffolds as AGP, or their sequences as FASTA.",
-)
+@scaffolds.command(name="export", help="Write the scaffolds as AGP.")
 @click.argument("metacool_path", type=_ENTRY_URI)
 @click.option(
     "--agp",
     type=click.Path(dir_okay=False, path_type=Path),
-    default=None,
+    required=True,
     help=(
-        "Write the scaffolds to this AGP 2.1 file; a gap is of type scaffold, "
-        "its evidence proximity_ligation for scaffolds found from the contacts."
+        "The AGP 2.1 file to write; a gap is of type scaffold, its evidence "
+        "proximity_ligation for scaffolds found from the contacts."
     ),
-)
-@click.option(
-    "--fasta",
-    "assembly",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    default=None,
-    help=(
-        "The assembly the map was made from (FASTA, plain or gzip-compressed, "
-        "or a pipe). Default: the sequences the map stores."
-    ),
-)
-@click.option(
-    "-o",
-    "--output",
-    type=click.Path(dir_okay=False, path_type=Path),
-    default=None,
-    help="The FASTA file to write, one record per scaffold.",
 )
 @click.option(
     "--genomes",
@@ -169,51 +150,29 @@ def scaffolds_drop(metacool_path: str, verbose: bool, quiet: bool) -> None:
         "repeated). Default: every scaffold."
     ),
 )
-@click.option(
-    "--temp-dir",
-    type=click.Path(file_okay=False, path_type=Path),
-    default=None,
-    help=(
-        "Directory for the plain copy of a gzip-compressed or piped assembly "
-        "(default: the system temporary directory), created if missing."
-    ),
-)
 @force_option
 @verbose_option
 @quiet_option
 def scaffolds_export(
     metacool_path: str,
-    agp: Path | None,
-    assembly: Path | None,
-    output: Path | None,
+    agp: Path,
     genomes: list[str],
-    temp_dir: Path | None,
     force: bool,
     verbose: bool,
     quiet: bool,
 ) -> None:
-    """Write the scaffolds of a map's genomes as AGP, their sequences as FASTA,
-    or both."""
+    """Write the scaffolds of a map's genomes as AGP.
+
+    \b
+    Their sequences are written by 'metacooler sequences export': a scaffold
+    or a range of one with --scaffolds, whole genomes with --layout scaffolds.
+    """
     from metacooler.cli.logging_utils import setup_logging
     from metacooler.io.scaffolds import export_scaffolds
 
     setup_logging(verbose, command_name="metacooler scaffolds export", quiet=quiet)
-    if assembly is not None and output is None:
-        raise click.UsageError(
-            "--fasta is the assembly to read the scaffolds' sequences from, and "
-            "-o the FASTA file to write them to: pass -o too."
-        )
-    if agp is None and output is None:
-        raise click.UsageError("Nothing to write: pass --agp, or -o, or both.")
-    export_scaffolds(
-        metacool_path,
-        agp=agp,
-        fasta=output,
-        assembly=assembly,
-        genomes=genomes or None,
-        force=force,
-        temp_dir=temp_dir,
-    )
+    check_output(agp, force, inputs=[metacool_path], defer_removal=True)
+    export_scaffolds(metacool_path, agp, genomes=genomes or None, force=force)
 
 
 def _entry(value: str) -> str:

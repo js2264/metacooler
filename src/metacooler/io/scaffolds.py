@@ -7,8 +7,8 @@ contacts between the contigs of each MAG -- stores them with
 :func:`write_scaffolds`, and ``metacooler scaffolds add --agp`` stores those
 of an AGP file (:func:`read_agp`); :class:`metacooler.MetaCooler` reads them
 back (``scaffolds``, a :class:`Scaffolds`), the genomes and contigs named,
-and :func:`export_scaffolds` writes them as AGP, or as FASTA from the
-assembly. See ``docs/format.md#scaffolds`` for the layout.
+and :func:`export_scaffolds` writes them as AGP, ``sequences export`` their
+sequences. See ``docs/format.md#scaffolds`` for the layout.
 
 Scaffolds are *derived data*, as a link set is, but of each genome alone: the
 scaffolds of a genome hold as long as it has the same contigs. A writer that
@@ -29,8 +29,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import mmap
-from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, BinaryIO
@@ -128,12 +127,6 @@ AGP_VERSION = "2.1"
 _AGP_SEQUENCES = frozenset("ADFGOPW")
 _AGP_GAPS = frozenset("NU")
 _AGP_ORIENTATION = {1: "+", -1: "-", 0: "?"}
-
-#: The complement of each base (IUPAC codes too), for a piece written
-#: reverse-complemented.
-_COMPLEMENT = bytes.maketrans(
-    b"ACGTUMRWSYKVHDBNacgtumrwsykvhdbn", b"TGCAAKYWSRMBDHVNtgcaakywsrmbdhvn"
-)
 
 
 @dataclass(frozen=True)
@@ -1446,125 +1439,41 @@ def _selected(
     )
 
 
-#: The bases of the contigs a batch of scaffolds' FASTA records are read
-#: from, about: a batch is of whole scaffolds.
-_BATCH_BASES = 1 << 24
-
-
-def _fasta_writer(scaffolds: Scaffolds, fetch: Callable[[list[str]], Iterable[bytes]]):
-    """What writes the sequence of each scaffold of *scaffolds*, one record
-    each, its gaps as ``N``: the bases of its contigs *fetch* gives, given the
-    names of those of a batch of scaffolds (about :data:`_BATCH_BASES` of
-    them), in that order."""
-    from metacooler.io.fasta import _Wrapped
-
-    def write(handle: BinaryIO) -> None:
-        pieces = scaffolds.pieces
-        circular = dict(
-            zip(
-                scaffolds.sequences["name"],
-                scaffolds.sequences["circular"],
-                strict=True,
-            )
-        )
-        columns = list(
-            zip(*(pieces[column].tolist() for column in PIECE_COLUMNS), strict=True)
-        )
-        wrapped = _Wrapped(handle)
-        current = None
-        for batch in _scaffold_batches(columns):
-            contigs = list(dict.fromkeys(piece[1] for piece in batch))
-            bases_of = dict(zip(contigs, fetch(contigs), strict=True))
-            for name, contig, start, end, orientation, gap in batch:
-                if name != current:
-                    wrapped.close()
-                    topology = " [topology=circular]" if circular[name] else ""
-                    handle.write(f">{name}{topology}\n".encode())
-                    current = name
-                if gap:
-                    wrapped.write(b"N" * int(gap))
-                bases = bases_of[contig][start:end]
-                if orientation == -1:
-                    bases = bases.translate(_COMPLEMENT)[::-1]
-                wrapped.write(bases)
-        wrapped.close()
-
-    return write
-
-
-def _scaffold_batches(pieces: list[tuple]) -> list[list[tuple]]:
-    """*pieces* (rows of :data:`PIECE_COLUMNS`, a scaffold's together) cut
-    into batches of whole scaffolds of about :data:`_BATCH_BASES` bases."""
-    batches: list[list[tuple]] = []
-    first, held = 0, 0
-    for i, piece in enumerate(pieces):
-        if held >= _BATCH_BASES and piece[0] != pieces[i - 1][0]:
-            batches.append(pieces[first:i])
-            first, held = i, 0
-        held += int(piece[3]) - int(piece[2])
-    if first < len(pieces):
-        batches.append(pieces[first:])
-    return batches
-
-
 def export_scaffolds(
     uri: str | Path,
+    agp: str | Path,
     *,
-    agp: str | Path | None = None,
-    fasta: str | Path | None = None,
-    assembly: str | Path | None = None,
     genomes: str | Sequence[str] | None = None,
     force: bool = False,
-    temp_dir: str | Path | None = None,
 ) -> None:
-    """Write the scaffolds of a map as AGP, or their sequences as FASTA.
+    """Write the scaffolds of a map as AGP 2.1.
+
+    Their sequences are written by
+    :func:`metacooler.io.export.export_sequences` (``metacooler sequences
+    export --scaffolds``, or ``--layout scaffolds`` for whole genomes).
 
     Args:
         uri: A ``.metacool`` path, or an entry of an ``.mmetacool``.
-        agp: Where to write them as AGP 2.1: a gap line ``N`` of type
-            ``scaffold`` before each piece that follows a gap, its linkage
-            ``yes``, its evidence ``proximity_ligation`` for scaffolds found
-            from the contacts (``pixels``), ``unspecified`` otherwise. AGP
-            holds no circularity.
-        fasta: Where to write their sequences: one record per scaffold, named
-            after it (`` [topology=circular]`` after the name of a circular
-            one), its pieces' bases, reverse-complemented where a piece is,
-            and its gaps as ``N``, wrapped at 80 columns.
-        assembly: The assembly the map was made from, which *fasta* reads
-            the contigs from: FASTA, plain or gzip-compressed, or a pipe.
-            Every contig of a scaffold must be in it, with the map's length --
-            and with the bases whose md5s the map records, if it stores its
-            sequences (``/sequences``). ``None``: the bases the map stores.
+        agp: Where to write them: a gap line ``N`` of type ``scaffold``
+            before each piece that follows a gap, its linkage ``yes``, its
+            evidence ``proximity_ligation`` for scaffolds found from the
+            contacts (``pixels``), ``unspecified`` otherwise. AGP holds no
+            circularity.
         genomes: Write the scaffolds of these genomes alone.
-        force: Overwrite an output that exists.
-        temp_dir: Where to copy a gzip-compressed or piped assembly, plain.
+        force: Overwrite *agp* if it exists.
 
     Raises:
-        ValueError: If neither output is given, *assembly* is given without
-            *fasta*, or the map holds no scaffolds; or the assembly is not
-            that of the map; or, without *assembly*, the map stores no bases
-            of its contigs.
+        ValueError: If the map holds no scaffolds.
         KeyError: If a genome is not one of the map's.
-        FileExistsError: If an output exists and *force* is False.
+        FileExistsError: If *agp* exists and *force* is False.
     """
     from metacooler.api import MetaCooler
-    from metacooler.io.fasta import _assembly, _bases, _find_records, _write_files
+    from metacooler.io.export import _write_files
 
-    if fasta is None and assembly is not None:
-        raise ValueError(
-            "assembly is what fasta, the scaffolds' sequences, is written from: "
-            "give fasta too."
-        )
-    if agp is None and fasta is None:
-        raise ValueError("Nothing to write: give agp, fasta, or both.")
     if isinstance(genomes, str):
         genomes = [genomes]
-    outputs = [Path(p) for p in (agp, fasta) if p is not None]
-    if len(outputs) == 2 and outputs[0].resolve() == outputs[1].resolve():
-        raise ValueError("agp and fasta are one file: give each its own.")
-    inputs = [uri] if assembly is None else [uri, assembly]
-    for output in outputs:
-        check_output_path(output, force, inputs=inputs, defer_removal=True)
+    agp = Path(agp)
+    check_output_path(agp, force, inputs=[uri], defer_removal=True)
     mc = MetaCooler(uri)
     scaffolds = mc.scaffolds
     if scaffolds is None:
@@ -1573,102 +1482,17 @@ def export_scaffolds(
             "add, or metacooler.write_scaffolds)."
         )
     scaffolds = _selected(scaffolds, genomes, mc.genomes["name"].astype(str), str(uri))
-    sequences = mc.sequences
-    if (
-        fasta is not None
-        and assembly is None
-        and not (sequences is not None and sequences.has_bases)
-    ):
-        raise ValueError(
-            f"{mc.uri} holds "
-            + ("the md5s of its contigs alone" if sequences else "no sequences")
-            + ": give the assembly it was made from to write the scaffolds' "
-            "sequences from, or store its sequences in it first (metacooler "
-            "sequences add)."
-        )
-    plan = []
-    if agp is not None:
-        lines = _agp(scaffolds)
+    lines = _agp(scaffolds)
 
-        def write_agp(handle: BinaryIO) -> None:
-            handle.write(f"##agp-version\t{AGP_VERSION}\n".encode())
-            handle.write(lines.to_csv(sep="\t", header=False, index=False).encode())
+    def write_agp(handle: BinaryIO) -> None:
+        handle.write(f"##agp-version\t{AGP_VERSION}\n".encode())
+        handle.write(lines.to_csv(sep="\t", header=False, index=False).encode())
 
-        plan.append((Path(agp), write_agp))
-    if fasta is None:
-        _write_files(plan)
-    elif assembly is None:
-        from metacooler.io.sequences import StoredBases
-
-        rows = pd.Index(mc.contigs["name"].astype(str))
-        with StoredBases(mc) as stored:
-
-            def stored_bases(contigs: list[str]) -> Iterable[bytes]:
-                return stored.bases(rows.get_indexer(contigs))
-
-            plan.append((Path(fasta), _fasta_writer(scaffolds, stored_bases)))
-            _write_files(plan)
-    else:
-        used = sorted(set(scaffolds.pieces["contig"]))
-        lengths = mc.contigs.set_index("name")["length"][used]
-        temp = None if temp_dir is None else Path(temp_dir)
-        with _assembly(Path(assembly), temp) as data:
-            records = _find_records(data, set(used), Path(assembly))
-            _check_bases(data, records, lengths, Path(assembly), str(uri))
-            if sequences is not None:
-                from metacooler.io.sequences import check_records
-
-                md5 = sequences.contigs.set_index("contig")["md5"][used]
-                check_records(
-                    data,
-                    records,
-                    np.asarray(used, dtype=object),
-                    md5.to_numpy(dtype=object),
-                    Path(assembly),
-                    str(mc.uri),
-                )
-
-            def assembly_bases(contigs: list[str]) -> Iterable[bytes]:
-                return [_bases(data, records[contig]) for contig in contigs]
-
-            plan.append((Path(fasta), _fasta_writer(scaffolds, assembly_bases)))
-            _write_files(plan)
+    agp.parent.mkdir(parents=True, exist_ok=True)
+    _write_files([(agp, write_agp)])
     logger.info(
         "Wrote %d scaffold(s) of %d genome(s) to %s",
         len(scaffolds.sequences),
         scaffolds.sequences["genome"].nunique(),
-        " and ".join(str(output) for output in outputs),
+        agp,
     )
-
-
-def _check_bases(
-    data: bytes | mmap.mmap,
-    records: Mapping,
-    lengths: pd.Series,
-    fasta: Path,
-    uri: str,
-) -> None:
-    """Refuse an assembly whose record of a contig of the scaffolds holds
-    another number of bases than the map's length (*lengths*, by contig
-    name): the pieces, which count the contig's bases, would not be the map's.
-
-    Raises:
-        ValueError: Naming the contigs.
-    """
-    from metacooler.io.fasta import _bases
-
-    names = lengths.index.tolist()
-    found = np.array(
-        [len(_bases(data, records[name])) for name in names], dtype=np.int64
-    )
-    wrong = np.flatnonzero(found != lengths.to_numpy(dtype=np.int64))
-    if len(wrong):
-        shown = [
-            f"{names[i]} ({found[i]} bases in the FASTA, {lengths.iloc[i]} bp in the map)"
-            for i in wrong.tolist()
-        ]
-        raise ValueError(
-            f"{len(wrong)} contig(s) of the scaffolds hold another number of bases "
-            f"in {fasta} than in {uri}, so it is not the assembly of this map: "
-            f"{_first(shown)}."
-        )

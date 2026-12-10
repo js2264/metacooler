@@ -248,9 +248,9 @@ class TestReadContigLengths:
             _read_contig_lengths(fasta=fa_path)
 
     def test_a_long_contig_is_counted_a_slice_at_a_time(self, tmp_path, monkeypatch):
-        from metacooler.io import fasta as fasta_module
+        from metacooler.io import assembly as assembly_module
 
-        monkeypatch.setattr(fasta_module, "_COPY_BUFFER", 7)
+        monkeypatch.setattr(assembly_module, "_COPY_BUFFER", 7)
         fa_path = tmp_path / "assembly.fa"
         fa_path.write_text(">a\n" + "ACGTACGTA\n" * 11 + ">b\nAC GT\n")
         assert _read_contig_lengths(fasta=fa_path) == {"a": 99, "b": 4}

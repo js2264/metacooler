@@ -35,6 +35,7 @@ from metacooler.io._utils import (
     to_upper_triangle,
     write_cooler,
 )
+from metacooler.io.assembly import _AssemblyOnce
 from metacooler.io.colspec import (
     ASSIGNMENT_KEYS,
     CONTIGS_FORMAT_ALIASES,
@@ -43,7 +44,6 @@ from metacooler.io.colspec import (
     parse_column_spec,
 )
 from metacooler.io.contigs import parse_contigs_table
-from metacooler.io.fasta import _AssemblyOnce
 from metacooler.io.genomes import parse_genomes_table
 from metacooler.ps import (
     DEFAULT_BINS_PER_DECADE,
@@ -151,7 +151,7 @@ def _read_contig_lengths(
 
     Exactly one of *bins*, *fasta*, or *pairs* should be provided.  When
     *fasta* is given, its records' lengths are read as the map's sequences
-    read them (:func:`metacooler.io.fasta._record_lengths`): each contig's
+    read them (:func:`metacooler.io.assembly._record_lengths`): each contig's
     number of bases, every whitespace left out, in the assembly's order.
     When *bins* is given, the maximum ``end`` value per contig is used as
     the length.  When *pairs* is given, ``#chromsize:`` header lines are

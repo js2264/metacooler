@@ -11,7 +11,6 @@ are re-exported at the top level, so `metacooler.from_pairs(...)` and
 | `reassign` | `metacooler.io.reassign` |
 | `annotate` | `metacooler.io.annotate` |
 | `extract` | `metacooler.io.extract` |
-| `write_fasta` | `metacooler.io.fasta` |
 | `flatten` | `metacooler.io.flatten` |
 | `merge` | `metacooler.io.merge` |
 | `network` | `metacooler.io.network` |
@@ -21,7 +20,8 @@ are re-exported at the top level, so `metacooler.from_pairs(...)` and
 | `write_scaffolds`, `drop_scaffolds`, `export_scaffolds`, `read_agp` | `metacooler.io.scaffolds` |
 | `write_markers`, `drop_markers`, `Markers` | `metacooler.io.markers` |
 | `write_taxonomy`, `drop_taxonomy`, `read_lineages` | `metacooler.io.taxonomy` |
-| `write_sequences`, `drop_sequences`, `export_sequences`, `check_assembly`, `Sequences` | `metacooler.io.sequences` |
+| `write_sequences`, `drop_sequences`, `check_assembly`, `Sequences` | `metacooler.io.sequences` |
+| `export_sequences` | `metacooler.io.export` |
 | `create_mmetacool`, `add_entry`, `remove_entry`, `copy_entry`, `copy_entry_cross_file`, `move_entry`, `list_entries` | `metacooler.io.mmetacool` |
 | `is_metacooler`, `is_mmetacooler`, `validate`, `validate_mmetacooler` | `metacooler.schema` |
 | `parse_uri` | `metacooler.uri` |
@@ -167,16 +167,6 @@ except Exception:
     options:
       heading: "Extracting subsets"
       toc_label: "Extracting subsets"
-
-::: metacooler.io.fasta
-    options:
-      heading: "Writing sequences"
-      toc_label: "Writing sequences"
-      members:
-        - write_fasta
-        - LINE_WIDTH
-        - DEFAULT_SPACER
-        - SINGLE_FILE_SEPARATOR
 
 ::: metacooler.io.dump
     options:
@@ -389,16 +379,15 @@ metacooler.MetaCooler("sample.metacool").taxonomy  # genome, ranks, tool, ...
       members:
         - write_sequences
         - drop_sequences
-        - export_sequences
         - check_assembly
         - Sequences
 
-`write_sequences`, `drop_sequences`, `export_sequences`, `check_assembly` and
-`Sequences` are re-exported at the top level: the sequences of a map's
-contigs, which `from_pairs(fasta=...)` and `from_cool(fasta=...)` store by
-default (`sequences=False` for their md5s alone), read back with
+`write_sequences`, `drop_sequences`, `check_assembly` and `Sequences` are
+re-exported at the top level: the sequences of a map's contigs, which
+`from_pairs(fasta=...)` and `from_cool(fasta=...)` store by default
+(`sequences=False` for their md5s alone), read back with
 `MetaCooler.sequences`. A map that stores them needs no assembly beside it:
-`write_fasta(MAP, None, OUT)` writes from them (see
+[`export_sequences`](#metacooler.io.export) writes from them (see
 [the format](../format.md#sequences)):
 
 ```python
@@ -407,13 +396,47 @@ import metacooler
 metacooler.write_sequences("sample.metacool", "assembly.fa.gz")
 sequences = metacooler.MetaCooler("sample.metacool").sequences
 sequences.contigs  # contig, length, md5
-sequences.fetch(["NODE_12", "NODE_3"])  # {name: bases}, as the assembly has them
+sequences.fetch(["NODE_12", "NODE_3:0-500"])  # {name: bases}, as the assembly has them
 for name, bases in sequences.items():  # every contig, a batch read at a time
     ...
 metacooler.check_assembly("sample.metacool", "other.fa")  # contigs of other bases
 metacooler.export_sequences("sample.metacool", "assembly.2bit")
-metacooler.write_fasta("sample.metacool", None, "mags")  # one FASTA per genome
+metacooler.export_sequences("sample.metacool", "mags", split=True)  # a FASTA per genome
 metacooler.drop_sequences("sample.metacool")
+```
+
+::: metacooler.io.export
+    options:
+      heading: "Writing sequences"
+      toc_label: "Writing sequences"
+      members:
+        - export_sequences
+        - LINE_WIDTH
+        - DEFAULT_SPACER
+        - PREFIX_SEPARATOR
+        - LAYOUTS
+
+`export_sequences` is re-exported at the top level: the one writer of
+sequences, `metacooler sequences export`. It writes contigs, ranges of them,
+the loci of a BED file, scaffolds, and genomes or the clusters of a round —
+each as its contigs, stitched into one record or as its scaffolds —, from the
+sequences the map stores or from the assembly (`fasta=`), to one FASTA or
+`.2bit` file, a stream, or a file per genome or cluster (`split=True`); it
+returns the number of records written. `groups` writes groups of contigs the
+map does not hold yet, each in the order given:
+
+```python
+import metacooler
+
+metacooler.export_sequences("sample.metacool", "loci.fa", contigs=["NODE_3:0-500"])
+metacooler.export_sequences("sample.metacool", "loci.fa", regions="genes.bed")
+metacooler.export_sequences(
+    "sample.metacool",
+    "bins",
+    groups={"bin_1": ["NODE_12", "NODE_3"], "bin_2": ["NODE_7"]},
+    split=True,
+    fasta="assembly.fa.gz",
+)
 ```
 
 ## Results and labels { #results-and-labels }

@@ -147,8 +147,9 @@ def filter_option(f=None, *, tables: tuple[str, ...] | None = None):
 
     ``@filter_option`` reads ``genomes`` and ``contigs``;
     ``@filter_option(tables=(...))`` the tables given, the clusters of a round
-    among them (``fasta --round``: ``metacooler.filters.TABLES_WITH_CLUSTERS``,
-    spelled out here, since that module imports pandas and ``--help`` must not).
+    among them (``sequences export --round``:
+    ``metacooler.filters.TABLES_WITH_CLUSTERS``, spelled out here, since that
+    module imports pandas and ``--help`` must not).
     """
     where = "[yellow]genomes[/yellow] or [yellow]contigs[/yellow]"
     if tables is not None and "clusters" in tables:

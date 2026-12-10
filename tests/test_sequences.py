@@ -5,8 +5,8 @@ bases or, with ``--no-sequences``, the md5 of each alone; ``write_sequences``
 (``metacooler sequences add``) stores them in a map, ``drop_sequences``
 removes them, leaving no byte of them behind; ``MetaCooler.sequences`` reads
 them back, the bases as the assembly had them; ``validate`` checks them, and
-``check --deep`` their md5s; ``write_fasta`` and ``export_sequences`` write
-them; and the writers that keep the contigs carry them.
+``check --deep`` their md5s; ``export_sequences`` writes them; the writers
+that keep the contigs carry them, and ``binnify --level genome`` joins them.
 """
 
 from __future__ import annotations
@@ -35,9 +35,10 @@ import metacooler
 from metacooler.api import MetaCooler
 from metacooler.cli._options import parse_comma_list
 from metacooler.cli.main import cli
-from metacooler.io import fasta as fasta_module
+from metacooler.io import assembly as assembly_module
+from metacooler.io import sequences as sequences_module
 from metacooler.io.create import from_cool, from_pairs
-from metacooler.io.fasta import write_fasta
+from metacooler.io.export import export_sequences, wrapped
 from metacooler.io.merge import merge
 from metacooler.io.reassign import _not_carried_by_regroup, reassign
 from metacooler.io.sequences import (
@@ -47,10 +48,8 @@ from metacooler.io.sequences import (
     carry_sequences,
     check_assembly,
     drop_sequences,
-    export_sequences,
     sequence_problems,
     sequences_digest,
-    wrapped,
     write_sequences,
 )
 from metacooler.ops.binnify import binnify
@@ -285,7 +284,7 @@ def test_the_md5s_alone(tmp_path: Path, assembly: Path):
     with pytest.raises(ValueError, match="not their bases"):
         sequences.fetch()
     with pytest.raises(ValueError, match="md5s of its contigs alone"):
-        write_fasta(path, None, tmp_path / "out")
+        export_sequences(path, tmp_path / "out.fa")
     validate(path, full=True)
 
 
@@ -313,8 +312,6 @@ def test_a_map_made_without_an_assembly_has_none(tmp_path: Path):
     path = _map(tmp_path / "plain.metacool")
     assert MetaCooler(path).sequences is None
     with pytest.raises(ValueError, match="holds no sequences"):
-        write_fasta(path, None, tmp_path / "out")
-    with pytest.raises(ValueError, match="no sequences"):
         export_sequences(path, tmp_path / "all.fa")
     with pytest.raises(ValueError, match="no sequences"):
         check_assembly(path, tmp_path / "missing.fa")
@@ -514,7 +511,7 @@ def test_a_copy_that_cannot_be_written_fails_create(
     def full(source, target, length=0):
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(fasta_module.shutil, "copyfileobj", full)
+    monkeypatch.setattr(assembly_module.shutil, "copyfileobj", full)
     scratch = tmp_path / "scratch"
     path = tmp_path / "full.metacool"
     with pytest.raises(OSError, match="Cannot write the plain copy") as error:
@@ -534,7 +531,7 @@ def test_an_assembly_is_checked_against_the_md5s(
     other = _write_assembly(tmp_path / "other.fa", swapped)
     assert sorted(check_assembly(stored, other)) == ["a2", "c1"]
     with pytest.raises(ValueError, match="as their md5s record"):
-        write_fasta(stored, other, tmp_path / "out")
+        export_sequences(stored, tmp_path / "out.fa", fasta=other)
     # The case of a base is not its identity.
     lower = _write_assembly(
         tmp_path / "lower.fa", {k: v.lower() for k, v in BASES.items()}
@@ -715,11 +712,12 @@ def test_sequences_of_other_contigs_are_not_shown(
     validate(stored, full=True)
     with h5py.File(stored, "r") as f:
         assert sequences_digest(f) == ""
-    out = tmp_path / "coarse.metacool"
-    with caplog.at_level(logging.WARNING, logger="metacooler"):
-        binnify(stored, out, 1_000)
-    with h5py.File(out, "r") as f:
-        assert "sequences" not in f
+    for level in ("contig", "genome"):
+        out = tmp_path / f"coarse-{level}.metacool"
+        with caplog.at_level(logging.WARNING, logger="metacooler"):
+            binnify(stored, out, 1_000, level=level)
+        with h5py.File(out, "r") as f:
+            assert "sequences" not in f
 
 
 # ---------------------------------------------------------------------------
@@ -732,15 +730,133 @@ def test_a_rebinning_by_contig_keeps_them(stored: Path, tmp_path: Path):
     validate(out, full=True)
 
 
-def test_a_rebinning_by_genome_drops_them(
-    stored: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+#: Each genome's contigs, longest first: as ``binnify --level genome`` joins
+#: them.
+JOINED = {
+    "MAG_A": ["a2", "a3", "a1"],
+    "MAG_B": ["b2", "b3", "b1"],
+    "MAG_C": ["c1"],
+    "__unbinned__": ["u1"],
+}
+
+
+def _tables(uri: Path) -> dict[str, np.ndarray]:
+    """Every dataset of the sequences of a map, by path."""
+    out: dict[str, np.ndarray] = {}
+
+    def read(name: str, node: object) -> None:
+        if isinstance(node, h5py.Dataset):
+            out[name] = node[()]
+
+    with h5py.File(uri, "r") as f:
+        f["sequences"].visititems(read)
+    return out
+
+
+def test_a_rebinning_by_genome_joins_them(
+    stored: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
+    """Binned by genome, each contig is a genome, its bases its contigs',
+    longest first, as its bins lay them out: what export_sequences stitches
+    with no spacer."""
+    out = tmp_path / "by-genome.metacool"
+    binnify(stored, out, 1_000, level="genome")
+    joined = {g: "".join(BASES[c] for c in names) for g, names in JOINED.items()}
+    assert _sequences(out).fetch() == joined
+    validate(out, full=True)
+    assert all(result.ok for result in check(out, deep=True))
+    stitched = tmp_path / "stitched.fa"
+    export_sequences(stored, stitched, layout="stitched", spacer=0, unbinned=True)
+    assert _fasta_bases(stitched) == {
+        "MAG_A": joined["MAG_A"],
+        "MAG_B": joined["MAG_B"],
+        "MAG_C": joined["MAG_C"],
+        # The contigs in no genome are written as they are.
+        "u1": joined["__unbinned__"],
+    }
+    # Encoded a few bases at a time, cut where a run of N or of lower case
+    # goes on, or between two contigs: the same tables.
+    for batch in (1_001, 4, 3):
+        monkeypatch.setattr(sequences_module, "_BATCH_BASES", batch)
+        again = tmp_path / f"again-{batch}.metacool"
+        binnify(stored, again, 1_000, level="genome")
+        first, second = _tables(out), _tables(again)
+        assert first.keys() == second.keys()
+        for name, values in first.items():
+            assert np.array_equal(values, second[name]), (batch, name)
+
+
+def test_joined_sequences_that_fail_their_check_leave_nothing(
+    stored: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    def broken(*args: object) -> None:
+        raise MetaCoolerFormatError("broken")
+
+    monkeypatch.setattr(sequences_module, "_check_sequences", broken)
+    out = tmp_path / "by-genome.metacool"
+    with pytest.raises(MetaCoolerFormatError, match="broken"):
+        binnify(stored, out, 1_000, level="genome")
+    with h5py.File(out, "r") as f:
+        assert sequences_module._SCRATCH not in f
+        assert "sequences" not in f
+
+
+def test_parts_of_another_number_of_bases_are_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Given whole or in parts, a contig of another number of bases than its
+    length stores nothing of the map: every such contig is named."""
+    monkeypatch.setattr(sequences_module, "_BATCH_BASES", 2)
+    names = np.array(["a", "b", "c", "d", "e"], dtype=object)
+    lengths = np.array([4, 4, 4, 4, 9], dtype=np.int64)
+    given = [
+        b"ACGT",
+        b"ACG",  # a base less
+        [b"AC", b"GTA"],  # a base more, in parts
+        b"ACGT",
+        [b"ACGTA", b"CG"],  # two bases less, in parts
+    ]
+    with h5py.File(tmp_path / "x.h5", "w") as f:
+        with pytest.raises(ValueError, match=r"3 contig\(s\) have another number"):
+            sequences_module._store(
+                f.create_group("s"), names, lengths, given, keep_bases=True, source="x"
+            )
+        message = r"b \(3 bases in x, 4 .*c \(5 bases in x, 4 .*e \(7 bases in x, 9"
+        with pytest.raises(ValueError, match=message):
+            sequences_module._store(
+                f.create_group("t"), names, lengths, given, keep_bases=True, source="x"
+            )
+
+
+def test_the_contigs_a_genome_joins():
+    """Longest first, ties by row, the genomes without contigs left out: as
+    binnify lays them out."""
+    from metacooler.ops.binnify import _ligated_contig_offsets, _ligated_members
+
+    lengths = np.array([5, 9, 5, 7, 3], dtype=np.int64)
+    genomes = np.array([2, 0, 2, 0, 3], dtype=np.int64)
+    members = _ligated_members(lengths, genomes)
+    assert [m.tolist() for m in members] == [[1, 3], [0, 2], [4]]
+    offsets, _ = _ligated_contig_offsets(lengths, genomes, 4)
+    for rows in members:
+        assert (
+            offsets[rows].tolist()
+            == np.cumsum(np.concatenate([[0], lengths[rows][:-1]])).tolist()
+        )
+    assert _ligated_members(lengths[:0], genomes[:0]) == []
+
+
+def test_a_rebinning_by_genome_cannot_join_md5s_alone(
+    stored: Path, assembly: Path, tmp_path: Path, caplog: pytest.LogCaptureFixture
+):
+    write_sequences(stored, assembly, bases=False)
     out = tmp_path / "by-genome.metacool"
     with caplog.at_level(logging.WARNING, logger="metacooler"):
         binnify(stored, out, 1_000, level="genome")
     assert MetaCooler(out).sequences is None
     assert "The sequences of the contigs of" in caplog.text
-    assert "binned by genome, it has none of its contigs" in caplog.text
+    assert "the md5s of its contigs alone, from which those" in caplog.text
+    validate(out, full=True)
 
 
 def test_a_regrouping_moves_their_rows(stored: Path, tmp_path: Path):
@@ -906,9 +1022,11 @@ def test_export_writes_a_contig_named_twice_once(
         assert list(_read_twobit(out)) == ["u1", "a1"]
 
 
-def test_fasta_files_from_the_map(stored: Path, tmp_path: Path, assembly: Path):
-    write_fasta(stored, None, tmp_path / "stored", unbinned=True)
-    write_fasta(stored, assembly, tmp_path / "assembly", unbinned=True)
+def test_genome_files_from_the_map(stored: Path, tmp_path: Path, assembly: Path):
+    export_sequences(stored, tmp_path / "stored", split=True, unbinned=True)
+    export_sequences(
+        stored, tmp_path / "assembly", split=True, unbinned=True, fasta=assembly
+    )
     files = sorted(p.name for p in (tmp_path / "stored").iterdir())
     assert files == sorted(p.name for p in (tmp_path / "assembly").iterdir())
     for name in files:
@@ -918,7 +1036,9 @@ def test_fasta_files_from_the_map(stored: Path, tmp_path: Path, assembly: Path):
     # Records named after their contig, 80 bases a line.
     text = (tmp_path / "stored" / "MAG_B.fa").read_text()
     assert ">b1\n" in text and "a description" not in text
-    write_fasta(stored, None, tmp_path / "stitched", stitch=True, spacer=5)
+    export_sequences(
+        stored, tmp_path / "stitched", split=True, layout="stitched", spacer=5
+    )
     stitched = _fasta_bases(tmp_path / "stitched" / "MAG_A.fa")
     assert stitched == {"MAG_A": ("N" * 5).join(BASES[c] for c in ("a2", "a3", "a1"))}
 
@@ -1106,15 +1226,20 @@ def test_create_cool_stores_them_from_its_assembly(
     assert not _sequences(out).has_bases
 
 
-def test_cli_fasta_writes_from_the_map_without_an_assembly(
+def test_cli_export_writes_from_the_map_without_an_assembly(
     stored: Path, tmp_path: Path, assembly: Path
 ):
     runner = CliRunner()
-    result = runner.invoke(cli, ["fasta", str(stored), "-o", str(tmp_path / "out")])
+    result = runner.invoke(
+        cli,
+        ["sequences", "export", str(stored), "--split", "-o", str(tmp_path / "out")],
+    )
     assert result.exit_code == 0, result.output
     assert _fasta_bases(tmp_path / "out" / "MAG_C.fa") == {"c1": BASES["c1"]}
     plain = _map(tmp_path / "plain.metacool")
-    result = runner.invoke(cli, ["fasta", str(plain), "-o", str(tmp_path / "none")])
+    result = runner.invoke(
+        cli, ["sequences", "export", str(plain), "-o", str(tmp_path / "none.fa")]
+    )
     assert result.exit_code != 0
     assert "give the assembly it was made from (--fasta)" in flat(result.output)
     first = (tmp_path / "out" / "MAG_C.fa").read_text().splitlines()[0]

@@ -36,8 +36,8 @@ if TYPE_CHECKING:
     from metacooler.io.create import from_cool, from_pairs
     from metacooler.io.dendrograms import drop_dendrograms, write_dendrograms
     from metacooler.io.dump import dump_table
+    from metacooler.io.export import export_sequences
     from metacooler.io.extract import extract
-    from metacooler.io.fasta import write_fasta
     from metacooler.io.flatten import flatten
     from metacooler.io.links import drop_links, write_links
     from metacooler.io.markers import Markers, drop_markers, write_markers
@@ -65,7 +65,6 @@ if TYPE_CHECKING:
         Sequences,
         check_assembly,
         drop_sequences,
-        export_sequences,
         write_sequences,
     )
     from metacooler.io.staging import (
@@ -139,7 +138,6 @@ __all__ = [  # noqa: RUF022 - grouped by subject, as its comments say
     "drop_taxonomy",
     "read_lineages",
     "extract",
-    "write_fasta",
     "flatten",
     "merge",
     "binnify",
@@ -290,7 +288,7 @@ def __getattr__(name: str) -> object:
 
         return _drop_sequences
     if name == "export_sequences":
-        from metacooler.io.sequences import export_sequences as _export_sequences
+        from metacooler.io.export import export_sequences as _export_sequences
 
         return _export_sequences
     if name == "check_assembly":
@@ -337,10 +335,6 @@ def __getattr__(name: str) -> object:
         from metacooler.io.report import read_report as _read_report
 
         return _read_report
-    if name == "write_fasta":
-        from metacooler.io.fasta import write_fasta as _write_fasta
-
-        return _write_fasta
     if name == "flatten":
         from metacooler.io.flatten import flatten as _flatten
 

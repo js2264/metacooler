@@ -640,9 +640,11 @@ where it was misjoined and closing a circular genome. A tool stores them with
 `metacooler.drop_scaffolds` (`metacooler.io.scaffolds`); `metacooler scaffolds
 add --agp FILE` stores those of an AGP file (`metacooler.read_agp`). They are
 read back with `MetaCooler.scaffolds`, the genomes and contigs named, printed by
-`metacooler dump -t scaffolds` and `-t pieces`, and written as AGP, or as
-FASTA from the assembly, by `metacooler scaffolds export`
-(`metacooler.export_scaffolds`).
+`metacooler dump -t scaffolds` and `-t pieces`, written as AGP by
+`metacooler scaffolds export` (`metacooler.export_scaffolds`), and their
+sequences as FASTA or 2bit, from the map's sequences or from the assembly, by
+`metacooler sequences export --scaffolds` or `--layout scaffolds`
+(`metacooler.export_sequences`).
 
 ```
 /scaffolds
@@ -949,17 +951,19 @@ stores them from the assembly it is given (`--fasta`): their bases, or with
 `--no-sequences` their md5s alone. `metacooler.write_sequences` stores them in
 a map from its assembly, and `metacooler.drop_sequences` removes them
 (`metacooler.io.sequences`; `metacooler sequences add` and `drop`). They are
-read back with `MetaCooler.sequences`, the contigs named; `metacooler fasta`
-writes the contigs of each genome or cluster from them, and `metacooler
-sequences export` writes them as one FASTA or UCSC 2bit file: a map that holds
-them needs no assembly beside it.
+read back with `MetaCooler.sequences`, the contigs or ranges of them named
+(`"c1:100-200"`, from 0, the end excluded), and `metacooler sequences export`
+(`metacooler.export_sequences`) writes them as FASTA or UCSC 2bit: contigs,
+ranges of them, loci, scaffolds, and the contigs of each genome or cluster, as
+they are, stitched or scaffolded. A map that holds them needs no assembly
+beside it.
 
 The bases are packed four to a byte, as a `.2bit` file packs them: a quarter
 of a byte per base (44 MB for an assembly of 174 Mbp). Their md5s alone name
 the assembly without holding it, in a few bytes per contig: an assembly given
 later is checked against them (`metacooler sequences check --fasta`,
-`metacooler.check_assembly`; `metacooler fasta --fasta` refuses an assembly
-whose bases are not the map's).
+`metacooler.check_assembly`; `metacooler sequences export --fasta` refuses an
+assembly whose bases are not the map's).
 
 ```
 /sequences
@@ -1031,8 +1035,12 @@ they are, or their rows moved when it re-groups the contigs (their bases stay
 where they are in `packed`); `binnify` by contig and `zoomify`, each level of
 which holds its own; `merge`, whose inputs share their contigs, those of the
 first input that holds their bases, or else their md5s, and it refuses inputs
-whose md5s differ — and a writer that makes other contigs drops them, with a
-warning (`binnify --level genome`). `annotate`, `normalize`, `qc`,
+whose md5s differ. `binnify --level genome`, whose contigs are the genomes,
+gives each the bases of its genome's contigs joined end to end, longest first
+(contigs of one length in map order), and their md5: as `metacooler sequences
+export --layout stitched --spacer 0` writes them. It cannot compute those from
+md5s alone, and a map that stores no more gives none, with a warning.
+`annotate`, `normalize`, `qc`,
 `dendrogram`, `write_clusters`, `write_links`, `write_scaffolds`,
 `write_markers`, `write_taxonomy` and the `.mmetacool` entries keep them as
 stored: each entry of a collection holds its own. `collect` writes maps
