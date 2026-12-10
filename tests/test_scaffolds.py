@@ -13,6 +13,7 @@ were found from changed.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import logging
 import shutil
@@ -1264,9 +1265,15 @@ sB1\t1007\t3906\t3\tW\tb2\t101\t3000\t-
 """
 
 
+def _agp_of(agp: str, *names: str) -> str:
+    """The AGP text *agp* holds of the scaffolds *names* alone."""
+    header, *lines = agp.splitlines(keepends=True)
+    return header + "".join(line for line in lines if line.split("\t")[0] in names)
+
+
 def test_export_agp(scaffolded: Path, built: Path, tmp_path: Path):
     out = tmp_path / "scaffolds.agp"
-    export_scaffolds(scaffolded, agp=out)
+    assert export_scaffolds(scaffolded, out) == 3
     assert out.read_text() == AGP
     back = read_agp(out)
     assert list(back.columns) == list(PIECE_COLUMNS)
@@ -1274,12 +1281,23 @@ def test_export_agp(scaffolded: Path, built: Path, tmp_path: Path):
     assert _pieces(scaffolded) == _pieces(built)
 
 
+def test_export_agp_to_a_stream_or_the_standard_output(
+    scaffolded: Path, capsysbinary: pytest.CaptureFixture[bytes]
+):
+    stream = io.BytesIO(b"before\n")
+    stream.seek(0, io.SEEK_END)
+    assert export_scaffolds(scaffolded, stream, genomes="MAG_B") == 1
+    assert stream.getvalue().decode() == "before\n" + _agp_of(AGP, "sB1")
+    assert export_scaffolds(scaffolded) == 3
+    assert capsysbinary.readouterr().out.decode() == AGP
+
+
 def test_export_agp_of_scaffolds_not_found_from_the_contacts(
     scaffolded: Path, tmp_path: Path
 ):
     write_scaffolds(scaffolded, PIECES, gap=6)
     out = tmp_path / "scaffolds.agp"
-    export_scaffolds(scaffolded, agp=out, genomes="MAG_B")
+    export_scaffolds(scaffolded, out, genomes="MAG_B")
     assert out.read_text().splitlines()[1:] == [
         "sB1\t1\t1000\t1\tW\tb1\t1\t1000\t+",
         "sB1\t1001\t1006\t2\tN\t6\tscaffold\tyes\tunspecified",
@@ -1447,17 +1465,17 @@ def test_export_genomes_as_their_scaffolds(scaffolded: Path, tmp_path: Path):
 def test_export_refuses_what_it_cannot_write(scaffolded: Path, tmp_path: Path):
     out = tmp_path / "out.agp"
     with pytest.raises(KeyError, match=r"Not genomes of .*: MAG_Z"):
-        export_scaffolds(scaffolded, agp=out, genomes=["MAG_A", "MAG_Z"])
+        export_scaffolds(scaffolded, out, genomes=["MAG_A", "MAG_Z"])
     out.write_text("")
     with pytest.raises(FileExistsError):
-        export_scaffolds(scaffolded, agp=out)
+        export_scaffolds(scaffolded, out)
     with pytest.raises(ValueError, match="is the same file as the input"):
-        export_scaffolds(scaffolded, agp=scaffolded, force=True)
-    export_scaffolds(scaffolded, agp=out, force=True)
+        export_scaffolds(scaffolded, scaffolded, force=True)
+    export_scaffolds(scaffolded, out, force=True)
     assert out.read_text() == AGP
     drop_scaffolds(scaffolded)
     with pytest.raises(ValueError, match="holds no scaffolds"):
-        export_scaffolds(scaffolded, agp=out, force=True)
+        export_scaffolds(scaffolded, out, force=True)
     with pytest.raises(ValueError, match="holds no scaffolds"):
         export_sequences(scaffolded, tmp_path / "x.fa", scaffolds="sA1", fasta=out)
 
@@ -1672,13 +1690,23 @@ def test_the_drop_command(scaffolded: Path):
 
 def test_the_export_command(scaffolded: Path, tmp_path: Path):
     agp = tmp_path / "out.agp"
-    _run(
-        "scaffolds", "export", str(scaffolded), "--agp", str(agp), "--genomes", "MAG_A"
-    )
+    _run("scaffolds", "export", str(scaffolded), "-o", str(agp), "--genomes", "MAG_A")
     assert agp.read_text().splitlines()[-1].startswith("sA2\t")
-    result = CliRunner().invoke(cli, ["scaffolds", "export", str(scaffolded)])
+    result = CliRunner().invoke(
+        cli, ["scaffolds", "export", str(scaffolded), "-o", str(agp)]
+    )
+    assert result.exit_code != 0
+    assert "already exists" in flat(result.output)
+    # Without -o, the standard output.
+    result = CliRunner().invoke(cli, ["scaffolds", "export", str(scaffolded), "-q"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == AGP
+    # --agp names the AGP file scaffolds add reads, not one to write.
+    result = CliRunner().invoke(
+        cli, ["scaffolds", "export", str(scaffolded), "--agp", str(agp)]
+    )
     assert result.exit_code == 2
-    assert "Missing option '--agp'" in flat(result.output)
+    assert "No such option '--agp'" in flat(result.output)
     # Their sequences are written by sequences export.
     assembly = tmp_path / "assembly.fa"
     sequences = _assembly(assembly)

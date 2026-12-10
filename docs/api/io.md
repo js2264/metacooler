@@ -285,7 +285,7 @@ metacooler.write_scaffolds(
 scaffolds = metacooler.MetaCooler("sample.metacool").scaffolds
 scaffolds.genomes  # genome, n_scaffolds, length, n50, largest, n_circular
 scaffolds.contigs  # contig, genome, scaffold, rank, orientation
-metacooler.export_scaffolds("sample.metacool", agp="sample.agp")
+metacooler.export_scaffolds("sample.metacool", "sample.agp")
 ```
 
 A piece is a whole contig unless `start` and `end` (from 0, the end excluded)

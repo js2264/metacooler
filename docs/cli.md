@@ -1557,7 +1557,7 @@ what no scaffold holds of their contigs.
 ```console
 metacooler scaffolds add    METACOOL_PATH --agp FILE [OPTIONS]
 metacooler scaffolds drop   METACOOL_PATH [OPTIONS]
-metacooler scaffolds export METACOOL_PATH --agp FILE [OPTIONS]
+metacooler scaffolds export METACOOL_PATH [-o FILE] [OPTIONS]
 ```
 
 A scaffolder stores the scaffolds it finds from Python, with
@@ -1571,12 +1571,12 @@ if any. `scaffolds drop` removes them, even those that no longer match the
 map (whose genomes or contigs an earlier metacooler moved), which keep it from
 validating. `scaffolds export` writes them as AGP 2.1 — a gap of type
 `scaffold`, linked, its evidence `proximity_ligation` for scaffolds found from
-the contacts.
+the contacts —, to `-o` or the standard output.
 
 ```bash
 metacooler scaffolds add gut_T0.metacool --agp mag_12.agp \
     --circular mag_12_s1 --depends-on pixels --tool yahs
-metacooler scaffolds export gut_T0.metacool --agp gut_T0.agp
+metacooler scaffolds export gut_T0.metacool -o gut_T0.agp
 metacooler sequences export gut_T0.metacool --genomes MAG_12 --layout scaffolds \
     -o mag_12.scaffolds.fa
 metacooler scaffolds drop gut_T0.metacool
@@ -1588,7 +1588,7 @@ metacooler scaffolds drop gut_T0.metacool
 | `--circular NAME` | `add` | The scaffolds that close on themselves (comma-separated or repeated), which AGP does not say. |
 | `--depends-on ENTRY` | `add` | What else than the contigs of their genomes the scaffolds were found from (comma-separated or repeated), so that an edit that changes it drops them: `pixels` (the contacts), `bins.<name>` (a weight the contacts were balanced with) or `contigs.<name>` (a column of the map). |
 | `--tool TEXT` | `add` | The tool that found the scaffolds, which the warning of an edit that drops them names. |
-| `--agp FILE` | `export` | The AGP 2.1 file to write; *required*. |
+| `-o, --output FILE` | `export` | The AGP 2.1 file to write. Default: the standard output. |
 | `--genomes NAME` | `export` | Write the scaffolds of these genomes alone (comma-separated or repeated). Default: every scaffold. |
 | `-f, --force` | `export` | Overwrite the AGP file. |
 | `-v, --verbose` / `-q, --quiet` | all | Debug logging / warnings and errors only. |

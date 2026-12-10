@@ -29,6 +29,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
+import sys
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -1441,12 +1443,15 @@ def _selected(
 
 def export_scaffolds(
     uri: str | Path,
-    agp: str | Path,
+    out: str | Path | BinaryIO | None = None,
     *,
     genomes: str | Sequence[str] | None = None,
     force: bool = False,
-) -> None:
-    """Write the scaffolds of a map as AGP 2.1.
+) -> int:
+    """Write the scaffolds of a map as AGP 2.1: a gap line ``N`` of type
+    ``scaffold`` before each piece that follows a gap, its linkage ``yes``, its
+    evidence ``proximity_ligation`` for scaffolds found from the contacts
+    (``pixels``), ``unspecified`` otherwise. AGP holds no circularity.
 
     Their sequences are written by
     :func:`metacooler.io.export.export_sequences` (``metacooler sequences
@@ -1454,26 +1459,28 @@ def export_scaffolds(
 
     Args:
         uri: A ``.metacool`` path, or an entry of an ``.mmetacool``.
-        agp: Where to write them: a gap line ``N`` of type ``scaffold``
-            before each piece that follows a gap, its linkage ``yes``, its
-            evidence ``proximity_ligation`` for scaffolds found from the
-            contacts (``pixels``), ``unspecified`` otherwise. AGP holds no
-            circularity.
+        out: The file to write, written beside it first, then renamed over
+            it (its directory created if missing); or a binary stream to
+            write to. ``None``: the standard output.
         genomes: Write the scaffolds of these genomes alone.
-        force: Overwrite *agp* if it exists.
+        force: Overwrite *out* if it exists.
+
+    Returns:
+        How many scaffolds were written.
 
     Raises:
         ValueError: If the map holds no scaffolds.
         KeyError: If a genome is not one of the map's.
-        FileExistsError: If *agp* exists and *force* is False.
+        FileExistsError: If *out* exists and *force* is False.
     """
     from metacooler.api import MetaCooler
     from metacooler.io.export import _write_files
 
     if isinstance(genomes, str):
         genomes = [genomes]
-    agp = Path(agp)
-    check_output_path(agp, force, inputs=[uri], defer_removal=True)
+    path = Path(out) if isinstance(out, (str, os.PathLike)) else None
+    if path is not None:
+        check_output_path(path, force, inputs=[uri], defer_removal=True)
     mc = MetaCooler(uri)
     scaffolds = mc.scaffolds
     if scaffolds is None:
@@ -1488,11 +1495,19 @@ def export_scaffolds(
         handle.write(f"##agp-version\t{AGP_VERSION}\n".encode())
         handle.write(lines.to_csv(sep="\t", header=False, index=False).encode())
 
-    agp.parent.mkdir(parents=True, exist_ok=True)
-    _write_files([(agp, write_agp)])
+    if isinstance(out, (str, os.PathLike)):
+        path = Path(out)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        _write_files([(path, write_agp)])
+    else:
+        stream = sys.stdout.buffer if out is None else out
+        write_agp(stream)
+        stream.flush()
+    n_scaffolds = len(scaffolds.sequences)
     logger.info(
         "Wrote %d scaffold(s) of %d genome(s) to %s",
-        len(scaffolds.sequences),
+        n_scaffolds,
         scaffolds.sequences["genome"].nunique(),
-        agp,
+        "the standard output" if out is None else (path or "the stream"),
     )
+    return n_scaffolds

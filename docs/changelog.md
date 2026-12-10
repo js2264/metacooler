@@ -45,13 +45,14 @@ may break the interface, a patch release never does.
   md5. It dropped them, with a warning; it still does for a map that stores
   the md5s of its contigs alone, from which those of the joined contigs
   cannot be computed. ([#53](https://github.com/js2264/metacooler/pull/53))
-- **`scaffolds export` writes AGP alone, and `--agp` is required:** the
-  sequences of the scaffolds are written by `sequences export --scaffolds`
-  (named scaffolds, or ranges of them) or `--layout scaffolds` (the scaffolds
-  of genomes, then the rest of their contigs). Its `-o`, `--fasta` and
-  `--temp-dir` options are gone, and `metacooler.export_scaffolds` takes
-  `agp`, now required, without `fasta`, `assembly` and `temp_dir`.
-  ([#53](https://github.com/js2264/metacooler/pull/53))
+- **`scaffolds export` writes AGP alone, to `-o` or the standard output:**
+  the sequences of the scaffolds are written by `sequences export
+  --scaffolds` (named scaffolds, or ranges of them) or `--layout scaffolds`
+  (the scaffolds of genomes, then the rest of their contigs). Its `--agp`,
+  `--fasta` and `--temp-dir` options are gone, `-o` naming the AGP file as it
+  does for every command; `metacooler.export_scaffolds(MAP, out)` writes to a
+  file, a stream, or the standard output (`out=None`), and returns the number
+  of scaffolds written. ([#53](https://github.com/js2264/metacooler/pull/53))
 - **A whole contig is checked as its map counts it, a range as bases:**
   reading an assembly, `sequences export` takes a contig written whole, as it
   is or stitched, as the map's when either its bases or every byte but its

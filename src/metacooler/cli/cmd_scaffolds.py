@@ -132,12 +132,14 @@ def scaffolds_drop(metacool_path: str, verbose: bool, quiet: bool) -> None:
 @scaffolds.command(name="export", help="Write the scaffolds as AGP.")
 @click.argument("metacool_path", type=_ENTRY_URI)
 @click.option(
-    "--agp",
+    "-o",
+    "--output",
     type=click.Path(dir_okay=False, path_type=Path),
-    required=True,
+    default=None,
     help=(
-        "The AGP 2.1 file to write; a gap is of type scaffold, its evidence "
-        "proximity_ligation for scaffolds found from the contacts."
+        "The AGP 2.1 file to write (default: the standard output); a gap is of "
+        "type scaffold, its evidence proximity_ligation for scaffolds found "
+        "from the contacts."
     ),
 )
 @click.option(
@@ -155,7 +157,7 @@ def scaffolds_drop(metacool_path: str, verbose: bool, quiet: bool) -> None:
 @quiet_option
 def scaffolds_export(
     metacool_path: str,
-    agp: Path,
+    output: Path | None,
     genomes: list[str],
     force: bool,
     verbose: bool,
@@ -171,8 +173,9 @@ def scaffolds_export(
     from metacooler.io.scaffolds import export_scaffolds
 
     setup_logging(verbose, command_name="metacooler scaffolds export", quiet=quiet)
-    check_output(agp, force, inputs=[metacool_path], defer_removal=True)
-    export_scaffolds(metacool_path, agp, genomes=genomes or None, force=force)
+    if output is not None:
+        check_output(output, force, inputs=[metacool_path], defer_removal=True)
+    export_scaffolds(metacool_path, output, genomes=genomes or None, force=force)
 
 
 def _entry(value: str) -> str:
