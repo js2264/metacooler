@@ -15,8 +15,12 @@ import gzip
 import hashlib
 import json
 import logging
+import os
 import shutil
 import struct
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 
 import h5py
@@ -328,6 +332,8 @@ def test_a_compressed_assembly(
         path = _map(tmp_path / "scratch.metacool", fasta=packed, temp_dir=scratch)
     assert _sequences(path).fetch() == BASES
     assert f"into {scratch}" in caplog.text
+    # Decompressed once, for the contigs' lengths, order and sequences alike.
+    assert caplog.text.count(f"Decompressing {packed} into") == 1
     assert scratch.is_dir() and not any(scratch.iterdir())
     cool = tmp_path / "map.cool"
     metacooler.flatten(path, cool)
@@ -414,6 +420,82 @@ def test_create_leaves_out_sequences_it_cannot_store(
     assert "The sequences of the contigs are not stored in the map" in caplog.text
     assert "metacooler sequences add" in caplog.text
     validate(out, full=True)
+
+
+# ---------------------------------------------------------------------------
+# The assembly, as create reads it
+# ---------------------------------------------------------------------------
+def test_create_reads_a_piped_assembly_once(tmp_path: Path, assembly: Path):
+    """The contigs' lengths, their order and their sequences come from one
+    read of the assembly, which a pipe allows."""
+    pipe = tmp_path / "assembly.fa"
+    os.mkfifo(pipe)
+    feeder = threading.Thread(
+        target=pipe.write_bytes, args=(assembly.read_bytes(),), daemon=True
+    )
+    feeder.start()
+    path = tmp_path / "piped.metacool"
+    with ThreadPoolExecutor(1) as pool:
+        made = pool.submit(_map, path, fasta=pipe)
+        try:
+            made.result(timeout=60)
+        except FutureTimeout:
+            # Waiting to open the pipe again: give it an end, and fail.
+            os.close(os.open(pipe, os.O_WRONLY | os.O_NONBLOCK))
+            pytest.fail("create opened the piped assembly twice")
+    feeder.join(timeout=10)
+    contigs = MetaCooler(path).contigs
+    assert dict(zip(contigs["name"], contigs["length"], strict=True)) == LENGTHS
+    assert _sequences(path).fetch() == BASES
+
+
+def test_create_writes_nothing_beside_the_assembly(built: tuple[Path, Path]):
+    """No index (``.fai``) is written beside the assembly."""
+    path, fasta = built
+    assert sorted(p.name for p in fasta.parent.iterdir()) == sorted(
+        [fasta.name, path.name, path.with_suffix(".pairs").name]
+    )
+
+
+def test_create_counts_the_bases(tmp_path: Path, assembly: Path):
+    """A contig's length is its number of bases: a space at the end of a line,
+    or blank lines, are none (pyfaidx counted the spaces, and refused the
+    blank lines), so the map's lengths are those its sequences are stored
+    with."""
+    spaced = tmp_path / "spaced.fa"
+    spaced.write_bytes(
+        assembly.read_bytes()
+        .replace(b"\n", b" \n")
+        .replace(b">", b"\n>")
+        .replace(b"\r \n", b"\r\n")
+    )
+    path = _map(tmp_path / "spaced.metacool", fasta=spaced)
+    contigs = MetaCooler(path).contigs
+    assert dict(zip(contigs["name"], contigs["length"], strict=True)) == LENGTHS
+    assert _sequences(path).fetch() == BASES
+    validate(path, full=True)
+
+
+@pytest.mark.parametrize("byte", ["\x01", "\xe9"], ids=["control", "not-ascii"])
+def test_create_leaves_out_a_byte_that_is_no_base(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, byte: str
+):
+    """A byte that is no base, ASCII or not, gives a map without sequences
+    and a warning, as for other sequences it cannot store: no map, before
+    (pyfaidx decoded the assembly as UTF-8)."""
+    fasta = tmp_path / "other.fa"
+    fasta.write_bytes(
+        _write_assembly(tmp_path / "plain.fa")
+        .read_bytes()
+        .replace(b">u1\n" + BASES["u1"][:1].encode(), b">u1\n" + byte.encode("latin-1"))
+    )
+    with caplog.at_level(logging.WARNING, logger="metacooler"):
+        path = _map(tmp_path / "map.metacool", fasta=fasta)
+    contigs = MetaCooler(path).contigs
+    assert dict(zip(contigs["name"], contigs["length"], strict=True)) == LENGTHS
+    assert MetaCooler(path).sequences is None
+    assert "hold a byte that is no base" in caplog.text
+    assert "The sequences of the contigs are not stored in the map" in caplog.text
 
 
 def test_an_assembly_is_checked_against_the_md5s(

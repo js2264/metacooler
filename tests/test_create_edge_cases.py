@@ -196,6 +196,65 @@ class TestReadContigLengths:
         lengths = _read_contig_lengths(fasta=fa_path)
         assert lengths == {"contig_a": 1000, "contig_b": 500}
 
+    # The assembly is read as the map's sequences read it, not through pyfaidx:
+    # the same records, lengths and refusals as `sequences add`, whatever the
+    # file's name, and no index written beside it.
+
+    @pytest.mark.parametrize(
+        ("text", "lengths"),
+        [
+            (">a\nACGT \nAC  \n>b\nAC\tGT\n", {"a": 6, "b": 4}),
+            (">a\r\nACGT\r\nAC\r\n>b desc\r\nGG", {"a": 6, "b": 2}),
+            (">a\nACGTACGT\nAC\nACGTAC\n\n>b\n\nGG\n", {"a": 16, "b": 2}),
+            ("\n\n> a  first\nAC\n>b\n>c\nG\n", {"a": 2, "b": 0, "c": 1}),
+        ],
+        ids=["spaces", "crlf", "widths-and-blank-lines", "spaced-header-and-empty"],
+    )
+    def test_from_fasta_counts_the_bases(self, tmp_path, text, lengths):
+        """A contig's length is its number of bases, whitespace left out: a
+        trailing space is no base (pyfaidx counted it, so that the map's
+        length was not the number of bases its sequences hold)."""
+        fa_path = tmp_path / "assembly.fa"
+        fa_path.write_text(text)
+        assert _read_contig_lengths(fasta=fa_path) == lengths
+        assert list(_read_contig_lengths(fasta=fa_path)) == list(lengths)
+        assert sorted(p.name for p in tmp_path.iterdir()) == ["assembly.fa"]
+
+    @pytest.mark.parametrize(
+        ("name", "packed"),
+        [("assembly.fa", True), ("assembly.fa.gz", False)],
+        ids=["gzip-named-fa", "plain-named-gz"],
+    )
+    def test_from_fasta_whatever_its_name(self, tmp_path, name, packed):
+        text = b">contig_a\nACGT\n>contig_b\nGG\n"
+        fa_path = tmp_path / name
+        fa_path.write_bytes(gzip.compress(text) if packed else text)
+        assert _read_contig_lengths(fasta=fa_path) == {"contig_a": 4, "contig_b": 2}
+
+    @pytest.mark.parametrize(
+        ("data", "message"),
+        [
+            (b"ACGT\n>a\nAC\n", "is not a FASTA file"),
+            (b">a\nAC\n>b\nGG\n>a\nTT\n", "given to several records .*: a"),
+            (b">a\nAC\n>\nGG\n> \nTT\n", "2 record\\(s\\) .* have no name"),
+            (b">caf\xe9\nAC\n", "names a record with bytes that are not text"),
+        ],
+        ids=["not-fasta", "twice", "unnamed", "not-text"],
+    )
+    def test_from_fasta_refusals(self, tmp_path, data, message):
+        fa_path = tmp_path / "assembly.fa"
+        fa_path.write_bytes(data)
+        with pytest.raises(ValueError, match=message):
+            _read_contig_lengths(fasta=fa_path)
+
+    def test_a_long_contig_is_counted_a_slice_at_a_time(self, tmp_path, monkeypatch):
+        from metacooler.io import fasta as fasta_module
+
+        monkeypatch.setattr(fasta_module, "_COPY_BUFFER", 7)
+        fa_path = tmp_path / "assembly.fa"
+        fa_path.write_text(">a\n" + "ACGTACGTA\n" * 11 + ">b\nAC GT\n")
+        assert _read_contig_lengths(fasta=fa_path) == {"a": 99, "b": 4}
+
 
 class TestParsePairsHeader:
     def test_parse_chromsizes(self, tmp_path):

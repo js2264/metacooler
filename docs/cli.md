@@ -189,7 +189,7 @@ metacooler create pairs --pairs P [--pairs P2 ...] [--bins B] [--contigs C] -o O
 | `--genomes-format` | `genome_name` | Which column of `--genomes` holds the genome names: a 1-based position or a header name, plus `,noheader` when the table has no header line — e.g. `Name` for CheckM2's `quality_report.tsv`, `user_genome` for GTDB-Tk's summary. The default also reads a `genome` column, as `dump -t genomes -H` names it, in a table without `genome_name`; in a table `dump` wrote, the columns it computed (`length`, `n_contigs`, `n_bins`, the QC columns) are left out. |
 | `--metadata` | — | JSON or YAML file of free-form metadata to embed. May **not** contain a key metacooler writes itself: `commands` (the provenance record), `qc` (the contact-quality block), `reassign` or `annotate` (those commands' histories). |
 | `--contig-order` | `genome-then-length` | `genome-then-length`, `genome-then-alpha`, `fasta`, or `alpha`. See [Contig ordering](concepts.md#contig-ordering). |
-| `--fasta` | — | Assembly FASTA, plain or gzip-compressed: the contig lengths when `--bins` is an integer or left out, rather than the pairs headers' `#chromsize:` lines, and the sequences the map stores (`--sequences`). |
+| `--fasta` | — | Assembly FASTA, plain or gzip-compressed whatever its name, or a pipe (`<(zcat ...)`): the contig lengths when `--bins` is an integer or left out, rather than the pairs headers' `#chromsize:` lines, and the sequences the map stores (`--sequences`). A contig's length is its number of bases: a space or a blank line is none. Read once, and nothing is written beside it; a gzip-compressed or piped one is copied plain into the system's temporary directory (`TMPDIR`) to be read, a copy as large as the plain assembly: the map is not written if it has no room for it. |
 | `--sequences / --no-sequences` | on | Store the sequences of the contigs from `--fasta` in the map (`/sequences`, see [the format](format.md#sequences)), so that [`fasta`](#fasta), [`sequences export`](#sequences) and MetaTOR need no assembly but the map: a quarter of a byte per base. `--no-sequences` stores the md5 of each contig's bases alone, which names the assembly without holding it. Without `--fasta`, neither. An assembly that gives a contig another number of bases than its length in the map, or holds a byte that is no base, is not stored, with a warning: the map is written without it. |
 | `--assembly-name` | — | Name for this assembly / metagenome. Stored in the standard cooler `genome-assembly` attribute (reported as `assembly` by `info`). |
 | `--drop-unassigned` | off | Drop contigs absent from the contig table instead of collecting them under `__unbinned__`. |
@@ -2101,9 +2101,10 @@ ends without a line break gets one.
 **Names and lengths.** A record's name is its header up to the first
 whitespace, past any space after the `>` (`> c1 desc` is `c1`), as `create`
 and metaTOR read it. A contig is the map's when the map's length counts its
-sequence as the tool that made the map did: every byte but the line breaks (as
-`create --fasta` counts it, through pyfaidx: a trailing space is a base), or
-its bases alone. A stitched record holds the bases alone.
+sequence as the tool that made the map did: its bases alone (as `create
+--fasta` counts them), or every byte but the line breaks (as `create --fasta`
+counted it up to metacooler 0.6.0, through pyfaidx: a trailing space a base).
+A stitched record holds the bases alone.
 
 **What is checked, and when.** The map is read first, to select the genomes or
 clusters. Then the outputs are checked: names that cannot be file names (`..`,

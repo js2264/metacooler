@@ -26,8 +26,9 @@ genome, or in no cluster of the round, go to ``__unbinned__`` with
 A record is named, and measured, as the map's creator reads it: its name is
 the header up to the first whitespace, past any space after the ``>``
 (``> c1 desc`` is ``c1``, as for ``create`` and metaTOR), and a contig is the
-map's when the map's length counts either its sequence's bytes but line
-breaks (as pyfaidx does for ``create --fasta``) or its bases alone.
+map's when the map's length counts either its bases alone (as ``create
+--fasta`` counts them) or its sequence's bytes but line breaks (as it counted
+them through pyfaidx up to metacooler 0.6.0, a trailing space a base).
 
 The assembly is read once, to find its records, and each record is then copied
 from it: a plain file is mapped in memory; a gzip-compressed one (gzip or
@@ -49,7 +50,7 @@ import stat
 import tempfile
 import zlib
 from collections import Counter
-from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import chain
 from pathlib import Path
@@ -756,6 +757,133 @@ def _mapped(path: Path) -> Generator[bytes | mmap.mmap, None, None]:
             yield b""
 
 
+class _AssemblyOnce:
+    """An assembly that a writer reads once, when it first needs it: its bytes
+    (:func:`_assembly`) and the length of each of its records.
+
+    ``create pairs --fasta`` reads its assembly for the contigs' lengths, for
+    their order and for their sequences: all three from one read, as a pipe
+    can be read, and one decompression of a gzip-compressed one, kept until
+    :meth:`close` (it is a context manager).
+
+    Args:
+        path: The assembly: FASTA, plain or gzip-compressed, or a pipe.
+        temp_dir: Where a gzip-compressed or piped one is copied plain
+            (default: the system temporary directory).
+    """
+
+    def __init__(self, path: str | Path, temp_dir: str | Path | None = None) -> None:
+        self.path = Path(path)
+        self._temp_dir = None if temp_dir is None else Path(temp_dir)
+        self._stack = contextlib.ExitStack()
+        self._data: bytes | mmap.mmap | None = None
+        self._lengths: dict[str, int] | None = None
+
+    def __enter__(self) -> _AssemblyOnce:
+        return self
+
+    def __exit__(self, *exc_info: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Unmap the assembly, and remove its plain copy, if any."""
+        self._data = None
+        self._stack.close()
+
+    @property
+    def data(self) -> bytes | mmap.mmap:
+        """The assembly's bytes, read on first use."""
+        if self._data is None:
+            self._data = self._stack.enter_context(_assembly(self.path, self._temp_dir))
+        return self._data
+
+    def lengths(self) -> dict[str, int]:
+        """The name and number of bases of each record, in the assembly's
+        order (:func:`_record_lengths`)."""
+        if self._lengths is None:
+            self._lengths = _record_lengths(self.data, self.path)
+        return self._lengths
+
+
+def _headers(data: bytes | mmap.mmap, fasta: Path) -> Iterator[tuple[int, bytes, int]]:
+    """The header of each record of the assembly, in one pass: where the
+    record starts (its ``>``), its name, and where its name ends.
+
+    Raises:
+        ValueError: If *data* is not FASTA: its first text is not a record.
+    """
+    first = _FIRST_TEXT.search(data)
+    at = -1 if first is None else first.start()
+    if at < 0 or data[at : at + 1] != b">" or (at and data[at - 1 : at] != b"\n"):
+        raise ValueError(
+            f"{fasta} is not a FASTA file: it does not start with a record, a "
+            "line that starts with '>' (plain or gzip-compressed FASTA)."
+        )
+    head = _FIRST_HEADER.match(data, at)
+    assert head is not None  # data[at] is ">"
+    yield at, head.group(1), head.end()
+    for match in _HEADER.finditer(data, at):
+        yield match.start() + 1, match.group(1), match.end()
+
+
+def _record_lengths(data: bytes | mmap.mmap, fasta: Path) -> dict[str, int]:
+    """The name and number of bases of each record of the assembly, in its
+    order, as the map's sequences count them: a record named as
+    :func:`_find_records` names it, its bases its sequence but whitespace
+    (:func:`_bases`).
+
+    Raises:
+        ValueError: If *data* is not FASTA, or a record has no name, a name
+            that is not text (UTF-8), or the name of another record.
+    """
+    lengths: dict[str, int] = {}
+    twice: set[str] = set()
+    unnamed = 0
+    pending: tuple[str, int, int] | None = None
+    for start, raw, after in chain(_headers(data, fasta), [(len(data), b"", -1)]):
+        if pending is not None:
+            name, at, after_name = pending
+            record = _record(data, at, after_name, start)
+            if name in lengths:
+                twice.add(name)
+            else:
+                lengths[name] = _count_bases(data, record.sequence, record.end)
+            pending = None
+        if after < 0:  # past the last record
+            break
+        if not raw:
+            unnamed += 1
+            continue
+        try:
+            name = raw.decode()
+        except UnicodeDecodeError as exc:
+            raise ValueError(
+                f"{fasta} names a record with bytes that are not text: {raw!r}. "
+                "A contig's name is ASCII."
+            ) from exc
+        pending = (name, start, after)
+    if unnamed:
+        raise ValueError(
+            f"{unnamed} record(s) of {fasta} have no name: their line is a '>' "
+            "and no text."
+        )
+    if twice:
+        raise ValueError(
+            f"{len(twice)} contig name(s) are given to several records of "
+            f"{fasta}: {_shown(sorted(twice))}."
+        )
+    return lengths
+
+
+def _count_bases(data: bytes | mmap.mmap, start: int, end: int) -> int:
+    """How many bases lie from *start* to *end*: every byte but whitespace,
+    counted a slice at a time, so that no long contig is copied whole."""
+    return sum(
+        len(data[at : min(at + _COPY_BUFFER, end)].translate(None, _WHITESPACE))
+        for at in range(start, end, _COPY_BUFFER)
+    )
+
+
 def _find_records(
     data: bytes | mmap.mmap, wanted: set[str], fasta: Path, *, of: str = "to write"
 ) -> dict[str, _Record]:
@@ -772,21 +900,10 @@ def _find_records(
             names one by several records.
     """
     keys = {name.encode("ascii"): name for name in wanted}  # names are ASCII
-    first = _FIRST_TEXT.search(data)
-    at = -1 if first is None else first.start()
-    if at < 0 or data[at : at + 1] != b">" or (at and data[at - 1 : at] != b"\n"):
-        raise ValueError(
-            f"{fasta} is not a FASTA file: it does not start with a record, a "
-            "line that starts with '>' (plain or gzip-compressed FASTA)."
-        )
     records: dict[str, _Record] = {}
     twice: set[str] = set()
     pending: tuple[str, int, int] | None = None
-    head = _FIRST_HEADER.match(data, at)
-    assert head is not None  # data[at] is ">"
-    headers = [(at, head.group(1), head.end())]
-    others = ((m.start() + 1, m.group(1), m.end()) for m in _HEADER.finditer(data, at))
-    for start, raw, after in chain(headers, others):
+    for start, raw, after in _headers(data, fasta):
         if pending is not None:
             records[pending[0]] = _record(data, *pending[1:], start)
             pending = None
@@ -834,9 +951,10 @@ def _check_lengths(
     """Refuse an assembly that gives a contig another length than the map.
 
     A map's length counts a contig's sequence as the tool that made it read
-    the assembly: every byte but line breaks (pyfaidx, which ``create
-    --fasta`` reads it with, counts a trailing space as a base), or its bases
-    alone. Either is the map's contig.
+    the assembly: its bases alone (``create --fasta``), or every byte but
+    line breaks (pyfaidx, which ``create --fasta`` read it with up to
+    metacooler 0.6.0, counts a trailing space as a base). Either is the map's
+    contig.
     """
     wrong = []
     for name, length in zip(names.tolist(), lengths.tolist(), strict=True):

@@ -627,6 +627,7 @@ def store_sequences(
     *,
     bases: bool = True,
     temp_dir: str | Path | None = None,
+    data: bytes | mmap.mmap | None = None,
 ) -> None:
     """Write the ``/sequences`` of a map open for writing from the assembly
     it was made from: for a writer of a new map (``create``), whose contigs
@@ -639,6 +640,8 @@ def store_sequences(
             length; it may hold others.
         bases: Store the bases; ``False`` for the md5 of each contig alone.
         temp_dir: Where to copy a gzip-compressed or piped assembly, plain.
+        data: The assembly's bytes, read already (``create`` reads its
+            assembly once, for its contigs too): *fasta* then only names it.
 
     Raises:
         ValueError: If the assembly is not FASTA, lacks a contig of the map,
@@ -650,9 +653,14 @@ def store_sequences(
     names = link_end_names(grp, LINK_END_CONTIGS).astype(object)
     lengths = np.asarray(grp["contigs"]["length"][()], dtype=np.int64)
     fasta = Path(fasta)
+    read: contextlib.AbstractContextManager[bytes | mmap.mmap] = (
+        _assembly(fasta, None if temp_dir is None else Path(temp_dir))
+        if data is None
+        else contextlib.nullcontext(data)
+    )
     node = grp.create_group(_SCRATCH, track_order=True)
     try:
-        with _assembly(fasta, None if temp_dir is None else Path(temp_dir)) as data:
+        with read as data:
             records = _find_records(data, set(names.tolist()), fasta, of="of the map")
             # Before a byte is stored: a map written anew (create) keeps no
             # dead space of a failure.

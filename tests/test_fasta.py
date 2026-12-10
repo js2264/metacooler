@@ -697,8 +697,9 @@ def test_a_space_after_the_header_mark(mapped, tmp_path):
 
 @pytest.mark.parametrize("counted", ["with", "without"])
 def test_trailing_spaces_count_as_create_counted_them(tmp_path, counted):
-    """pyfaidx (create --fasta) counts a trailing space as a base: a map made
-    so holds the longer length; one made from the bases alone, the shorter.
+    """pyfaidx, which create --fasta read the assembly with up to metacooler
+    0.6.0, counts a trailing space as a base: a map made so holds the longer
+    length; one made from the bases alone (create --fasta now), the shorter.
     Either is the map's contig; stitched, the bases alone."""
     bases = "ACGT" * 25  # 100 bp, in 4 lines of 25 and a space each
     text = ">s1\n" + "".join(bases[i : i + 25] + " \n" for i in range(0, 100, 25))

@@ -333,6 +333,18 @@ may break the interface, a patch release never does.
   `depends_on`, `normcc`'s `covariates` and `coefficients`, and the weights'
   boolean flags were unreadable, and no YAML reader but PyYAML's unsafe one
   could load them. ([#47](https://github.com/js2264/metacooler/pull/47))
+- **`create pairs --fasta` reads the contigs' lengths as the map stores their
+  sequences, not through pyfaidx.** A contig's length is its number of bases:
+  a space at the end of a line counted as one, so the map's contigs were
+  longer than their sequences. An assembly with blank lines or lines of
+  several widths, a gzip-compressed one whatever its name, a plain one named
+  `.gz`, and a pipe are read, where they failed the command; a byte of a
+  sequence that is not text gives a map without its sequences and a warning,
+  as any byte that is no base does, where it failed the command; a name given
+  to two records is refused by name. The assembly is read once, for the
+  contigs' lengths, their order and their sequences, and no index (`.fai`) is
+  written beside it any more.
+  ([#51](https://github.com/js2264/metacooler/pull/51))
 
 ## [0.6.0] - 2026-12-06
 
