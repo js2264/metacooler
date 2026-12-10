@@ -16,6 +16,7 @@ import gzip
 import io
 import json
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -1706,7 +1707,8 @@ def test_the_export_command(scaffolded: Path, tmp_path: Path):
         cli, ["scaffolds", "export", str(scaffolded), "--agp", str(agp)]
     )
     assert result.exit_code == 2
-    assert "No such option '--agp'" in flat(result.output)
+    # click words it "No such option: --agp" or "No such option '--agp'".
+    assert re.search(r"No such option:? '?--agp", flat(result.output))
     # Their sequences are written by sequences export.
     assembly = tmp_path / "assembly.fa"
     sequences = _assembly(assembly)
