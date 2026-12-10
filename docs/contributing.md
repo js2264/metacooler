@@ -367,6 +367,23 @@ too: it attaches the benchmarks to the release and publishes their page.
 `docs.yml` redeploys the site from `devel`'s push of the release commit, not
 from the tag, which the `github-pages` environment refuses.
 
+A release can have candidates first, to try what it changes from PyPI
+before everyone gets it:
+
+```bash
+uv run bump-my-version bump --new-version X.Y.Zrc1   # the first candidate for X.Y.Z
+git push --follow-tags
+```
+
+`uv run bump-my-version bump pre_n` makes the next candidate (X.Y.Zrc2), and
+`uv run bump-my-version bump pre_l` the release (X.Y.Z), each pushed the same
+way. A candidate sets the version everywhere a release does, but leaves
+`## Unreleased` to the release, which is the section `release.yml` checks for
+it. PyPI has it, and pip and uv install it only when asked
+(`pip install --pre metacooler`, or `metacooler==X.Y.Zrc1`). It makes no
+GitHub release: Zenodo archives every published one, pre-releases too, for
+good.
+
 metacooler is not on bioconda yet. Once its recipe is in bioconda-recipes,
 bioconda's bot picks up each release from PyPI; when the runtime dependencies
 change, the recipe's are updated there the same day.
