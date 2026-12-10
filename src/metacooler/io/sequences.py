@@ -1068,7 +1068,7 @@ def export_sequences(
     force: bool = False,
 ) -> int:
     """Write the sequences a map holds to a FASTA or ``.2bit`` file: every
-    contig, in map order, or those named, in the order given.
+    contig, in map order, or those named, each once, in the order first given.
 
     A FASTA record is ``>name``, then its bases, 80 to a line. A ``.2bit``
     file is UCSC's (version 0): it has the bases, N and the lower case, but
@@ -1077,7 +1077,9 @@ def export_sequences(
     Args:
         uri: A ``.metacool`` path, or an ``.mmetacool`` entry URI.
         out: The file to write, written beside it first, then renamed.
-        contigs: The contigs to write, by name. Default: every one.
+        contigs: The contigs to write, by name: one named twice is written
+            once, as a FASTA or ``.2bit`` file names each record once.
+            Default: every one.
         format: ``fasta`` or ``2bit``; by default, ``2bit`` for a ``.2bit``
             file, ``fasta`` for any other.
         force: Replace *out* if it exists.
@@ -1114,7 +1116,7 @@ def export_sequences(
     if contigs is None:
         rows = np.arange(len(names), dtype=np.int64)
     else:
-        asked = [str(contig) for contig in contigs]
+        asked = list(dict.fromkeys(str(contig) for contig in contigs))
         rows = pd.Index(names).get_indexer(asked).astype(np.int64)
         if np.any(rows < 0):
             missing = [name for name, row in zip(asked, rows, strict=True) if row < 0]

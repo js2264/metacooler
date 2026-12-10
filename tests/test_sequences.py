@@ -24,6 +24,7 @@ from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
 from pathlib import Path
 
+import click
 import h5py
 import numpy as np
 import pytest
@@ -32,6 +33,7 @@ from click.testing import CliRunner
 
 import metacooler
 from metacooler.api import MetaCooler
+from metacooler.cli._options import parse_comma_list
 from metacooler.cli.main import cli
 from metacooler.io import fasta as fasta_module
 from metacooler.io.create import from_cool, from_pairs
@@ -884,6 +886,26 @@ def test_export_as_fasta_and_2bit(stored: Path, tmp_path: Path):
         export_sequences(stored, tmp_path / "x.fa", format="bam")
 
 
+@pytest.mark.parametrize("suffix", [".fa", ".2bit"])
+def test_export_writes_a_contig_named_twice_once(
+    stored: Path, tmp_path: Path, suffix: str
+):
+    """A FASTA or .2bit file names each record once: the contigs named are
+    written each once, in the order first named."""
+    out = tmp_path / f"some{suffix}"
+    assert export_sequences(stored, out, contigs=["u1", "a1", "u1", "a1"]) == 2
+    if suffix == ".fa":
+        text = out.read_text()
+        assert [line for line in text.splitlines() if line.startswith(">")] == [
+            ">u1",
+            ">a1",
+        ]
+        assert _fasta_bases(out) == {"u1": BASES["u1"], "a1": BASES["a1"]}
+    else:
+        assert struct.unpack_from("<I", out.read_bytes(), 8)[0] == 2  # seqCount
+        assert list(_read_twobit(out)) == ["u1", "a1"]
+
+
 def test_fasta_files_from_the_map(stored: Path, tmp_path: Path, assembly: Path):
     write_fasta(stored, None, tmp_path / "stored", unbinned=True)
     write_fasta(stored, assembly, tmp_path / "assembly", unbinned=True)
@@ -961,6 +983,60 @@ def test_cli_add_check_export_and_drop(tmp_path: Path, assembly: Path):
     assert MetaCooler(path).sequences is None
     result = runner.invoke(cli, ["sequences", "drop", str(path)])
     assert result.exit_code == 0 and "nothing to drop" in flat(result.output)
+
+
+@pytest.mark.parametrize(
+    ("given", "parsed"),
+    [
+        (("a,b",), ["a", "b"]),
+        (("a\\,b",), ["a,b"]),
+        (("a\\,b,c", "d"), ["a,b", "c", "d"]),
+        ((" a\\, b , c,",), ["a, b", "c"]),
+        (("a\\b,c",), ["a\\b", "c"]),
+    ],
+    ids=["split", "escaped", "escaped-then-split", "stripped", "other-backslash"],
+)
+def test_a_comma_after_a_backslash_is_part_of_a_name(given, parsed):
+    option = click.Option(["--contigs"], multiple=True)
+    assert parse_comma_list(None, option, given) == parsed
+
+
+def test_cli_export_a_contig_whose_name_has_a_comma(tmp_path: Path):
+    """A contig named ``a,b``, legal in FASTA, is named ``a\\,b``."""
+    bases = {"a,b": "ACGT" * 10, "c": "GGCC" * 10, "d": "ATAT" * 5}
+    fasta = tmp_path / "comma.fa"
+    fasta.write_text("".join(f">{n} desc\n{b}\n" for n, b in bases.items()))
+    pairs = tmp_path / "comma.pairs"
+    pairs.write_text(
+        "## pairs format v1.0\n"
+        + "".join(f"#chromsize: {n} {len(b)}\n" for n, b in bases.items())
+        + "#columns: readID chrom1 pos1 chrom2 pos2\nr0\ta,b\t1\tc\t5\n"
+    )
+    path = tmp_path / "comma.metacool"
+    from_pairs(
+        path,
+        pairs=pairs,
+        contig_genome_map=dict.fromkeys(bases, "G"),
+        fasta=fasta,
+        ps=False,
+    )
+    out = tmp_path / "out.fa"
+    result = CliRunner().invoke(
+        cli,
+        [
+            "sequences",
+            "export",
+            str(path),
+            "-o",
+            str(out),
+            "--contigs",
+            "a\\,b,d",
+            "--contigs",
+            "a\\,b",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert out.read_text() == f">a,b\n{bases['a,b']}\n>d\n{bases['d']}\n"
 
 
 def test_cli_check_names_bases_that_changed(stored: Path):

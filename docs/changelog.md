@@ -318,6 +318,11 @@ may break the interface, a patch release never does.
   table or a clustering round; the contacts are kept as they are." It read
   "without re-binning contacts", where binning meant making MAGs.
   ([#46](https://github.com/js2264/metacooler/pull/46))
+- **A comma after a backslash is part of a name**, not a separator, in
+  `--genomes`, `--contigs` and the other options that take a list of names,
+  `stack --names` excepted: a contig named `a,b`, legal in FASTA, is
+  `--contigs 'a\,b'`, where no option could name it.
+  ([#51](https://github.com/js2264/metacooler/pull/51))
 
 ### Fixed
 

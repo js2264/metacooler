@@ -20,7 +20,7 @@ A few conventions hold across the whole CLI:
 | `-f, --force` | Overwrite the output if it already exists. Available on **every** command that writes a file, including `dump`, `network`, and `show`. An output that is one of the command's own inputs is refused even with `-f`, and `create`, `reassign` and `annotate` keep the previous file until the new one has been written and validated. |
 | `-v, --verbose` | Enable debug logging. Available on every command. Logging goes to stderr: metacooler writes no log file. |
 | `-q, --quiet` | Suppress informational logging; warnings and errors are still printed. Available on every command. With both, `-q` wins. |
-| `--genomes`, `--contigs` | Multi-value filters: repeat the flag or pass a comma-separated list (`--genomes MAG_01,MAG_02`). An explicitly empty value (`--genomes ''`) is **rejected** — it used to silently disable the filter, which turned an unset shell variable into a full dump. |
+| `--genomes`, `--contigs` | Multi-value filters: repeat the flag or pass a comma-separated list (`--genomes MAG_01,MAG_02`). A comma after a backslash is part of a name, not a separator: a contig named `a,b` is `--contigs 'a\,b'` (in single quotes, so that the shell keeps the backslash). An explicitly empty value (`--genomes ''`) is **rejected** — it used to silently disable the filter, which turned an unset shell variable into a full dump. |
 | `--filter` | Select by *property* rather than by name — see [Filtering with `--filter`](#filter) below. Available on `create pairs`, `create cool`, `collect`, `extract`, `fasta`, `dump`, `network`, `aggregate`, `ps`, `show`, and `dendrogram`. |
 
 !!! warning "A bare `.mmetacool` path is rejected"
@@ -1774,7 +1774,7 @@ metacooler sequences drop gut_T0.metacool
 | `--temp-dir DIR` | `add`, `check` | Where a gzip-compressed or piped assembly is copied, plain, before it is read (default: the system temporary directory); created if missing. |
 | `-o, --output FILE` | `export` | The file to write; *required*. |
 | `--format` | `export` | `fasta` or `2bit`. Default: `2bit` for a `.2bit` output, `fasta` otherwise. |
-| `--contigs` | `export` | Contig name(s) to write, comma-separated or repeated, in the order given. Default: every contig, in map order. |
+| `--contigs` | `export` | Contig name(s) to write, comma-separated or repeated, in the order given, each once (a comma in a name: `'a\,b'`). Default: every contig, in map order. |
 | `-f, --force` | `export` | Overwrite the output if it exists. |
 | `-v, --verbose` / `-q, --quiet` | all | Debug logging / warnings and errors only. |
 
