@@ -10,6 +10,8 @@ import rich_click as click
 
 from metacooler.cli._options import (
     check_output,
+    filter_option,
+    option_given,
     parse_comma_list,
     quiet_option,
     verbose_option,
@@ -176,15 +178,124 @@ def sequences_check(
 
 
 @sequences.command(
-    name="export", help="Write the sequences a map stores as FASTA or 2bit."
+    name="export",
+    help="Write contigs, ranges, loci, scaffolds or genomes as FASTA or 2bit.",
 )
 @click.argument("metacool_path", type=_ENTRY_URI)
 @click.option(
     "-o",
     "--output",
-    type=click.Path(dir_okay=False, path_type=Path),
-    required=True,
-    help="The file to write.",
+    type=click.Path(path_type=Path),
+    default=None,
+    help=(
+        "The file to write (default: the standard output, as FASTA); with "
+        "[cyan]--split[/cyan], the directory to write one "
+        "[cyan]<name>.fa[/cyan] per genome or cluster into, created if missing."
+    ),
+)
+@click.option(
+    "--contigs",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help=(
+        "Contigs to write, or ranges of contigs, [cyan]name:start-end[/cyan] "
+        "(from 0, the end excluded, as BED), in the order given "
+        "(comma-separated or repeated). Default: every contig."
+    ),
+)
+@click.option(
+    "--scaffolds",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help=(
+        "Scaffolds to write, or ranges of scaffolds, "
+        "[cyan]name:start-end[/cyan] (comma-separated or repeated)."
+    ),
+)
+@click.option(
+    "--regions",
+    type=_ASSEMBLY,
+    default=None,
+    help=(
+        "A BED file of the regions of contigs or scaffolds to write, "
+        "reverse-complemented on the - strand: each a record "
+        "[cyan]name:start-end[/cyan]."
+    ),
+)
+@click.option(
+    "--genomes",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help=(
+        "Genomes whose contigs to write (comma-separated or repeated); with "
+        "[cyan]--layout[/cyan], [cyan]--split[/cyan] or [cyan]--unbinned[/cyan], "
+        "the genomes to write (default: every genome but __unbinned__)."
+    ),
+)
+@filter_option(tables=("genomes", "contigs", "clusters"))
+@click.option(
+    "--round",
+    "round_name",
+    type=str,
+    default=None,
+    metavar="NAME",
+    help=(
+        "Write the clusters of this clustering round of the map "
+        "([cyan]dump -t clusters[/cyan] lists them) instead of its genomes."
+    ),
+)
+@click.option(
+    "--clusters",
+    type=str,
+    multiple=True,
+    callback=parse_comma_list,
+    help=(
+        "The clusters of [cyan]--round[/cyan] to write (comma-separated or "
+        "repeated). Default: every one."
+    ),
+)
+@click.option(
+    "--unbinned",
+    is_flag=True,
+    help=(
+        "Also write the contigs in no genome (in no cluster of "
+        "[cyan]--round[/cyan]) as [cyan]__unbinned__[/cyan], as they are."
+    ),
+)
+@click.option(
+    "--layout",
+    type=click.Choice(["contigs", "stitched", "scaffolds"]),
+    default="contigs",
+    show_default=True,
+    help=(
+        "How to write each genome or cluster: its contigs; one record of them, "
+        "longest first, joined by [cyan]--spacer[/cyan] N "
+        "([cyan]stitched[/cyan]); or its scaffolds, then what no scaffold "
+        "holds of its contigs ([cyan]scaffolds[/cyan])."
+    ),
+)
+@click.option(
+    "--spacer",
+    type=click.IntRange(min=0),
+    default=100,
+    show_default=True,
+    help="Number of N between two contigs of a stitched record.",
+)
+@click.option(
+    "--split",
+    is_flag=True,
+    help="Write each genome or cluster to its own file, in the directory -o.",
+)
+@click.option(
+    "--prefix",
+    is_flag=True,
+    help=(
+        "Name each record after its genome or cluster too: "
+        "[cyan]<genome>|<name>[/cyan]."
+    ),
 )
 @click.option(
     "--format",
@@ -196,42 +307,90 @@ def sequences_check(
     ),
 )
 @click.option(
-    "--contigs",
-    type=str,
-    multiple=True,
-    callback=parse_comma_list,
+    "--fasta",
+    "assembly",
+    type=_ASSEMBLY,
+    default=None,
     help=(
-        "Contig name(s) to write (comma-separated or repeated). Default: every contig."
+        "The assembly the map was made from, to read the bases from (FASTA, "
+        "plain or gzip-compressed, or a pipe). Default: the sequences the map "
+        "stores."
     ),
 )
+@_TEMP_DIR
 @click.option(
     "-f",
     "--force",
     is_flag=True,
-    help="Overwrite the output file if it already exists.",
+    help="Overwrite the output file(s) if they already exist.",
 )
 @verbose_option
 @quiet_option
 def sequences_export(
     metacool_path: str,
-    output: Path,
-    format_: str | None,
+    output: Path | None,
     contigs: list[str],
+    scaffolds: list[str],
+    regions: Path | None,
+    genomes: list[str],
+    filters: list[str],
+    round_name: str | None,
+    clusters: list[str],
+    unbinned: bool,
+    layout: str,
+    spacer: int,
+    split: bool,
+    prefix: bool,
+    format_: str | None,
+    assembly: Path | None,
+    temp_dir: Path | None,
     force: bool,
     verbose: bool,
     quiet: bool,
 ) -> None:
-    """Write the sequences the map stores, of every contig or of those named,
-    as one FASTA or 2bit file."""
+    """Write sequences of the map, from the sequences it stores or the
+    assembly it was made from: by default every contig, in map order.
+
+    \b
+    Name the records with --contigs, --scaffolds or --regions (a contig or a
+    scaffold, or a range of one), or select contigs with --genomes and
+    --filter. Write genomes, or the clusters of a --round, with --layout,
+    --split or --unbinned: each as its contigs, stitched into one record, or
+    as its scaffolds.
+    """
     from metacooler.cli.logging_utils import setup_logging
-    from metacooler.io.sequences import export_sequences
+    from metacooler.io.export import export_sequences
 
     setup_logging(verbose, command_name="metacooler sequences export", quiet=quiet)
-    check_output(output, force, inputs=[metacool_path], defer_removal=True)
+    if option_given("spacer") and layout != "stitched":
+        raise click.UsageError(
+            "--spacer separates stitched contigs: add --layout stitched."
+        )
+    if split and output is None:
+        raise click.UsageError(
+            "--split writes a file per genome or cluster into a directory: give "
+            "it with -o."
+        )
+    if output is not None and not split:
+        inputs = [p for p in (metacool_path, assembly, regions) if p is not None]
+        check_output(output, force, inputs=inputs, defer_removal=True)
     export_sequences(
         metacool_path,
         output,
         contigs=contigs or None,
+        regions=regions,
+        scaffolds=scaffolds or None,
+        genomes=genomes or None,
+        filters=filters or None,
+        round=round_name,
+        clusters=clusters or None,
+        unbinned=unbinned,
+        layout=layout,
+        spacer=spacer if layout == "stitched" else None,
+        split=split,
+        prefix=prefix,
         format=format_,
+        fasta=assembly,
+        temp_dir=temp_dir,
         force=force,
     )

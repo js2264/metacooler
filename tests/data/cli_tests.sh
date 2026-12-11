@@ -423,21 +423,25 @@ metacooler extract --force --output contigs.cool --split --contigs contig_1_000,
 metacooler attrs assembly_1_DpnII.mmetacool
 
 # ================================================================================
-## fasta
+## sequences export
 # ================================================================================
 
 ## One FASTA file per MAG, each contig's record as it is in the assembly.
-metacooler fasta --force --fasta ../assembly_1.fa -o MAGs_fasta assembly_1_rep1_1kb.metacool
+metacooler sequences export --force --fasta ../assembly_1.fa --split -o MAGs_fasta assembly_1_rep1_1kb.metacool
 ## One file, one stitched record per MAG, then the unbinned contigs as they are.
-metacooler fasta --force --fasta ../assembly_1.fa -o MAGs_stitched.fa --single-file --stitch --unbinned assembly_1_rep1_1kb.metacool
+metacooler sequences export --force --fasta ../assembly_1.fa -o MAGs_stitched.fa --layout stitched --unbinned assembly_1_rep1_1kb.metacool
 ## The same from the compressed assembly (copied, plain, into a temporary directory).
 gzip -c ../assembly_1.fa > assembly_1.fa.gz
-metacooler fasta --force --fasta assembly_1.fa.gz -o MAGs_fasta_gz assembly_1_rep1_1kb.metacool
+metacooler sequences export --force --fasta assembly_1.fa.gz --split -o MAGs_fasta_gz assembly_1_rep1_1kb.metacool
 cat MAGs_fasta/*.fa > fasta_plain.fa
 cat MAGs_fasta_gz/*.fa > fasta_gz.fa
-assert_identical "fasta from a plain or a gzip assembly" fasta_plain.fa fasta_gz.fa
+assert_identical "export from a plain or a gzip assembly" fasta_plain.fa fasta_gz.fa
+## Ranges of contigs, from 0 and the end excluded, to the standard output.
+metacooler sequences export --fasta ../assembly_1.fa --contigs contig_1_000:0-100,contig_1_001:50-120 assembly_1_rep1_1kb.metacool
+## Every contig, as a .2bit file.
+metacooler sequences export --force --fasta ../assembly_1.fa -o assembly_1.2bit assembly_1_rep1_1kb.metacool
 ## --spacer separates stitched contigs only (expected error).
-metacooler fasta --force --fasta ../assembly_1.fa -o MAGs_fasta --spacer 10 assembly_1_rep1_1kb.metacool || echo "  (expected: --spacer needs --stitch)"
+metacooler sequences export --force --fasta ../assembly_1.fa --split -o MAGs_fasta --spacer 10 assembly_1_rep1_1kb.metacool || echo "  (expected: --spacer needs --layout stitched)"
 
 # ================================================================================
 ## network

@@ -23,6 +23,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from dataclasses import replace as with_fields
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import h5py
 import numpy as np
@@ -51,6 +52,9 @@ from metacooler.schema import (
     validate,
 )
 from metacooler.uri import parse_uri
+
+if TYPE_CHECKING:
+    from metacooler.api import MetaCooler
 
 logger = logging.getLogger("metacooler")
 
@@ -690,6 +694,66 @@ def genome_round(grp: h5py.Group) -> str | None:
         ):
             return str(rounds[index]["name"])
     return None
+
+
+def describe_rounds(source: MetaCooler | str | Path) -> list[dict[str, object]]:
+    """Describe the clustering rounds of a map: what each stores, and what
+    its clusters hold. ``metacooler clusters list`` prints them.
+
+    One read of the memberships, whatever the number of rounds.
+
+    Args:
+        source: ``file.metacool``, ``file.mmetacool::entries/<name>``, or an
+            open ``MetaCooler``.
+
+    Returns:
+        One dict per round, in the order they were made: ``name``; ``tool``,
+        ``version`` and ``date``, as stored (``None`` for none); ``curation``,
+        whether it is a curation round; ``genomes``, whether its clusters are
+        the map's genomes (``MetaCooler.genome_round``); ``n_clusters``;
+        ``n_contigs``, the contigs in one of its clusters at least, and
+        ``length``, their total length in bp; and ``stored``, the round as
+        ``@rounds`` holds it, ``parameters`` included. Empty when the map has
+        no ``/clusters``.
+    """
+    from metacooler.api import MetaCooler
+
+    mc = source if isinstance(source, MetaCooler) else MetaCooler(source)
+    rounds = mc.cluster_rounds
+    if not rounds:
+        return []
+    with mc.open() as grp:
+        node = grp[CLUSTERS_GROUP]
+        round_of = np.asarray(node["table"]["round"][()]).astype(np.int64)
+        offsets = np.asarray(node["indexes"]["cluster_offset"][()]).astype(np.int64)
+        contig_ids = np.asarray(node["members"]["contig_id"][()]).astype(np.int64)
+        lengths = np.asarray(grp["contigs"]["length"][()]).astype(np.int64)
+    n_rounds, n_contigs = len(rounds), len(lengths)
+    n_clusters = np.bincount(round_of, minlength=n_rounds)
+    # Each (round, contig) once: a contig in two clusters of a round is one
+    # of its contigs.
+    pairs = np.unique(np.repeat(round_of, np.diff(offsets)) * n_contigs + contig_ids)
+    held_round, held_contig = np.divmod(pairs, n_contigs)
+    held = np.bincount(held_round, minlength=n_rounds)
+    length = np.bincount(
+        held_round, weights=lengths[held_contig], minlength=n_rounds
+    ).astype(np.int64)
+    genomes = mc.genome_round
+    return [
+        {
+            "name": str(entry["name"]),
+            "tool": entry.get("tool"),
+            "version": entry.get("version"),
+            "date": entry.get("date"),
+            "curation": is_curation(entry),
+            "genomes": entry["name"] == genomes,
+            "n_clusters": int(n_clusters[index]),
+            "n_contigs": int(held[index]),
+            "length": int(length[index]),
+            "stored": dict(entry),
+        }
+        for index, entry in enumerate(rounds)
+    ]
 
 
 #: How ``reassign`` names the curation rounds it records: ``curation_<k>``.

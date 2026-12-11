@@ -13,6 +13,82 @@ may break the interface, a patch release never does.
   (`bump-my-version bump --new-version X.Y.Zrc1`), on PyPI, where pip and uv
   install it only when asked (`pip install --pre metacooler`).
   ([#52](https://github.com/js2264/metacooler/pull/52))
+- **One command writes every sequence of a map: `metacooler sequences
+  export`.** From the sequences the map stores, or from the assembly it was
+  made from (`--fasta`), it writes as FASTA or `.2bit`: every contig, or those
+  of `--contigs`; a range of a contig, `name:start-end` (from 0, the end
+  excluded, as BED, cooler and `dump --range` count them); the loci of a BED
+  file (`--regions`), reverse-complemented on the `-` strand; scaffolds, or
+  ranges of them (`--scaffolds`); the contigs of genomes (`--genomes`,
+  `--filter`); and genomes, or the clusters of a clustering round (`--round`,
+  `--clusters`, new), each as its contigs, as one stitched record
+  (`--layout stitched`, `--spacer`) or as its scaffolds then what no scaffold
+  holds of its contigs (`--layout scaffolds`), with the contigs in none
+  (`--unbinned`). It writes to `-o`, to the standard output when `-o` is left
+  out, or one `<name>.fa` per genome or cluster (`--split`); `--prefix` names
+  each record `<genome>|<name>`, which lets one file hold clusters that share
+  contigs. `metacooler.export_sequences` takes the same, and `groups=` for
+  groups of contigs the map does not hold yet; it returns the number of
+  records written. `MetaCooler.sequences.fetch` reads ranges too. See
+  [`sequences export`](cli.md#sequences-export).
+  ([#53](https://github.com/js2264/metacooler/pull/53))
+- **`clusters list`, `links list`, `markers list` and `taxonomy list`**, as
+  `normalize list` lists the weights: a row per clustering round (the tool
+  that made it, its clusters, the contigs they hold and their length, whether
+  it is a curation round, whether its clusters are the map's genomes), per
+  link set (its ends, its links and columns, its tool, what it was found
+  from, the units it left unresolved), per marker set (its markers, the
+  contigs they were found on, the genomes whose quality it gives) and per
+  tool that found the lineages (its version and database, the genomes it
+  classified). `--json` prints them for a script, with what each stores.
+  `metacooler.io.clusters.describe_rounds`,
+  `metacooler.io.markers.describe_marker_sets` and
+  `metacooler.io.taxonomy.describe_sources` return the same, and
+  `MetaCooler.link_sets` the link sets. Their titles, and `normalize list`'s,
+  name a map by its file, and its entry in a collection.
+  ([#53](https://github.com/js2264/metacooler/pull/53))
+
+### Changed
+
+- **`metacooler --help` answers in a fifth of the time** (0.2 s rather than
+  0.9 s), each command's help too: no help page imports numpy, pandas, h5py
+  or cooler any more, which the defaults of a few commands' options had
+  loaded. ([#53](https://github.com/js2264/metacooler/pull/53))
+- **`binnify --level genome` stores the sequences of its contigs, the
+  genomes:** each genome's contigs joined end to end, longest first, as
+  `sequences export --layout stitched --spacer 0` writes them, with their
+  md5. It dropped them, with a warning; it still does for a map that stores
+  the md5s of its contigs alone, from which those of the joined contigs
+  cannot be computed. ([#53](https://github.com/js2264/metacooler/pull/53))
+- **`scaffolds export` writes AGP alone, to `-o` or the standard output:**
+  the sequences of the scaffolds are written by `sequences export
+  --scaffolds` (named scaffolds, or ranges of them) or `--layout scaffolds`
+  (the scaffolds of genomes, then the rest of their contigs). Its `--agp`,
+  `--fasta` and `--temp-dir` options are gone, `-o` naming the AGP file as it
+  does for every command; `metacooler.export_scaffolds(MAP, out)` writes to a
+  file, a stream, or the standard output (`out=None`), and returns the number
+  of scaffolds written. ([#53](https://github.com/js2264/metacooler/pull/53))
+- **A whole contig is checked as its map counts it, a range as bases:**
+  reading an assembly, `sequences export` takes a contig written whole, as it
+  is or stitched, as the map's when either its bases or every byte but its
+  line breaks (as `create --fasta` counted it up to 0.6.0) make its length;
+  a range, a locus or a piece of a scaffold must hold the map's number of
+  bases, since its coordinates count bases.
+  ([#53](https://github.com/js2264/metacooler/pull/53))
+
+### Removed
+
+- **`metacooler fasta` and `metacooler.write_fasta`**, which `sequences
+  export` and `metacooler.export_sequences` replace: `--stitch` is `--layout
+  stitched`, `--single-file` is one file (`-o`), with `--prefix` to name each
+  record after its genome, and a directory of one file per genome is
+  `--split -o DIR`. `metacooler.write_fasta(MAP, FASTA, OUT, ...)` is
+  `metacooler.export_sequences(MAP, OUT, split=True, fasta=FASTA, ...)`,
+  which returns the number of records written rather than the file of each
+  genome; the staged files are named `.sequences-*.tmp`. The module
+  `metacooler.io.fasta` is gone, and `export_sequences` is defined in
+  `metacooler.io.export` (`metacooler.export_sequences` is unchanged).
+  ([#53](https://github.com/js2264/metacooler/pull/53))
 
 ## [0.7.0] - 2026-12-10
 

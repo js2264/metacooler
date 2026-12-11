@@ -92,7 +92,6 @@ class TestInit:
             "check_assembly",
             "Sequences",
             "extract",
-            "write_fasta",
             "flatten",
             "merge",
             "binnify",

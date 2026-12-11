@@ -7,6 +7,7 @@ from typing import Literal, cast
 
 import rich_click as click
 
+from metacooler._defaults import DEFAULT_CHUNKSIZE
 from metacooler.cli._options import (
     check_output,
     filter_option,
@@ -16,7 +17,6 @@ from metacooler.cli._options import (
     verbose_option,
 )
 from metacooler.cli.main import MetaCoolURI, cli
-from metacooler.schema import DEFAULT_CHUNKSIZE
 
 
 @cli.command(name="network", help="Export a network edge list from a metacool file.")

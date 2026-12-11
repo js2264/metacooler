@@ -51,13 +51,11 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-logger = logging.getLogger("metacooler")
+# Distance bins per decade when the caller does not say: defined where the
+# command line reads it without this module's imports; its home is here.
+from metacooler._defaults import DEFAULT_BINS_PER_DECADE as DEFAULT_BINS_PER_DECADE
 
-# Distance bins per decade when the caller does not say.  Ten is the usual
-# resolution for a log-log P(s): fine enough to see the shoulder where
-# short-range polymer contacts give way to genuine 3D signal, coarse enough
-# that a shallow library still has counts in every bin.
-DEFAULT_BINS_PER_DECADE = 10
+logger = logging.getLogger("metacooler")
 
 # Column layout of the P(s) table, in order.  ``genome`` holds ``"all"`` when
 # the curves were pooled rather than split per MAG.

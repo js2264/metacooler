@@ -30,8 +30,8 @@ Missing values never match.  A row whose value is NA fails every
 comparison, including ``!=`` and ``!~`` — a filter selects rows it can
 positively vouch for.
 
-``fasta --round`` reads a third table, ``clusters``: the clusters of one
-clustering round, as ``dump -t clusters`` prints them (see
+``sequences export --round`` reads a third table, ``clusters``: the clusters
+of one clustering round, as ``dump -t clusters`` prints them (see
 :func:`metacooler.io._utils.clusters_filter_frame`).  It is parsed only where a
 caller asks for it (``tables=TABLES_WITH_CLUSTERS``); every other command reads
 no round, and refuses the prefix by name rather than ignore the filter.
@@ -56,9 +56,11 @@ logger = logging.getLogger("metacooler")
 
 #: Tables a ``--filter`` expression may address.
 TABLES: tuple[str, ...] = ("genomes", "contigs")
-#: The clusters of one clustering round, which ``fasta --round`` filters.
+#: The clusters of one clustering round, which ``sequences export --round``
+#: filters.
 CLUSTERS_TABLE = "clusters"
-#: :data:`TABLES`, plus the clusters of a round: what ``fasta`` parses.
+#: :data:`TABLES`, plus the clusters of a round: what ``sequences export``
+#: parses.
 TABLES_WITH_CLUSTERS: tuple[str, ...] = (*TABLES, CLUSTERS_TABLE)
 
 # Longest-first at each position, so ">=" is never read as ">" against a
@@ -162,7 +164,7 @@ def parse_filter(expr: str, *, tables: Sequence[str] = TABLES) -> Filter:
             ``"genomes.length > 1Mb"``.  Whitespace around each part is
             optional: ``"contigs.length>=10kb"`` parses identically.
         tables: The tables the caller reads, :data:`TABLES` by default;
-            :data:`TABLES_WITH_CLUSTERS` for ``fasta``, which can read the
+            :data:`TABLES_WITH_CLUSTERS` for ``sequences export``, which can read the
             clusters of a round.
 
     Returns:
@@ -215,7 +217,7 @@ def parse_filter(expr: str, *, tables: Sequence[str] = TABLES) -> Filter:
         if table == CLUSTERS_TABLE:
             hint = (
                 " A 'clusters.' filter selects the clusters of a clustering "
-                "round, which only 'fasta --round' reads."
+                "round, which only 'sequences export --round' reads."
             )
         raise FilterError(
             f"Filter {raw!r} addresses an unknown table {table!r}. "

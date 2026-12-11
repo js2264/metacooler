@@ -1664,9 +1664,10 @@ def genomes_filter_frame(genomes: pd.DataFrame) -> pd.DataFrame:
 
 
 def clusters_filter_frame(clusters: pd.DataFrame) -> pd.DataFrame:
-    """What ``--filter clusters.*`` reads (``fasta --round``): the clusters as
-    ``dump -t clusters`` prints them (``MetaCooler.clusters``, the name under
-    ``cluster``), plus ``name`` as stored (see :func:`contigs_filter_frame`)."""
+    """What ``--filter clusters.*`` reads (``sequences export --round``): the
+    clusters as ``dump -t clusters`` prints them (``MetaCooler.clusters``, the
+    name under ``cluster``), plus ``name`` as stored (see
+    :func:`contigs_filter_frame`)."""
     return clusters.rename(columns=CLUSTER_DUMP_KEYS).assign(name=clusters["name"])
 
 

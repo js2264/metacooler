@@ -28,7 +28,7 @@ from metacooler.qc import (
 from metacooler.schema import CLUSTERS_GROUP, DEFAULT_CHUNKSIZE, DENDROGRAMS_GROUP
 
 if TYPE_CHECKING:
-    from collections.abc import Generator
+    from collections.abc import Generator, Sequence
     from typing import Literal
 
     from metacooler.api import MetaCooler
@@ -131,6 +131,8 @@ def _binnify(
     # Get contig codes for each bin
     bin_chrom_codes = chrom_codes(old_bins)
 
+    # The source contigs each output contig joins, binned by genome.
+    ligated: list[np.ndarray] | None = None
     if level == "contig":
         # Tile each contig independently. Built vectorised and already in
         # canonical (contig-id, start) order, so bin rows match /contigs.
@@ -145,6 +147,10 @@ def _binnify(
         # single artificial sequence, then tile that sequence uniformly. The
         # output's "contigs" ARE the ligated genomes (one contig per genome), so
         # bins genuinely span contig boundaries within a genome.
+        ligated = _ligated_members(
+            contigs["length"].to_numpy(dtype=np.int64),
+            contigs["genome_id"].to_numpy(dtype=np.int64),
+        )
         new_bins, old_to_new, contigs, genomes = _tile_per_genome_ligated(
             contigs, genomes, old_bins, bin_chrom_codes, binsize
         )
@@ -214,6 +220,7 @@ def _binnify(
         contigs=contigs,
         binsize=binsize,
         level=level,
+        ligated=ligated,
         source_uri=uri,
         source_metadata=source_metadata,
         count_dtype=count_dtype,
@@ -584,6 +591,19 @@ def _ligated_contig_offsets(
     return contig_offset, genome_length
 
 
+def _ligated_members(
+    contig_len: np.ndarray, contig_gid: np.ndarray
+) -> list[np.ndarray]:
+    """The contigs each ligated genome joins, as :func:`_ligated_contig_offsets`
+    lays them out: for each genome with contigs, in genome order, the rows of
+    its contigs, longest first, ties by row."""
+    order = np.lexsort(
+        (np.arange(len(contig_len), dtype=np.int64), -contig_len, contig_gid)
+    )
+    cuts = np.flatnonzero(np.diff(contig_gid[order])) + 1
+    return np.split(order, cuts) if len(order) else []
+
+
 def _tile_per_genome_ligated(
     contigs: pd.DataFrame,
     genomes: pd.DataFrame,
@@ -711,6 +731,7 @@ def _write_rebinned_metacool(
     binsize: int,
     ordered: bool = False,
     level: str = "contig",
+    ligated: Sequence[np.ndarray] | None = None,
     source_uri: str | Path = "",
     source_metadata: dict | None = None,
     count_dtype: np.dtype = _DEFAULT_COUNT_DTYPE,
@@ -734,6 +755,8 @@ def _write_rebinned_metacool(
             single bin, which would then let a later ``binnify`` to a *finer*
             size slip past the resolution guard.
         level: Tiling level used, recorded in the provenance metadata.
+        ligated: Binned by genome, the rows of the source contigs each contig
+            of *contigs* joins, in order: their bases are its own.
         source_uri: Source file URI, recorded in the provenance metadata.
         source_metadata: Metadata of the source file, propagated to the output.
         count_dtype: On-disk dtype of the ``pixels/count`` column.
@@ -812,11 +835,13 @@ def _write_rebinned_metacool(
     # group the source's contigs, are dropped. The dendrograms go with the
     # rounds, and need the source's contacts between contigs, which a
     # re-binning by contig keeps but a balancing weight's are not: no weight
-    # is carried. So do the link sets and the scaffolds. The marker genes and
-    # the sequences are of the contigs alone: carried with them. The lineages
-    # of the genomes are of their sequences, which both keep. The labels of
-    # /genomes (metacooler.io.columns) name the same genomes: they are marked
-    # again; so are the aggregates of the contig columns, binned by contig.
+    # is carried. So do the link sets and the scaffolds. The marker genes are
+    # of the contigs alone: carried with them. The sequences are carried with
+    # the contigs; binned by genome, each contig's are those of the contigs it
+    # joins, one after the other. The lineages of the genomes are of their
+    # sequences, which both keep. The labels of /genomes
+    # (metacooler.io.columns) name the same genomes: they are marked again; so
+    # are the aggregates of the contig columns, binned by contig.
     if source_uri:
         from metacooler.io.clusters import copy_clusters
         from metacooler.io.columns import label_columns, mark_aggregates, mark_labels
@@ -831,14 +856,13 @@ def _write_rebinned_metacool(
             carry_scaffolds,
             warn_scaffolds_not_carried,
         )
-        from metacooler.io.sequences import carry_sequences, warn_sequences_not_carried
+        from metacooler.io.sequences import carry_sequences, store_ligated_sequences
         from metacooler.io.taxonomy import carry_taxonomy
         from metacooler.io.weights import weight_columns
         from metacooler.schema import (
             LINKS_GROUP,
             MARKERS_GROUP,
             SCAFFOLDS_GROUP,
-            SEQUENCES_GROUP,
             contig_aggregates,
         )
         from metacooler.uri import parse_uri
@@ -891,11 +915,11 @@ def _write_rebinned_metacool(
                 warn_markers_not_carried(
                     source_uri, output, "binned by genome, it has none of its contigs"
                 )
-            if level == "contig":
+            if ligated is None:
                 carry_sequences(source, f)
-            elif SEQUENCES_GROUP in source:
-                warn_sequences_not_carried(
-                    source_uri, output, "binned by genome, it has none of its contigs"
+            else:
+                store_ligated_sequences(
+                    source, f, ligated, uri=source_uri, output=output
                 )
             # Binned by genome, each genome is one contig of the same sequence:
             # its lineage holds, carried by name.

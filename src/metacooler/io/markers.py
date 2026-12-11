@@ -496,6 +496,54 @@ def write_markers(
     )
 
 
+def describe_marker_sets(source: MetaCooler | str | Path) -> list[dict[str, object]]:
+    """Describe the marker sets of a map: their markers, the contigs they
+    were found on, and the genomes whose quality each gives.
+    ``metacooler markers list`` prints them.
+
+    Args:
+        source: ``file.metacool``, ``file.mmetacool::entries/<name>``, or an
+            open ``MetaCooler``.
+
+    Returns:
+        One dict per set, in the order a tie keeps them: ``name``;
+        ``formula``; ``n_markers``; ``n_contigs``, the contigs one of its
+        markers was found on; ``n_genomes``, the genomes whose quality it
+        gives (``marker_set``, of ``MetaCooler.genome_stats``), of those with
+        a marker present, ``__unbinned__`` none; and ``tool``, ``version`` and
+        ``parameters``, how the markers were found, the same for every set.
+        Empty when the map has no ``/markers``.
+    """
+    from metacooler.api import MetaCooler
+    from metacooler.qc import UNBINNED_GENOME
+
+    mc = source if isinstance(source, MetaCooler) else MetaCooler(source)
+    markers = mc.markers
+    if markers is None:
+        return []
+    names = list(dict.fromkeys(markers.sets["set"].astype(str)))
+    n_markers = markers.sets["set"].astype(str).value_counts()
+    hits = markers.hits.drop_duplicates(["set", "contig"])
+    n_contigs = hits["set"].astype(str).value_counts()
+    stats = mc.genome_stats()
+    scored = (stats["genome"] != UNBINNED_GENOME) & (stats["present_markers"] > 0)
+    n_genomes = stats.loc[scored, "marker_set"].astype(str).value_counts()
+    parameters = dict(markers.parameters)
+    return [
+        {
+            "name": name,
+            "formula": markers.formulas.get(name),
+            "n_markers": int(n_markers.get(name, 0)),
+            "n_contigs": int(n_contigs.get(name, 0)),
+            "n_genomes": int(n_genomes.get(name, 0)),
+            "tool": parameters.get("tool"),
+            "version": parameters.get("version"),
+            "parameters": parameters,
+        }
+        for name in names
+    ]
+
+
 def drop_markers(uri: str | Path) -> bool:
     """Remove the marker genes of a map, in place.
 

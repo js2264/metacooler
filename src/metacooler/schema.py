@@ -12,6 +12,12 @@ import h5py
 import numpy as np
 import pandas as pd
 
+# Defined where the command line reads them without this module's imports;
+# their home is here.
+from metacooler._defaults import DEFAULT_CHUNKSIZE as DEFAULT_CHUNKSIZE
+from metacooler._defaults import LAYOUT_CHOICES as LAYOUT_CHOICES
+from metacooler._defaults import Layout as Layout
+
 logger = logging.getLogger("metacooler")
 
 METACOOLER_FORMAT = "HDF5::MetaCooler"
@@ -53,18 +59,11 @@ GENOME_GROUPED_ORDERINGS = frozenset({"genome-then-length", "genome-then-alpha"}
 # ``alpha``/``fasta`` would claim a different one it never had.
 CUSTOM_ORDERING = "custom"
 
-# The ``--layout`` vocabulary of ``reassign``: the two orderings it can lay a
-# file out with, plus the two policy words that choose between re-ordering and
-# leaving the rows alone.  Here rather than in ``io.reassign`` so the CLI can
-# build its ``click.Choice`` at import time without pulling the io layer (and
-# with it cooler and pyfaidx) into every ``metacooler --help``.
-Layout = Literal["auto", "keep", "genome-then-alpha", "genome-then-length"]
-LAYOUT_CHOICES: tuple[str, ...] = (
-    "auto",
-    "keep",
-    "genome-then-alpha",
-    "genome-then-length",
-)
+# The ``--layout`` vocabulary of ``reassign``, ``Layout`` and
+# ``LAYOUT_CHOICES``, is imported above from ``metacooler._defaults``: the
+# command line builds its ``click.Choice`` from it at import time, without the
+# io layer (cooler, pyfaidx) or this module's numpy, pandas and h5py.
+
 # The subset of ``io.create._build_contig_order`` strategies a reassignment can
 # use: ``fasta`` and ``cool`` are creation-time orders that need a source file
 # to read them from, so they are not on offer.
@@ -269,15 +268,8 @@ CORE_COLUMN_KINDS: dict[str, str] = {
 # Pixel rows read per iteration by the ``--deep`` scan.
 DEEP_PIXEL_CHUNK = 1_000_000
 
-# Rows (pixels, or pairs on the ``create`` path) handled per chunk by every
-# streaming operation.  High on purpose: any writer that hands cooler an
-# unordered chunk stream pays a fresh ``cooler.create`` call *per chunk* plus
-# one per merge pass, and that call's cost scales with contig count -- on a
-# metagenome it dominates everything else (see CLAUDE.md).  Chunk count, not
-# chunk size, is what makes a metagenomic run intractable, so the default
-# favours few large chunks.  The cost is peak memory: roughly 24 bytes per
-# buffered pixel, so ~1.2 GB at this size.  Lower it on a memory-capped host.
-DEFAULT_CHUNKSIZE = 50_000_000
+# ``DEFAULT_CHUNKSIZE``, the rows every streaming operation handles per chunk,
+# is imported above from ``metacooler._defaults``, where it is explained.
 
 #: How many entries each provenance list of a map's ``metadata`` attribute
 #: keeps -- ``commands``, ``reassign`` and ``annotate`` (docs/format.md#history):

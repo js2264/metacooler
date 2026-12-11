@@ -106,7 +106,8 @@ metacooler's own, each in full in [docs/internals.md](docs/internals.md):
   ([#lazy-api](docs/internals.md#lazy-api)).
 - **Commands** register themselves (`cmd_<name>.py`, an import line and a
   `COMMAND_GROUPS` entry in `cli/main.py`), with a one-line `help=`, no `cls=`,
-  their heavy imports inside the function, a `MetaCoolURI` argument
+  their heavy imports inside the function (an option's default from
+  `metacooler._defaults`), a `MetaCoolURI` argument
   (`require_entry=True` for one map), and `cli/_options.py`'s shared options and
   `check_output(..., inputs=...)` ([#commands](docs/internals.md#commands),
   [#cli-helpers](docs/internals.md#cli-helpers)).
@@ -142,7 +143,7 @@ metacooler's own, each in full in [docs/internals.md](docs/internals.md):
   `h5py.File(map, "r+")`. A writer of a new output goes through
   `writing_output` ([#in-place](docs/internals.md#in-place)).
 - **Each writer's own invariants** (`collect`, `reassign`, `annotate`, `create`'s
-  contigs table, `binnify --level contig`'s stream, `fasta`, `merge`,
+  contigs table, `binnify --level contig`'s stream, `sequences export`, `merge`,
   `/genomes`, `--nproc`) are in [Internals](docs/internals.md#rules): read the
   one you change.
 - **Correctness, speed, the API, errors:** the HDF5 layer's links and offsets,

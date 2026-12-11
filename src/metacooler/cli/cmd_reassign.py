@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, cast
 
 import rich_click as click
 
+from metacooler._defaults import DEFAULT_CHUNKSIZE, LAYOUT_CHOICES, Layout
 from metacooler.cli._options import (
     check_output,
     contigs_format_option,
@@ -17,7 +18,6 @@ from metacooler.cli._options import (
     verbose_option,
 )
 from metacooler.cli.main import MetaCoolURI, cli
-from metacooler.schema import DEFAULT_CHUNKSIZE, LAYOUT_CHOICES, Layout
 
 if TYPE_CHECKING:
     from typing import Literal

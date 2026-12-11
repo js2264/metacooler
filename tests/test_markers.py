@@ -21,6 +21,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+from _cli_output import flat
 from click.testing import CliRunner
 from test_links import ASSIGNMENT, LENGTHS, _map
 
@@ -35,6 +36,7 @@ from metacooler.io.markers import (
     HIT_COLUMNS,
     Markers,
     carry_markers,
+    describe_marker_sets,
     drop_markers,
     markers_digest,
     read_marker_tables,
@@ -966,6 +968,39 @@ def test_markers_add_and_drop(tmp_path: Path):
     result = runner.invoke(cli, ["markers", "drop", str(path)])
     assert result.exit_code == 0
     assert "holds no marker genes" in result.output
+
+
+def test_markers_list(marked: Path):
+    """One row per set, in the order a tie keeps them: its markers, the
+    contigs they were found on, and the genomes whose quality it gives -- of
+    those with a marker present, MAG_C none and __unbinned__ none; and the
+    tool that found them."""
+    runner = CliRunner()
+    result = runner.invoke(
+        cli, ["markers", "list", str(marked)], env={"COLUMNS": "200"}
+    )
+    assert result.exit_code == 0, result.output
+    output = flat(result.output)
+    for row in (
+        "Marker sets: map.metacool",
+        "Set ┃ Formula ┃ Markers ┃ Contigs ┃ Genomes ┃ Tool",
+        "B micomplete 4 4 1 metator markers 2.0",
+        "A micomplete 3 3 1 metator markers 2.0",
+    ):
+        assert row in output, output
+    result = runner.invoke(cli, ["markers", "list", str(marked), "--json"])
+    assert result.exit_code == 0, result.output
+    listed = json.loads(result.output)
+    assert listed == describe_marker_sets(marked)
+    assert [entry["n_genomes"] for entry in listed] == [1, 1]
+    assert listed[0]["parameters"] == TOOL
+    assert runner.invoke(cli, ["markers", "drop", str(marked)]).exit_code == 0
+    result = runner.invoke(cli, ["markers", "list", str(marked)])
+    assert result.exit_code == 0, result.output
+    assert "No marker genes in" in flat(result.output)
+    assert "'metacooler markers add'" in flat(result.output)
+    result = runner.invoke(cli, ["markers", "list", str(marked), "--json"])
+    assert json.loads(result.output) == []
 
 
 def test_tree_shows_them(marked: Path):

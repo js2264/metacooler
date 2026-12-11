@@ -9,6 +9,7 @@ below, so that which links hold can be worked out by hand.
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import cast
@@ -17,8 +18,11 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+from _cli_output import flat
+from click.testing import CliRunner
 
 from metacooler.api import MetaCooler
+from metacooler.cli.main import cli
 from metacooler.io.clusters import write_clusters
 from metacooler.io.create import from_pairs
 from metacooler.io.links import (
@@ -131,6 +135,25 @@ def linked(built: Path, tmp_path: Path) -> Path:
 
 def _links(mc: MetaCooler, name: str) -> set[tuple]:
     return set(mc.links(name).itertuples(index=False, name=None))
+
+
+def test_links_list_counts_the_units_left_unresolved(linked: Path):
+    """A set some of whose links an edit dropped says how many units it
+    says nothing of any more; their names are in its JSON."""
+    reassign(linked, MOVE, None, inplace=True, layout="keep", record=False)
+    result = CliRunner().invoke(
+        cli, ["links", "list", str(linked)], env={"COLUMNS": "200"}
+    )
+    assert result.exit_code == 0, result.output
+    output = flat(result.output)
+    assert "Depends on ┃ Unresolved ┃" in output, output
+    assert (
+        "hosts clusters/mge → genomes 1 signal, share metator host pixels, "
+        "clusters/mge, genome_id 2"
+    ) in output, output
+    result = CliRunner().invoke(cli, ["links", "list", str(linked), "--json"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output)[0]["unresolved"] == ["MGE_2", "MGE_3"]
 
 
 # ---------------------------------------------------------------------------

@@ -57,6 +57,13 @@ from typing import TYPE_CHECKING, Literal, NamedTuple
 import numpy as np
 import pandas as pd
 
+# Defined where the command line reads them without this module's imports;
+# their home is here.
+from metacooler._defaults import (
+    DEFAULT_DISTANCE_THRESHOLD as DEFAULT_DISTANCE_THRESHOLD,
+)
+from metacooler._defaults import PAIRS_DISTANCE_THRESHOLD as PAIRS_DISTANCE_THRESHOLD
+
 if TYPE_CHECKING:
     from collections.abc import Iterator, Sequence
     from typing import Any
@@ -84,30 +91,10 @@ QC_METADATA_KEY = "qc"
 # A contact is long-range when its ends are at least the threshold apart
 # (``distance >= threshold``), and a block records the threshold it was tallied
 # at (``distance_threshold``).  Its default depends on what the distances are
-# measured between, hence two constants.
-#
-# Default split of a tally measured between bin midpoints (``source="pixels"``):
-# ``create cool``, ``collect``, ``qc``, and ``reassign`` when it recomputes a
-# block that records no threshold.  10 kb is the convention in the metaHi-C
-# literature: below it the signal is dominated by the polymer's local contacts
-# (and by undigested/religated fragments), above it by genuine long-range 3D
-# proximity.  Two neighbouring bins are a bin size apart, so such a split only
-# means something above the bin size (see
-# :meth:`ContactQC.warn_if_split_within_bin`).
-DEFAULT_DISTANCE_THRESHOLD = 10_000
-
-# Default split of a tally measured on read positions (``source="pairs"``):
-# ``create pairs``, and :func:`metacooler.io.create.from_pairs` as hicstuff
-# calls it.  1001 bp makes ``intra_contig_long`` exactly the pairs MetaTOR's
-# ``mge`` step counts within a contig, those more than 1 kb apart
-# (``abs(pos1 - pos2) > 1000``), so a map tallied from pairs serves it as the
-# pairs themselves did; 10 kb, this default before 0.4.0, left nothing
-# long-range in the short contigs a metagenome is mostly made of -- the mobile
-# elements MetaTOR clusters among them.  Read positions resolve any distance,
-# so this split holds at every bin size; between bin midpoints, 1001 bp would
-# leave little but the diagonal short-range on a map binned at 1001 bp or more,
-# which is why the pixel tallies keep 10 kb.
-PAIRS_DISTANCE_THRESHOLD = 1001
+# measured between, hence two constants, imported above from
+# ``metacooler._defaults``, where each is explained: ``DEFAULT_DISTANCE_THRESHOLD``
+# (10 kb) between bin midpoints, ``PAIRS_DISTANCE_THRESHOLD`` (1001 bp) on read
+# positions.
 
 # The four mutually exclusive categories, in report order.
 QC_CATEGORIES = (

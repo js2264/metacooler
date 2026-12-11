@@ -7,13 +7,13 @@ from typing import Literal, cast
 
 import rich_click as click
 
+from metacooler._defaults import DEFAULT_DISTANCE_THRESHOLD
 from metacooler.cli._options import (
     check_output,
     refuse_contigs_format_without_contigs,
 )
 from metacooler.cli._provenance import load_metadata_file, reconstruct_command
 from metacooler.cli.cmd_create import create, shared_options
-from metacooler.qc import DEFAULT_DISTANCE_THRESHOLD
 
 
 @create.command(name="cool", help="Create a metacool file from an existing cool file.")

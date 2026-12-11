@@ -3,7 +3,8 @@
 A tool stores them with ``write_scaffolds`` (``metacooler scaffolds add``
 those of an AGP file); ``MetaCooler.scaffolds`` reads them back, the genomes
 and contigs named, but not those whose digests say their units changed;
-``validate`` checks them; ``export_scaffolds`` writes them as AGP or FASTA;
+``validate`` checks them; ``export_scaffolds`` writes them as AGP and
+``export_sequences`` their sequences;
 and the writers that make a map from a map carry the scaffolds of each genome
 that keeps its contigs, and drop the others, or all of them when what they
 were found from changed.
@@ -12,8 +13,10 @@ were found from changed.
 from __future__ import annotations
 
 import gzip
+import io
 import json
 import logging
+import re
 import shutil
 from pathlib import Path
 from typing import Any
@@ -29,8 +32,10 @@ from test_links import ASSIGNMENT, LENGTHS, _map
 import metacooler
 from metacooler.api import MetaCooler
 from metacooler.cli.main import cli
+from metacooler.filters import FilterError
 from metacooler.io import scaffolds as io_scaffolds
 from metacooler.io.annotate import annotate
+from metacooler.io.export import export_sequences
 from metacooler.io.merge import merge
 from metacooler.io.mmetacool import create_mmetacool
 from metacooler.io.reassign import _not_carried_by_regroup, reassign
@@ -1261,9 +1266,15 @@ sB1\t1007\t3906\t3\tW\tb2\t101\t3000\t-
 """
 
 
+def _agp_of(agp: str, *names: str) -> str:
+    """The AGP text *agp* holds of the scaffolds *names* alone."""
+    header, *lines = agp.splitlines(keepends=True)
+    return header + "".join(line for line in lines if line.split("\t")[0] in names)
+
+
 def test_export_agp(scaffolded: Path, built: Path, tmp_path: Path):
     out = tmp_path / "scaffolds.agp"
-    export_scaffolds(scaffolded, agp=out)
+    assert export_scaffolds(scaffolded, out) == 3
     assert out.read_text() == AGP
     back = read_agp(out)
     assert list(back.columns) == list(PIECE_COLUMNS)
@@ -1271,12 +1282,23 @@ def test_export_agp(scaffolded: Path, built: Path, tmp_path: Path):
     assert _pieces(scaffolded) == _pieces(built)
 
 
+def test_export_agp_to_a_stream_or_the_standard_output(
+    scaffolded: Path, capsysbinary: pytest.CaptureFixture[bytes]
+):
+    stream = io.BytesIO(b"before\n")
+    stream.seek(0, io.SEEK_END)
+    assert export_scaffolds(scaffolded, stream, genomes="MAG_B") == 1
+    assert stream.getvalue().decode() == "before\n" + _agp_of(AGP, "sB1")
+    assert export_scaffolds(scaffolded) == 3
+    assert capsysbinary.readouterr().out.decode() == AGP
+
+
 def test_export_agp_of_scaffolds_not_found_from_the_contacts(
     scaffolded: Path, tmp_path: Path
 ):
     write_scaffolds(scaffolded, PIECES, gap=6)
     out = tmp_path / "scaffolds.agp"
-    export_scaffolds(scaffolded, agp=out, genomes="MAG_B")
+    export_scaffolds(scaffolded, out, genomes="MAG_B")
     assert out.read_text().splitlines()[1:] == [
         "sB1\t1\t1000\t1\tW\tb1\t1\t1000\t+",
         "sB1\t1001\t1006\t2\tN\t6\tscaffold\tyes\tunspecified",
@@ -1313,21 +1335,27 @@ def _reverse_complement(sequence: str) -> str:
 
 def _records(text: str) -> dict[str, str]:
     """The records of a FASTA text, by header line, their lines joined; each
-    line 80 wide but a record's last."""
+    line 80 wide but a record's last -- or, a contig copied from the
+    assembly (its header line ``name described``), 70 as there."""
     records: dict[str, list[str]] = {}
     for line in text.splitlines():
         if line.startswith(">"):
             current = records.setdefault(line[1:], [])
         else:
             current.append(line)
-    for lines in records.values():
-        assert all(len(line) == 80 for line in lines[:-1])
-        assert 0 < len(lines[-1]) <= 80
+    for header, lines in records.items():
+        width = 70 if header.endswith(" described") else 80
+        assert all(len(line) == width for line in lines[:-1])
+        assert 0 < len(lines[-1]) <= width
     return {header: "".join(lines) for header, lines in records.items()}
 
 
 @pytest.mark.parametrize("compressed", [False, True], ids=["plain", "gzip"])
-def test_export_fasta(scaffolded: Path, tmp_path: Path, compressed: bool):
+def test_export_the_sequences_of_scaffolds(
+    scaffolded: Path, tmp_path: Path, compressed: bool
+):
+    """A scaffold is written as its pieces, reverse-complemented where they
+    are, and its gaps N, its bases those of the assembly given."""
     assembly = tmp_path / "assembly.fa"
     sequences = _assembly(assembly)
     if compressed:
@@ -1335,48 +1363,125 @@ def test_export_fasta(scaffolded: Path, tmp_path: Path, compressed: bool):
         packed.write_bytes(gzip.compress(assembly.read_bytes()))
         assembly = packed
     out = tmp_path / "scaffolds.fa"
-    export_scaffolds(
+    written = export_sequences(
         scaffolded,
-        fasta=out,
-        assembly=assembly,
-        agp=tmp_path / "scaffolds.agp",
+        out,
+        scaffolds=["sB1", "sA1", "sA2"],
+        fasta=assembly,
         temp_dir=tmp_path / "scratch",
     )
-    assert _records(out.read_text()) == {
-        "sA1": sequences["a2"] + "N" * 6 + _reverse_complement(sequences["a1"]),
-        "sA2 [topology=circular]": sequences["a3"],
+    assert written == 3
+    records = _records(out.read_text())
+    assert records == {
         "sB1": sequences["b1"]
         + "N" * 6
         + _reverse_complement(sequences["b2"][100:3000]),
+        "sA1": sequences["a2"] + "N" * 6 + _reverse_complement(sequences["a1"]),
+        "sA2 [topology=circular]": sequences["a3"],
     }
-    assert (tmp_path / "scaffolds.agp").read_text() == AGP
+    assert list(records) == ["sB1", "sA1", "sA2 [topology=circular]"]
+
+
+def test_export_ranges_of_scaffolds(scaffolded: Path, tmp_path: Path):
+    """A range of a scaffold holds the bases of its pieces and the N of its
+    gaps that it covers, the reverse complement of a piece reversed."""
+    assembly = tmp_path / "assembly.fa"
+    sequences = _assembly(assembly)
+    sa1 = sequences["a2"] + "N" * 6 + _reverse_complement(sequences["a1"])
+    sb1 = sequences["b1"] + "N" * 6 + _reverse_complement(sequences["b2"][100:3000])
+    out = tmp_path / "ranges.fa"
+    asked = ["sA1:3990-4020", "sA1:4002-4004", "sA1:0-6006", "sB1:1003-", "sA2:0-10"]
+    export_sequences(scaffolded, out, scaffolds=asked, fasta=assembly)
+    assert _records(out.read_text()) == {
+        "sA1:3990-4020": sa1[3990:4020],
+        "sA1:4002-4004": "NN",
+        "sA1:0-6006": sa1,
+        "sB1:1003-3906": sb1[1003:],
+        # A range of a circular scaffold is not circular.
+        "sA2:0-10": sequences["a3"][:10],
+    }
+    for asked, error, message in (
+        (["sA1:10-10"], ValueError, "is empty"),
+        (["sA1:0-6007"], ValueError, "passes the end of sA1, of 6,006 bp"),
+        (["sZ", "sZ:1-2"], KeyError, r"Not scaffolds of .*: sZ, sZ:1-2"),
+    ):
+        with pytest.raises(error, match=message):
+            export_sequences(
+                scaffolded, tmp_path / "x.fa", scaffolds=asked, fasta=assembly
+            )
+
+
+def test_export_genomes_as_their_scaffolds(scaffolded: Path, tmp_path: Path):
+    """The scaffolds layout writes each genome's scaffolds, then what they
+    leave of its contigs, in map order: whole contigs and stretches."""
+    assembly = tmp_path / "assembly.fa"
+    sequences = _assembly(assembly)
+    out = tmp_path / "genomes"
+    export_sequences(
+        scaffolded,
+        out,
+        layout="scaffolds",
+        split=True,
+        unbinned=True,
+        fasta=assembly,
+    )
+    assert sorted(p.name for p in out.iterdir()) == [
+        "MAG_A.fa",
+        "MAG_B.fa",
+        "MAG_C.fa",
+        "__unbinned__.fa",
+    ]
+    mag_b = _records((out / "MAG_B.fa").read_text())
+    assert list(mag_b) == ["sB1", "b2:0-100", "b3 described"]
+    assert mag_b["b2:0-100"] == sequences["b2"][:100]
+    assert mag_b["b3 described"] == sequences["b3"]
+    assert list(_records((out / "MAG_A.fa").read_text())) == [
+        "sA1",
+        "sA2 [topology=circular]",
+    ]
+    # A genome without scaffolds is its contigs; the unbinned contigs too.
+    assert list(_records((out / "MAG_C.fa").read_text())) == ["c1 described"]
+    assert list(_records((out / "__unbinned__.fa").read_text())) == ["u1 described"]
+    # A genome's every base is in one record or another, once.
+    bases = "".join(mag_b.values()).replace("N", "").replace("n", "")
+    assert len(bases) == sum(
+        len(sequences[c].replace("N", "").replace("n", "")) for c in ("b1", "b2", "b3")
+    )
+    with pytest.raises(FilterError, match="filter the genomes"):
+        export_sequences(
+            scaffolded,
+            tmp_path / "x.fa",
+            layout="scaffolds",
+            filters="contigs.length > 10",
+            fasta=assembly,
+        )
+    cases: list[dict[str, Any]] = [{"round": "bins"}, {"groups": {"g": ["a1"]}}]
+    for arguments in cases:
+        with pytest.raises(ValueError, match="writes the scaffolds of genomes"):
+            export_sequences(
+                scaffolded, tmp_path / "x.fa", layout="scaffolds", **arguments
+            )
 
 
 def test_export_refuses_what_it_cannot_write(scaffolded: Path, tmp_path: Path):
-    assembly = tmp_path / "assembly.fa"
-    _assembly(assembly)
     out = tmp_path / "out.agp"
-    with pytest.raises(ValueError, match="Nothing to write"):
-        export_scaffolds(scaffolded)
-    with pytest.raises(ValueError, match="give fasta too"):
-        export_scaffolds(scaffolded, assembly=assembly)
-    with pytest.raises(ValueError, match="holds no sequences: give the assembly"):
-        export_scaffolds(scaffolded, fasta=out)
-    with pytest.raises(ValueError, match="agp and fasta are one file"):
-        export_scaffolds(scaffolded, agp=out, fasta=out, assembly=assembly)
     with pytest.raises(KeyError, match=r"Not genomes of .*: MAG_Z"):
-        export_scaffolds(scaffolded, agp=out, genomes=["MAG_A", "MAG_Z"])
+        export_scaffolds(scaffolded, out, genomes=["MAG_A", "MAG_Z"])
     out.write_text("")
     with pytest.raises(FileExistsError):
-        export_scaffolds(scaffolded, agp=out)
-    export_scaffolds(scaffolded, agp=out, force=True)
+        export_scaffolds(scaffolded, out)
+    with pytest.raises(ValueError, match="is the same file as the input"):
+        export_scaffolds(scaffolded, scaffolded, force=True)
+    export_scaffolds(scaffolded, out, force=True)
     assert out.read_text() == AGP
     drop_scaffolds(scaffolded)
     with pytest.raises(ValueError, match="holds no scaffolds"):
-        export_scaffolds(scaffolded, agp=out, force=True)
+        export_scaffolds(scaffolded, out, force=True)
+    with pytest.raises(ValueError, match="holds no scaffolds"):
+        export_sequences(scaffolded, tmp_path / "x.fa", scaffolds="sA1", fasta=out)
 
 
-def test_export_fasta_from_the_sequences_the_map_stores(
+def test_export_scaffolds_from_the_sequences_the_map_stores(
     scaffolded: Path, tmp_path: Path
 ):
     """Without an assembly, the bases are those the map stores; with one, they
@@ -1385,10 +1490,13 @@ def test_export_fasta_from_the_sequences_the_map_stores(
 
     assembly = tmp_path / "assembly.fa"
     sequences = _assembly(assembly)
+    names = ["sA1", "sA2", "sB1"]
+    with pytest.raises(ValueError, match="holds no sequences: give the assembly"):
+        export_sequences(scaffolded, tmp_path / "none.fa", scaffolds=names)
     write_sequences(scaffolded, assembly)
     stored, given = tmp_path / "stored.fa", tmp_path / "given.fa"
-    export_scaffolds(scaffolded, fasta=stored)
-    export_scaffolds(scaffolded, fasta=given, assembly=assembly)
+    export_sequences(scaffolded, stored, scaffolds=names)
+    export_sequences(scaffolded, given, scaffolds=names, fasta=assembly)
     assert stored.read_text() == given.read_text()
     assert _records(stored.read_text())["sB1"] == (
         sequences["b1"] + "N" * 6 + _reverse_complement(sequences["b2"][100:3000])
@@ -1398,12 +1506,20 @@ def test_export_fasta_from_the_sequences_the_map_stores(
     changed = ("C" if line[0] in "Aa" else "A") + line[1:]
     other.write_text(assembly.read_text().replace(line, changed, 1))
     with pytest.raises(ValueError, match=r"other bases in .* as their md5s record"):
-        export_scaffolds(scaffolded, fasta=tmp_path / "out.fa", assembly=other)
-    _run("scaffolds", "export", str(scaffolded), "-o", str(tmp_path / "cli.fa"))
+        export_sequences(scaffolded, tmp_path / "out.fa", scaffolds=names, fasta=other)
+    _run(
+        "sequences",
+        "export",
+        str(scaffolded),
+        "--scaffolds",
+        ",".join(names),
+        "-o",
+        str(tmp_path / "cli.fa"),
+    )
     assert (tmp_path / "cli.fa").read_text() == stored.read_text()
 
 
-def test_export_fasta_refuses_another_assembly(scaffolded: Path, tmp_path: Path):
+def test_export_scaffolds_refuses_another_assembly(scaffolded: Path, tmp_path: Path):
     assembly = tmp_path / "assembly.fa"
     sequences = _assembly(assembly)
     out = tmp_path / "out.fa"
@@ -1415,11 +1531,11 @@ def test_export_fasta_refuses_another_assembly(scaffolded: Path, tmp_path: Path)
     with pytest.raises(
         ValueError, match=r"hold another number of bases .*: a2 \(3999 bases"
     ):
-        export_scaffolds(scaffolded, fasta=out, assembly=assembly)
+        export_sequences(scaffolded, out, scaffolds="sA1", fasta=assembly)
     assert not out.exists()
     assembly.write_text(">a2\nACGT\n")
     with pytest.raises(ValueError, match="are not in"):
-        export_scaffolds(scaffolded, fasta=out, assembly=assembly)
+        export_sequences(scaffolded, out, scaffolds="sA1", fasta=assembly)
 
 
 def test_read_agp(tmp_path: Path):
@@ -1574,39 +1690,43 @@ def test_the_drop_command(scaffolded: Path):
 
 
 def test_the_export_command(scaffolded: Path, tmp_path: Path):
+    agp = tmp_path / "out.agp"
+    _run("scaffolds", "export", str(scaffolded), "-o", str(agp), "--genomes", "MAG_A")
+    assert agp.read_text().splitlines()[-1].startswith("sA2\t")
+    result = CliRunner().invoke(
+        cli, ["scaffolds", "export", str(scaffolded), "-o", str(agp)]
+    )
+    assert result.exit_code != 0
+    assert "already exists" in flat(result.output)
+    # Without -o, the standard output.
+    result = CliRunner().invoke(cli, ["scaffolds", "export", str(scaffolded), "-q"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout == AGP
+    # --agp names the AGP file scaffolds add reads, not one to write.
+    result = CliRunner().invoke(
+        cli, ["scaffolds", "export", str(scaffolded), "--agp", str(agp)]
+    )
+    assert result.exit_code == 2
+    # click words it "No such option: --agp" or "No such option '--agp'".
+    assert re.search(r"No such option:? '?--agp", flat(result.output))
+    # Their sequences are written by sequences export.
     assembly = tmp_path / "assembly.fa"
     sequences = _assembly(assembly)
-    agp, fasta = tmp_path / "out.agp", tmp_path / "out.fa"
+    fasta = tmp_path / "out.fa"
     _run(
-        "scaffolds",
+        "sequences",
         "export",
         str(scaffolded),
-        "--agp",
-        str(agp),
+        "--layout",
+        "scaffolds",
+        "--genomes",
+        "MAG_A",
         "--fasta",
         str(assembly),
         "-o",
         str(fasta),
-        "--genomes",
-        "MAG_A",
     )
-    assert agp.read_text().splitlines()[-1].startswith("sA2\t")
     assert _records(fasta.read_text())["sA2 [topology=circular]"] == sequences["a3"]
-    for arguments, message in (
-        ([], "Nothing to write"),
-        (["--fasta", str(assembly)], "pass -o too"),
-    ):
-        result = CliRunner().invoke(
-            cli, ["scaffolds", "export", str(scaffolded), *arguments]
-        )
-        assert result.exit_code == 2
-        assert message in flat(result.output)
-    # A map that stores no sequences needs the assembly.
-    result = CliRunner().invoke(
-        cli, ["scaffolds", "export", str(scaffolded), "-o", str(fasta), "-f"]
-    )
-    assert result.exit_code == 1
-    assert "holds no sequences" in flat(result.output)
 
 
 def test_dump_writes_the_scaffolds_and_their_pieces(scaffolded: Path):

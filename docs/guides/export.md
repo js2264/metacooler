@@ -91,26 +91,37 @@ metacooler extract sample.metacool --contigs contig_0_0,contig_0_1 -o subset.coo
 metacooler extract sample.metacool --genomes MAG_01 --contigs contig_3_0 -o mixed.cool
 ```
 
-## Writing sequences (`fasta`)
+## Writing sequences (`sequences export`)
 
-Write the contigs of each genome as FASTA, from the assembly the map was made
-from (plain or gzip-compressed). Each contig's record is copied as it is, header
-and line breaks included, one `<genome>.fa` per genome:
+Write contigs, ranges of contigs, loci, scaffolds, or the contigs of each
+genome as FASTA (or UCSC `.2bit`), from the sequences the map stores, or from
+the assembly it was made from (plain or gzip-compressed) with `--fasta`. A
+whole contig read from the assembly is copied as it is, header and line breaks
+included:
 
 ```bash
-# One file per MAG
-metacooler fasta sample.metacool --fasta assembly.fa.gz -o mags
+# Two loci, from 0, the end excluded (as BED counts), to the standard output
+metacooler sequences export sample.metacool --contigs contig_1:0-5000,contig_7:1k-2k
+
+# The loci of a BED file, reverse-complemented on the - strand
+metacooler sequences export sample.metacool --regions genes.bed -o genes.fa
+
+# One file per MAG, <genome>.fa
+metacooler sequences export sample.metacool --fasta assembly.fa.gz --split -o mags
 
 # Each MAG as one sequence, its contigs joined by 100 N; the unbinned contigs too
-metacooler fasta sample.metacool --fasta assembly.fa.gz -o mags --stitch --unbinned
+metacooler sequences export sample.metacool --layout stitched --unbinned -o mags.fa
 
-# The clusters of a clustering round, every record in one file
-metacooler fasta sample.metacool --fasta assembly.fa.gz -o final.fa \
-    --round final --single-file
+# The scaffolds of each MAG, then the rest of its contigs
+metacooler sequences export sample.metacool --layout scaffolds -o scaffolds.fa
+
+# The clusters of a clustering round, every record in one file, named after its cluster
+metacooler sequences export sample.metacool --fasta assembly.fa.gz -o final.fa \
+    --round final --prefix
 ```
 
-See the [`fasta` reference](../cli.md#fasta) for the order of the records and
-the names they take.
+See the [`sequences export` reference](../cli.md#sequences-export) for the
+order of the records and the names they take.
 
 ## Exporting a network edge list (`network`)
 
@@ -217,7 +228,7 @@ See the [`check` reference](../cli.md#check) for what each check establishes.
 ## Python API for export
 
 Every export operation is also a top-level function — `metacooler.extract`,
-`.write_fasta`, `.flatten`, `.merge`, `.binnify`, `.zoomify`, `.aggregate`, `.network`,
+`.export_sequences`, `.flatten`, `.merge`, `.binnify`, `.zoomify`, `.aggregate`, `.network`,
 `.dump_table`, `.validate`, `.validate_mmetacooler`, and `.check` are all
 exported from the package root (previously only the creation and collection
 helpers were).
@@ -229,7 +240,9 @@ mc = metacooler.MetaCooler("sample.metacool")
 
 # Same operations as the CLI, straight from Python
 metacooler.extract("sample.metacool", output="MAG_01.cool", genomes=["MAG_01"])
-metacooler.write_fasta("sample.metacool", "assembly.fa.gz", "mags")
+metacooler.export_sequences(
+    "sample.metacool", "mags", split=True, fasta="assembly.fa.gz"
+)
 metacooler.flatten("sample.metacool", output="flat.cool")
 metacooler.aggregate("sample.metacool", output="genome_level.cool", level="genome")
 metacooler.network("sample.metacool", out="genome_network.tsv", level="genome")

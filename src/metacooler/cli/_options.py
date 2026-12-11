@@ -147,8 +147,9 @@ def filter_option(f=None, *, tables: tuple[str, ...] | None = None):
 
     ``@filter_option`` reads ``genomes`` and ``contigs``;
     ``@filter_option(tables=(...))`` the tables given, the clusters of a round
-    among them (``fasta --round``: ``metacooler.filters.TABLES_WITH_CLUSTERS``,
-    spelled out here, since that module imports pandas and ``--help`` must not).
+    among them (``sequences export --round``:
+    ``metacooler.filters.TABLES_WITH_CLUSTERS``, spelled out here, since that
+    module imports pandas and ``--help`` must not).
     """
     where = "[yellow]genomes[/yellow] or [yellow]contigs[/yellow]"
     if tables is not None and "clusters" in tables:
@@ -212,6 +213,13 @@ def check_output(
         check_output_path(path, force, inputs=inputs, defer_removal=defer_removal)
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
+
+
+def map_name(uri: str) -> str:
+    """A map's name for the title of a listing: its file's name, then its
+    entry if it is one of a collection's (``maps.mmetacool::entries/T0``)."""
+    path, _, entry = uri.partition("::")
+    return Path(path).name + (f"::{entry}" if entry else "")
 
 
 def option_given(name: str) -> bool:
