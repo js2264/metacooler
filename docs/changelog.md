@@ -7,6 +7,8 @@ may break the interface, a patch release never does.
 
 ## Unreleased
 
+## [0.7.1] - 2026-12-11
+
 ### Added
 
 - **Release candidates**: a version can come first as `X.Y.ZrcN`
